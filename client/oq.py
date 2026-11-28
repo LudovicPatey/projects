@@ -53,7 +53,7 @@ import webbrowser
 import zipfile
 import zlib
 
-VERSION = "1.23.3"
+VERSION = "1.23.4"
 API_LEVEL = 3  # raise with the server's AiTaskController::API_LEVEL when a client needs new server features
 GITHUB_REPO = "LudovicPatey/projects"
 KINDS = ["extract", "ask", "bib", "derive", "review", "lean", "notation", "consolidate", "latex"]
@@ -868,10 +868,38 @@ PAID_ENV = {
 }
 
 
+BILLING_TOOLS = ("claude", "codex")
+
+
+def billing_of(limits, tool):
+    """How this tool's use is paid: "subscription" (paid API keys are ignored and refused) or "api" (allowed, charged per use).
+    Each tool has its own choice; a setting saved before that, one word, applies to both."""
+    b = limits.get("ai_billing", "subscription")
+    if isinstance(b, dict):
+        return b.get(tool, "subscription")
+    return b if b in ("subscription", "api") else "subscription"
+
+
+def billing_setting(value, current=None):
+    """A billing choice: "api" or "subscription" for both tools, a dict, or "claude=api,codex=subscription". Raises Stop otherwise."""
+    out = {t: billing_of({"ai_billing": current or "subscription"}, t) for t in BILLING_TOOLS}
+    if isinstance(value, str) and "=" in value:
+        value = dict(x.strip().split("=", 1) for x in value.split(",") if "=" in x)
+    if isinstance(value, str):
+        value = {t: value for t in BILLING_TOOLS}
+    if not isinstance(value, dict) or not value:
+        raise Stop("Billing must be subscription or api, for both tools or each, as claude=api,codex=subscription.")
+    for t, v in value.items():
+        if t not in BILLING_TOOLS or v not in ("subscription", "api"):
+            raise Stop("Billing must be subscription or api, for both tools or each, as claude=api,codex=subscription.")
+        out[t] = v
+    return out
+
+
 def safe_env(tool=None):
     """No child inherits platform credentials, or a paid API key unless its user chose API billing."""
     env = {k: v for k, v in os.environ.items() if not k.startswith("OQ_")}
-    allowed = PAID_ENV.get(tool, ()) if load_limits()["ai_billing"] == "api" else ()
+    allowed = PAID_ENV.get(tool, ()) if billing_of(load_limits(), tool) == "api" else ()
     for names in PAID_ENV.values():
         for name in names:
             if name not in allowed:
@@ -2043,7 +2071,7 @@ DEFAULT_LIMITS = {
     "tasks_per_day": 20, "minutes_per_day": 120, "tokens_per_day": 2000000,  # 0 = no cap
     "task_minutes": 30, "hours": "", "kinds": ["extract", "ask", "bib", "review", "notation", "consolidate", "latex"], "review_offered": True, "notation_offered": True, "consolidate_offered": True, "latex_offered": True, "paused": False,  # derivation is the costliest: opt-in
     "danus_enabled": False, "danus_workers": 1, "danus_minutes": 60,
-    "ai_billing": "subscription",  # "api" must be chosen explicitly, because it is charged per use
+    "ai_billing": {"claude": "subscription", "codex": "subscription"},  # "api" must be chosen explicitly, for each tool: it is charged per use
     "procedures": {}, "auto_procedures": False,  # the platform's procedures: each one is off until its user turns it on
 }
 
@@ -2102,9 +2130,7 @@ def clean_limits(raw):
             raise Stop('Hours must look like "22-7", or be empty for all day.')
         out["hours"] = str(raw["hours"] or "")
     if "ai_billing" in raw:
-        if raw["ai_billing"] not in ("subscription", "api"):
-            raise Stop("Billing must be subscription or api.")
-        out["ai_billing"] = raw["ai_billing"]
+        out["ai_billing"] = billing_setting(raw["ai_billing"])
     if "kinds" in raw:
         kinds = [k for k in KINDS if k in (raw["kinds"] or [])]
         out["kinds"] = kinds
@@ -2125,7 +2151,10 @@ def load_limits():
 
 
 def save_limits(raw):
-    merged = {**load_limits(), **raw}
+    current = load_limits()
+    if "ai_billing" in raw:  # one tool's choice leaves the other's as it is
+        raw = {**raw, "ai_billing": billing_setting(raw["ai_billing"], current.get("ai_billing"))}
+    merged = {**current, **raw}
     clean = {**clean_limits(merged), "review_offered": True, "notation_offered": True, "consolidate_offered": True, "latex_offered": True}
     data_dir().mkdir(parents=True, exist_ok=True)
     (data_dir() / "limits.json").write_text(json.dumps(clean, indent=2), encoding="utf-8")
@@ -2314,7 +2343,7 @@ BILLING_CACHE = {}
 
 def billing_problem(provider, limits):
     """A paid login that cannot be removed from the environment stops the work in subscription mode."""
-    if limits["ai_billing"] == "api" or not provider:
+    if not provider or billing_of(limits, provider) == "api":
         return None
     hit = BILLING_CACHE.get(provider)
     if hit and time.time() - hit[0] < 60:
@@ -2324,21 +2353,21 @@ def billing_problem(provider, limits):
         try:
             settings = json.loads((pathlib.Path.home() / ".claude" / "settings.json").read_text(encoding="utf-8"))
             if isinstance(settings, dict) and settings.get("apiKeyHelper"):
-                problem = "Claude is set to use a paid API key (apiKeyHelper). Remove it, or choose API billing."
+                problem = "Claude is set to use a paid API key (apiKeyHelper). Remove it, or choose API billing for Claude."
         except (OSError, ValueError):
             pass
         if not problem and shutil.which("claude"):
             try:
                 p = subprocess.run([shutil.which("claude"), "auth", "status"], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20, env=safe_env("claude"))
                 if json.loads(p.stdout).get("authMethod") in ("api_key", "api_key_helper", "third_party"):
-                    problem = "Claude is signed in with a paid API method. Sign in with your Claude plan, or choose API billing."
+                    problem = "Claude is signed in with a paid API method. Sign in with your Claude plan, or choose API billing for Claude."
             except (OSError, ValueError, AttributeError, subprocess.SubprocessError):
                 pass
     elif shutil.which("codex"):
         try:
             p = subprocess.run([shutil.which("codex"), "login", "status"], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20, env=safe_env("codex"))
             if "api key" in (p.stdout + p.stderr).lower():
-                problem = "Codex is signed in with a paid API key. Sign in with ChatGPT, or choose API billing."
+                problem = "Codex is signed in with a paid API key. Sign in with ChatGPT, or choose API billing for ChatGPT."
         except (OSError, subprocess.SubprocessError):
             pass
     BILLING_CACHE[provider] = (time.time(), problem)
@@ -5321,7 +5350,8 @@ def cmd_limits(a):
     limits = save_limits(changes) if changes else load_limits()
     day = Ledger().read()
     print(f"Paused: {'yes' if limits['paused'] else 'no'}")
-    print("Billing: subscription only, API keys are ignored" if limits["ai_billing"] == "subscription" else "Billing: API keys allowed, charged per use by the provider")
+    for t, name in (("claude", "Claude"), ("codex", "ChatGPT")):
+        print(f"Billing for {name}: " + ("subscription only, API keys are ignored" if billing_of(limits, t) == "subscription" else "API keys allowed, charged per use by the provider"))
     print(f"Stop at: {limits['max_session_percent']}% of the session limit, {limits['max_weekly_percent']}% of the weekly limit (ChatGPT only)")
     print(f"Today: {day['tasks']}/{limits['tasks_per_day'] or 'no limit'} tasks, {round(day['seconds'] / 60)}/{limits['minutes_per_day'] or 'no limit'} min, {day['tokens']}/{limits['tokens_per_day'] or 'no limit'} tokens")
     print(f"Per task: {limits['task_minutes']} min. Hours: {limits['hours'] or 'all day'}. Work: {', '.join(limits['kinds']) or 'none'}")
@@ -6073,7 +6103,7 @@ def parser():
     for flag, kind in (("max-session-percent", int), ("max-weekly-percent", int), ("tasks-per-day", int), ("minutes-per-day", int), ("tokens-per-day", int), ("task-minutes", int), ("hours", str), ("danus-workers", int), ("danus-minutes", int)):
         l.add_argument("--" + flag, type=kind)
     l.add_argument("--only", help="comma-separated: extract, ask, bib, derive, review, lean")
-    l.add_argument("--billing", choices=["subscription", "api"], help="api allows paid API keys, charged per use")
+    l.add_argument("--billing", help="subscription or api, for both tools, or for each as claude=api,codex=subscription: api allows paid API keys, charged per use")
     l.add_argument("--pause", action="store_true")
     l.add_argument("--resume", action="store_true")
     l.set_defaults(fn=cmd_limits)
@@ -6167,7 +6197,7 @@ button.btn{border:1px solid var(--line);background:var(--panel);color:var(--text
 .row{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 0;border-top:1px solid var(--line)}.row:first-of-type{border-top:0}.row>div{min-width:0}.row small{display:block;color:var(--muted)}.pill{flex:none;padding:2px 9px;border-radius:99px;background:var(--soft);color:var(--accent);font-size:12px;font-weight:700}.pill.good{background:var(--goodbg);color:var(--good)}.pill.warn{background:var(--warnbg);color:var(--warn)}
 .log{max-height:240px;overflow:auto;font:12px/1.6 ui-monospace,Menlo,monospace;white-space:pre-wrap;overflow-wrap:anywhere}.log span{color:var(--muted);margin-right:8px}.empty{color:var(--muted);padding:6px 0}
 label.f{display:grid;gap:4px;margin-bottom:12px;font-weight:650;font-size:13px}label.f small{font-weight:400;color:var(--muted)}input[type=text],input[type=password],input[type=number]{width:100%;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--panel);color:var(--text);font:inherit}select{width:100%;padding:8px 30px 8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--panel) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23667085' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E") no-repeat right 10px center/12px 12px;color:var(--text);font:inherit;-webkit-appearance:none;appearance:none;text-overflow:ellipsis;cursor:pointer}input[type=range]{width:100%;accent-color:var(--accent)}.check{display:flex;gap:8px;align-items:center;padding:4px 0;font-weight:500}.check.proc{align-items:flex-start}.check.proc input{margin-top:3px}.check.proc small{display:block;color:var(--muted);font-weight:400;font-size:12px}.ver{margin-top:auto;display:grid;gap:2px;padding:10px 11px 2px;color:#c7c9f0}.ver small{font-size:11.5px}.ver button{all:unset;cursor:pointer;margin-top:3px;font-size:11.5px;font-weight:700;color:#fff;text-decoration:underline}.ver a{margin-top:3px;font-size:11.5px;color:#c7c9f0}.ver button:focus-visible{outline:2px solid #fff;outline-offset:2px}.update{display:flex;align-items:center;justify-content:space-between;gap:12px;background:var(--soft);border-color:transparent}.update div{display:grid;min-width:0}.update span{color:var(--muted);font-size:13px}.update a.btn{border:1px solid var(--accent);background:var(--accent);color:#fff;border-radius:8px;padding:8px 13px;font-weight:650;text-decoration:none}.run-form h3{font-size:13px;margin:0 0 8px}.run-form textarea{width:100%;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--panel);color:var(--text);font:inherit;resize:vertical}.run-btn{width:100%;padding:12px;font-size:15px}.pill.bad{background:var(--badbg);color:var(--bad)}.err{padding:9px 11px;border-radius:8px;background:var(--badbg);color:var(--bad);margin-bottom:12px;overflow-wrap:anywhere}.note{padding:9px 11px;border-radius:8px;background:var(--soft);font-size:13px;margin:10px 0}.code{font:700 20px ui-monospace,Menlo,monospace;letter-spacing:.06em}.steps{display:grid;gap:6px;margin:0 0 12px;padding:0;list-style:none}.steps li{display:flex;gap:8px;align-items:center}.steps i{width:20px;height:20px;border-radius:50%;display:grid;place-items:center;background:var(--line);font-style:normal;font-size:11px;font-weight:800}.steps li.ok i{background:var(--good);color:#fff}
-.mode-pick{display:grid;gap:6px;margin:0 0 12px}.mode-pick .check{align-items:flex-start;padding:9px 10px;border:1px solid var(--line);border-radius:8px}.actions{display:flex;flex-wrap:wrap;gap:8px}.toggle{all:unset;flex:none;display:inline-flex;align-items:center;gap:8px;cursor:pointer;font-size:12.5px;font-weight:700;color:var(--muted);min-width:86px;justify-content:flex-end}.toggle i{position:relative;width:34px;height:20px;border-radius:99px;background:var(--line);transition:background .15s}.toggle i:after{content:"";position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:50%;background:#fff;box-shadow:0 1px 2px #0005;transition:left .15s}.toggle[aria-checked=true]{color:var(--good)}.toggle[aria-checked=true] i{background:var(--good)}.toggle[aria-checked=true] i:after{left:16px}.toggle:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:6px}.row.off b{color:var(--muted)}
+fieldset.billing{border:0;margin:0 0 10px;padding:0;display:grid;gap:4px;min-width:0}fieldset.billing legend{font-weight:650;margin:0 0 4px;padding:0}.mode-pick{display:grid;gap:6px;margin:0 0 12px}.mode-pick .check{align-items:flex-start;padding:9px 10px;border:1px solid var(--line);border-radius:8px}.actions{display:flex;flex-wrap:wrap;gap:8px}.toggle{all:unset;flex:none;display:inline-flex;align-items:center;gap:8px;cursor:pointer;font-size:12.5px;font-weight:700;color:var(--muted);min-width:86px;justify-content:flex-end}.toggle i{position:relative;width:34px;height:20px;border-radius:99px;background:var(--line);transition:background .15s}.toggle i:after{content:"";position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:50%;background:#fff;box-shadow:0 1px 2px #0005;transition:left .15s}.toggle[aria-checked=true]{color:var(--good)}.toggle[aria-checked=true] i{background:var(--good)}.toggle[aria-checked=true] i:after{left:16px}.toggle:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:6px}.row.off b{color:var(--muted)}
 input.switch{-webkit-appearance:none;appearance:none;flex:none;position:relative;width:36px;height:21px;margin:1px 0 0;border-radius:99px;background:var(--line);cursor:pointer;transition:background .15s}input.switch:after{content:"";position:absolute;top:2px;left:2px;width:17px;height:17px;border-radius:50%;background:#fff;box-shadow:0 1px 2px #0005;transition:left .15s}input.switch:checked{background:var(--good)}input.switch:checked:after{left:17px}input.switch:disabled{opacity:.45;cursor:default}
 .wrow{display:grid;grid-template-columns:minmax(0,1fr) minmax(180px,250px);gap:8px 16px;align-items:center;padding:10px 0;border-top:1px solid var(--line)}.panel h2+.wrow,.panel .hint+.wrow{border-top:0}.wmain{display:flex;gap:11px;align-items:flex-start;min-width:0;cursor:pointer}.wmain>span{display:grid;gap:1px;min-width:0}.wmain small{color:var(--muted);font-size:12.5px}.wrow.off .wmain b{color:var(--muted)}.wrow.off select{opacity:.55}.wrow.sub .wmain{cursor:default}.nosw{flex:none;width:36px}.wrow>.btn{justify-self:end}
 .seg{display:flex;flex-wrap:wrap;align-items:center;gap:4px;margin:0 0 6px}.seg span{color:var(--muted);font-size:13px;margin-right:6px}.seg button{all:unset;cursor:pointer;padding:6px 12px;border:1px solid var(--line);border-radius:8px;background:var(--panel);font-weight:650;font-size:13px}.seg button.on{border-color:var(--accent);background:var(--soft);color:var(--accent)}.seg button:focus-visible,button.link:focus-visible{outline:2px solid var(--accent);outline-offset:2px}.hint{color:var(--muted);font-size:13px;margin:0 0 14px}
@@ -6221,7 +6251,7 @@ const work=()=>{const m=S.models;if(!m)return'<h1>Work</h1><p class=sub>Loading�
  return`<h1>Work</h1><p class=sub>What this computer does for your projects, and with which model.${p==='claude'?' <b>Automatic</b> chooses a suitable model for each kind of work and follows new releases.':''}</p>${both?`<div class=seg role=group aria-label="Models for"><span>Models for</span>${['claude','codex'].map(x=>`<button class="${x===p?'on':''}" data-mp=${x} aria-pressed=${x===p}>${toolName(x)}${S.provider===x?' · in use':''}</button>`).join('')}</div><p class=hint>${p===S.provider?`Work runs on ${toolName(p)}: these models do it. What ${toolName(p)} writes is reviewed independently by ${toolName(other)}, with the models chosen under ${toolName(other)}.`:`Work runs on ${toolName(S.provider)}. Here only the models that check its work are used: <b>Independent review</b>${(S.procedures||[]).some(x=>x.independent)?', and '+(S.procedures||[]).filter(x=>x.independent).map(x=>'<b>'+e(x.label)+'</b>').join(', '):''}. The others apply if this computer works on ${toolName(p)} instead.`}${p==='codex'?` <b>Automatic</b> is ${e(short(((S.models.suggest.codex||[]).find(x=>x.id===S.models.codex_auto)||{}).label||S.models.codex_auto||'the default model of your ChatGPT account'))}, the model set in your ChatGPT settings.`:''}</p>`:''}${WORK.map(([g,rows])=>`<section class=panel><h2>${g}</h2>${rows.map(r=>workRow(...r,p)).join('')}${g==='Checking'?leanRow():''}${g==='Proving'&&(!both||p===S.models.danus_tool)?danusRow():''}</section>`).join('')}${procSection(p)}${saveBar()}`};
 const PRESETS={light:['Light','Leaves most of your subscription to you.',{max_session_percent:30,max_weekly_percent:30,tasks_per_day:10,minutes_per_day:60,tokens_per_day:1000000,task_minutes:20}],balanced:['Balanced','The default.',{max_session_percent:50,max_weekly_percent:50,tasks_per_day:20,minutes_per_day:120,tokens_per_day:2000000,task_minutes:30}],generous:['Generous','For a computer that works mostly for the projects.',{max_session_percent:80,max_weekly_percent:80,tasks_per_day:0,minutes_per_day:480,tokens_per_day:0,task_minutes:60}]};
 const preset=d=>Object.keys(PRESETS).find(k=>Object.entries(PRESETS[k][2]).every(([f,v])=>d[f]===v))||'custom';
-const hourOpts=v=>Array.from({length:24},(_,h)=>`<option value=${h} ${+v===h?'selected':''}>${String(h).padStart(2,'0')}:00</option>`).join('');
+const bill=t=>{const b=S.limits.ai_billing;return typeof b==='object'&&b?(b[t]||'subscription'):(b||'subscription')};const hourOpts=v=>Array.from({length:24},(_,h)=>`<option value=${h} ${+v===h?'selected':''}>${String(h).padStart(2,'0')}:00</option>`).join('');
 const capText=v=>v?String(v):'no cap';
 const limits=()=>{const cur=preset(draft),codex=S.tools?.codex?.signed_in||S.provider==='codex',[h1,h2]=(draft.hours||'').split('-');
  return`<h1>Limits</h1><p class=sub>How much of your AI subscription this computer may use, for all your active projects together. Limits are checked before each task. At a limit, work pauses until the reset or the next day.</p>
@@ -6231,7 +6261,7 @@ const limits=()=>{const cur=preset(draft),codex=S.tools?.codex?.signed_in||S.pro
 <section class=panel><h2>Working hours</h2><label class=check>${sw('data-hall',!draft.hours,'All day')} <span><b>All day</b></span></label>${draft.hours?`<div class=hours><label class=f>From<select data-h=0>${hourOpts(h1)}</select></label><label class=f>Until<select data-h=1>${hourOpts(h2)}</select></label></div><p class=hint>Overnight works too, for example from 22:00 until 07:00.</p>`:''}</section>${saveBar()}`};
 const setupBox=()=>{const n=(draft||S.limits).kinds.length,l=preset(S.limits);return`<section class=panel><h2>This computer</h2><div class=row><div><b>Work</b><small>${n} kind${n===1?'':'s'} of work turned on</small></div><button class=btn data-go=work>Change</button></div><div class=row><div><b>Limits</b><small>${l==='custom'?'Custom':PRESETS[l][0]} · ${capText(S.limits.tasks_per_day)} tasks and ${S.limits.minutes_per_day?S.limits.minutes_per_day+' minutes':'no time cap'} a day${S.limits.hours?' · '+e(S.limits.hours.replace('-',':00 to '))+':00':''}</small></div><button class=btn data-go=limits>Change</button></div></section>`};
 const account=()=>{const t=n=>{const x=S.tools[n],j=S.jobs['install-'+n]?.running,g=S.jobs['login-'+n]?.running;return`<div class=row><div><b>${toolName(n)}</b><small>${x.installed?(x.signed_in?'Installed and signed in':'Installed, sign-in needed'):'Not installed'}${x.via_app?' · from Claude for Mac':''}</small></div>${!x.installed?`<button class=btn data-tool=install data-n=${n} ${j?'disabled':''}>${j?'Installing…':'Install'}</button>`:!x.signed_in?`<button class="btn primary" data-tool=login data-n=${n} ${g?'disabled':''}>${g?'Check your browser…':'Sign in'}</button>`:`<button class=btn data-use=${n} ${S.provider===n?'disabled':''}>${S.provider===n?'In use':'Use this'}</button>`}</div>`};
- return`<h1>Accounts</h1><p class=sub>The app uses your own AI account, on this computer.</p><section class=panel><h2>1. Choose your AI</h2>${t('claude')}${t('codex')}</section><section class=panel><h2>2. Connect to the platform</h2>${S.connected?`<div class=row><div><b>Connected</b><small>${e(S.url)}</small></div><button class="btn danger" data-a=disconnect>Disconnect</button></div>`:`<label class=f>Platform address<input type=text id=url data-c=url value="${e(CF.url??(S.url||'https://projects.ludovicpatey.com'))}"></label><label class=f>Personal key<small>Create it on your profile page on the platform, then paste it here.</small><input type=password id=key data-c=key autocomplete=off placeholder="ouk_…" value="${e(CF.key||'')}"></label>${connectErr||S.error?`<div class=err id=cerr role=alert>${e(connectErr||S.error)}</div>`:''}<button class="btn primary" data-a=connect ${connecting?'disabled':''}>${connecting?'Connecting…':'Connect'}</button>`}</section><section class=panel><h2>3. How AI use is paid</h2><label class=check><input type=radio name=billing data-billing=subscription ${S.limits.ai_billing==='subscription'?'checked':''}> <span><b>My subscription only</b> (recommended). API keys on this computer are ignored.</span></label><label class=check><input type=radio name=billing data-billing=api ${S.limits.ai_billing==='api'?'checked':''}> <span><b>Allow a paid API key.</b> The provider charges each use.</span></label><div class=note>If you turned on <b>usage credits</b> in your Claude settings, background work can spend them after your plan limit. Keep them off, or set a monthly cap.</div></section>`};
+ return`<h1>Accounts</h1><p class=sub>The app uses your own AI account, on this computer.</p><section class=panel><h2>1. Choose your AI</h2>${t('claude')}${t('codex')}</section><section class=panel><h2>2. Connect to the platform</h2>${S.connected?`<div class=row><div><b>Connected</b><small>${e(S.url)}</small></div><button class="btn danger" data-a=disconnect>Disconnect</button></div>`:`<label class=f>Platform address<input type=text id=url data-c=url value="${e(CF.url??(S.url||'https://projects.ludovicpatey.com'))}"></label><label class=f>Personal key<small>Create it on your profile page on the platform, then paste it here.</small><input type=password id=key data-c=key autocomplete=off placeholder="ouk_…" value="${e(CF.key||'')}"></label>${connectErr||S.error?`<div class=err id=cerr role=alert>${e(connectErr||S.error)}</div>`:''}<button class="btn primary" data-a=connect ${connecting?'disabled':''}>${connecting?'Connecting…':'Connect'}</button>`}</section><section class=panel><h2>3. How AI use is paid</h2><p class=sub>For each AI, separately.</p>${[['claude','Claude'],['codex','ChatGPT']].map(([k,n])=>{const v=bill(k);return`<fieldset class=billing><legend>${n}</legend><label class=check><input type=radio name=billing-${k} data-billing="${k}:subscription" ${v==='subscription'?'checked':''}> <span><b>My subscription only</b> (recommended). ${n} API keys on this computer are ignored.</span></label><label class=check><input type=radio name=billing-${k} data-billing="${k}:api" ${v==='api'?'checked':''}> <span><b>Allow a paid API key.</b> The provider charges each use of ${n}.</span></label></fieldset>`}).join('')}<div class=note>If you turned on <b>usage credits</b> in your Claude settings, background work can spend them after your plan limit. Keep them off, or set a monthly cap.</div></section>`};
 const fmtMin=m=>{m=Math.round(m);return m>=60?`${Math.floor(m/60)} h ${String(m%60).padStart(2,'0')}`:`${m} min`};
 const runLabels={starting:['Starting','warn'],running:['Running','good'],waiting:['Waiting for the reset','warn'],stopping:['Stopping','warn'],stopped:['Finished',''],failed:['Failed','bad'],cancelled:['Cancelled',''],interrupted:['Interrupted','warn']};
 const runStatus=r=>{if(!r.status||r.status==='idle')return'';const l=runLabels[r.status]||[r.status,''];const active=r.active;let h=`<section class="panel hero ${r.status==='running'?'on':active?'hold':''}"><span class=dot></span><div><b>Proof search: ${e(l[0])}</b><span>${r.status==='waiting'?e(r.wait_reason||'')+(r.retry_at?' · continues around '+e(when(r.retry_at)):''):active?'Your limits are checked continuously.':r.stop_reason?(r.status==='failed'?'Stopped: '+e(r.stop_reason):'Stopped at '+e(r.stop_reason)+'.'):''}</span></div>${active?`<button class="btn danger" data-a=danusstop ${r.status==='stopping'?'disabled':''}>${r.status==='stopping'?'Stopping…':'Stop now'}</button>`:''}</section>`;
@@ -6259,7 +6289,7 @@ document.addEventListener('change',ev=>{const t=ev.target,d=t.dataset||{};if(d.p
  if(d.preset&&d.preset!=='custom'){Object.assign(draft,PRESETS[d.preset][2]);t.blur();render()}if(d.preset==='custom'){t.blur();document.querySelector('[data-l=tasks_per_day]')?.focus()}
  if('hall'in d){draft.hours=t.checked?'':'9-18';t.blur();render()}if(d.h!==undefined){const v=[...document.querySelectorAll('[data-h]')].map(x=>x.value);draft.hours=v[0]===v[1]?'':v.join('-');t.blur();render()}
  if(d.l&&t.type==='number'){t.blur();render()}});
-async function saveAll(){document.activeElement?.blur();const{paused,...rest}=draft;await call('/api/limits',rest);if(msg)return;if(MD&&Object.keys(MD).length){const p=modelTool(),{danus,...edits}=MD;await call('/api/models',{provider:p,choices:{...(S.models.choices[p]||{}),...edits},...(danus===undefined?{}:{danus})});if(msg)return}draft={...S.limits};MD=null;MO={};render()}document.addEventListener('click',ev=>{if(ev.target.closest('button')?.dataset.a==='leansetup'&&confirm('Download Lean and Mathlib? This uses about '+(S.lean?.min_free_gb||10)+' GB of disk space.'))call('/api/lean/setup')});document.addEventListener('click',ev=>{const x=ev.target.closest('button')?.dataset.mp;if(x){if(MD&&Object.keys(MD).length&&!confirm('Discard the model changes not saved yet?'))return;MP=x;MD=null;MO={};render()}});document.addEventListener('input',ev=>{const k=ev.target.dataset?.md;if(k)MD={...(MD||{}),[k]:ev.target.value}});document.addEventListener('change',ev=>{const ms=ev.target.dataset?.msel;if(ms){const val=ev.target.value;ev.target.blur();if(val==='__other'){MO={...MO,[ms]:1};MD={...(MD||{}),[ms]:''}}else MD={...(MD||{}),[ms]:val};return render()}const en=ev.target.dataset?.dengine;if(en){ev.target.blur();if(en==='claude'&&!confirm(CLAUDE_WARNING))return load();return call('/api/danus/engine',{engine:en,accept:en==='claude'})}const dm=ev.target.dataset?.dmode;if(dm){ev.target.blur();if(dm==='native'&&!confirm(NATIVE_WARNING))return load();return call('/api/danus/mode',{mode:dm,accept:dm==='native'})}const b=ev.target.dataset?.billing;if(!b)return;ev.target.blur();if(b==='api'&&!confirm('Allow a paid API key? The AI provider will charge each use to that key.'))return load();call('/api/limits',{ai_billing:b}).then(()=>{if(!msg)draft={...S.limits}})});
+async function saveAll(){document.activeElement?.blur();const{paused,...rest}=draft;await call('/api/limits',rest);if(msg)return;if(MD&&Object.keys(MD).length){const p=modelTool(),{danus,...edits}=MD;await call('/api/models',{provider:p,choices:{...(S.models.choices[p]||{}),...edits},...(danus===undefined?{}:{danus})});if(msg)return}draft={...S.limits};MD=null;MO={};render()}document.addEventListener('click',ev=>{if(ev.target.closest('button')?.dataset.a==='leansetup'&&confirm('Download Lean and Mathlib? This uses about '+(S.lean?.min_free_gb||10)+' GB of disk space.'))call('/api/lean/setup')});document.addEventListener('click',ev=>{const x=ev.target.closest('button')?.dataset.mp;if(x){if(MD&&Object.keys(MD).length&&!confirm('Discard the model changes not saved yet?'))return;MP=x;MD=null;MO={};render()}});document.addEventListener('input',ev=>{const k=ev.target.dataset?.md;if(k)MD={...(MD||{}),[k]:ev.target.value}});document.addEventListener('change',ev=>{const ms=ev.target.dataset?.msel;if(ms){const val=ev.target.value;ev.target.blur();if(val==='__other'){MO={...MO,[ms]:1};MD={...(MD||{}),[ms]:''}}else MD={...(MD||{}),[ms]:val};return render()}const en=ev.target.dataset?.dengine;if(en){ev.target.blur();if(en==='claude'&&!confirm(CLAUDE_WARNING))return load();return call('/api/danus/engine',{engine:en,accept:en==='claude'})}const dm=ev.target.dataset?.dmode;if(dm){ev.target.blur();if(dm==='native'&&!confirm(NATIVE_WARNING))return load();return call('/api/danus/mode',{mode:dm,accept:dm==='native'})}const b=ev.target.dataset?.billing;if(!b)return;ev.target.blur();const[bt,bv]=b.split(':'),bn=bt==='claude'?'Claude':'ChatGPT';if(bv==='api'&&!confirm(`Allow a paid ${bn} API key? The AI provider will charge each use of ${bn} to that key. The other AI keeps its own choice.`))return load();call('/api/limits',{ai_billing:{[bt]:bv}}).then(()=>{if(!msg)draft={...S.limits}})});
 load();setInterval(()=>{if(!document.hidden)load()},3000);
 </script></body></html>
 '''

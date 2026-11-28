@@ -328,6 +328,21 @@ test('billing: a paid API key is ignored unless its user explicitly allows it', 
   calls = fs.readFileSync(path.join(tmp, 'log'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
   assert.deepEqual(calls.at(-1).paid, ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN']);
   assert.equal(oq(['limits', '--billing', 'free'], env).status, 2);
+  assert.equal(oq(['limits', '--billing', 'claude=free'], env).status, 2);
+});
+
+test('billing is chosen for each AI: an API key for Claude, the ChatGPT plan for Codex', async () => {
+  const env = limitEnv('billing-each', { ANTHROPIC_API_KEY: 'sk-test', OPENAI_API_KEY: 'sk-openai' });
+  const out = oq(['limits', '--billing', 'claude=api'], env).stdout;
+  assert.match(out, /Billing for Claude: API keys allowed/); assert.match(out, /Billing for ChatGPT: subscription only/);
+  // One AI's choice leaves the other's as it was.
+  assert.match(oq(['limits', '--billing', 'codex=subscription'], env).stdout, /Billing for Claude: API keys allowed/);
+  const py = (code) => spawnSync('python3', ['-c', `import importlib.util, json, sys
+spec = importlib.util.spec_from_file_location("oq", sys.argv[1]); oq = importlib.util.module_from_spec(spec); spec.loader.exec_module(oq)
+${code}`, CLIENT], { env: { ...process.env, HOME: tmp, ...env, ANTHROPIC_API_KEY: 'sk-test', OPENAI_API_KEY: 'sk-openai' }, encoding: 'utf8' }).stdout.trim();
+  assert.equal(py('print("ANTHROPIC_API_KEY" in oq.safe_env("claude"), "OPENAI_API_KEY" in oq.safe_env("codex"))'), 'True False');
+  // A setting saved before, one word, applies to both.
+  assert.equal(py('print(oq.billing_of({"ai_billing": "api"}, "codex"), oq.billing_of({}, "claude"))'), 'api subscription');
 });
 
 test('billing: a tool configured with a paid key is put on hold', async () => {
