@@ -3,7 +3,7 @@ declare(strict_types=1);
 
 namespace App;
 
-use App\Controllers\FactController;
+use App\Controllers\{AiTaskController, FactController};
 
 /**
  * Repair of a proof an AI review found flawed: an AI of another company than the reviewer repairs it, or says why the review is
@@ -144,14 +144,44 @@ final class ProofRepair
     public static function batch(int $pid, string $step, string $model): array
     {
         $around = array_values(array_unique(array_filter(array_merge(Verification::companiesAround($pid), [Verification::company($model)]))));
-        $out = []; $chars = 0; $full = false;
+        $out = []; $chars = 0; $full = false; $source = false;
         foreach (self::due($pid, $step) as $r) {
             if (!self::mayTake($r, $model, $around)) continue;
+            // One source per batch: a fact taken from a paper is repaired with that paper in hand, and a task carries one document.
+            $s = self::sourceKey((int)$r['fact_id']);
+            if ($source !== false && $s !== $source) { $full = true; continue; } // the others go in the next task
             $size = strlen((string)$r['steps_json']) + (int)Db::value('SELECT LENGTH(statement_html) + LENGTH(COALESCE(proof_html, \'\')) FROM fact_revisions WHERE fact_id = ? AND revision_no = ?', [$r['fact_id'], $r['revision_no']]);
             if ($out && (count($out) >= self::BATCH || $chars + $size > self::CHARS)) { $full = true; break; }
-            $out[] = (int)$r['id']; $chars += $size;
+            $out[] = (int)$r['id']; $chars += $size; $source = $s;
         }
         return [$out, $full];
+    }
+
+    /**
+     * Repairs that ended in a gap before repairers could read the paper a fact was taken from get one more round, once, with the paper.
+     * Most gaps of extracted facts were what the extraction left out of the paper. Idempotent: a reopened repair says so in its steps.
+     */
+    public static function reopenWithPapers(): int
+    {
+        $n = 0;
+        foreach (Db::all("SELECT * FROM proof_repairs WHERE kind = 'proof' AND state = 'gap' AND round < ? AND steps_json NOT LIKE '%reopened_with_paper%'", [self::ROUNDS]) as $r) {
+            $f = Db::one('SELECT method, current_revision, deleted_at, retracted_at FROM facts WHERE id = ?', [$r['fact_id']]);
+            if (!$f || $f['deleted_at'] || $f['retracted_at'] || (int)$f['current_revision'] !== (int)$r['revision_no'] || $f['method'] !== 'extracted') continue;
+            if (!AiTaskController::readableSource((int)$r['fact_id'])) continue;
+            $steps = json_decode((string)$r['steps_json'], true) ?: [];
+            $steps[] = ['step' => 'note', 'model' => null, 'person' => null, 'outcome' => 'reopened_with_paper', 'at' => Db::now(),
+                'text' => 'Reopened: this repair ended before repairers could read the paper the fact was taken from. It gets one more round, with the paper.'];
+            Db::update('proof_repairs', ['state' => 'repair', 'round' => (int)$r['round'] + 1, 'steps_json' => json_encode($steps), 'updated_at' => Db::now()], 'id = :id', ['id' => $r['id']]);
+            $n++;
+        }
+        return $n;
+    }
+
+    /** Where the fact of a repair can be read: "document:3", "bib:5", or null for a fact with no readable source. */
+    private static function sourceKey(int $fid): ?string
+    {
+        $s = AiTaskController::readableSource($fid);
+        return $s ? $s[0] . ':' . $s[1] : null;
     }
 
     // ----- what the AI reads -----
@@ -177,7 +207,9 @@ final class ProofRepair
                     'basis' => $graph[(int)$d['id']]['basis'] ?? null, 'usable' => $usable[(int)$d['id']] ?? false], $deps),
                 'steps' => array_map(fn($s) => array_intersect_key($s, array_flip(['step', 'model', 'person', 'verdict', 'outcome', 'text'])), json_decode((string)$r['steps_json'], true) ?: [])];
         }
-        return ['repairs' => $out];
+        // The paper the facts were taken from: its claims, definitions and hypotheses may fill a gap the extraction left.
+        $doc = $out ? AiTaskController::factSourceDocument($out[0]['fact']['fact_id']) : null;
+        return ['repairs' => $out] + ($doc ? ['document' => $doc] : []);
     }
 
     // ----- applying the answers -----

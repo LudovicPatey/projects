@@ -1,7 +1,7 @@
 {
  "min_version": "1.0.0",
- "client_version": "1.23.1",
- "fingerprint": "4f9de39c0f57e1f58ec2f56785da9fae3b1efd864362d3133648231d09100777",
+ "client_version": "1.23.2",
+ "fingerprint": "7a46066a9c390fbf8cfd9b0c6534c2060ee3fa89b216a0e70486147544354860",
  "routes": [
   "GET /api/ai/procedures AiTaskController::procedures",
   "GET /api/bib/{id}/pdf BibController::pdf",
@@ -476,12 +476,12 @@
   "Notify::mentions": "87e12b1918ae6b9f84992280147d662e5dc4a5fff01d5418c4f370b99106da23",
   "Notify::send": "49a37c414cc94840696f77cfb49f21cc9ee4bfed2c9785504b4ab0825b71d7fe",
   "Procedures::CAPABILITIES": "4dce42bbadf21b695afcf974783a43c20da9c3e58306e6347d7f13d1e61f5e30",
-  "Procedures::INSTRUCTIONS": "1a2aaa88a533960ae6e3b8df82d13b1caec30a7c4e4389f7be2ce3047a2d5cfb",
+  "Procedures::INSTRUCTIONS": "d29e390dda527d0bf5e4c25739925414fc9c0a0d8b44a16057cbd28003f2c12e",
   "Procedures::REQUEST_NOTE": "24b0a276d5999286c5ee3500049fb549cab02c47210fcc847ff3fd0c652e1b6a",
   "Procedures::SCHEMAS": "e394d0e9608f882b9832b90c1cdb78386cac3feb870353c45d24d3d4af0c85f1",
   "Procedures::apply": "a054b2c79f791da2513248dc66fcfd5938b976ad624e36daa78b9521aa2fa9bd",
   "Procedures::capabilities": "0cd0fd2bbacd82074d877b676192b2e11c0b127be10e089ebd2c1de62a47729e",
-  "Procedures::defs": "93227ae4016b43f38e20a8fca7c371d2c2c47f377b243d61563023b31cb7b4c8",
+  "Procedures::defs": "800e4000b5cc4c5be78c1f37fed80242eae7b84bb587631327eb291d7222feb7",
   "Procedures::has": "203dad6c3384cffbdd266434aa8286ddabbcbbed33b7a514a2bd53f87a93ef5d",
   "Procedures::ids": "32ebb86ef9b9aa387c5021d813c1a40a06409b331d8b9c4badeb5ac4115d82b3",
   "Procedures::list": "efac72852dccd84d345784b36a1763d4b83b4ac38e5eddcd1f530b8ff22e68e2",
@@ -499,8 +499,8 @@
   "ProofRepair::addProof": "3ad6accb20a2b197179117c99bdd62ad523d08c5540f21c920a47f8576730862",
   "ProofRepair::applyChecks": "04cc65281fd7afff0cf291d98ccfbed446e777622a1cf23729a10918cda063e7",
   "ProofRepair::applyRepairs": "48bcce3f6885e6ed8e3194a62087da52784c820aec69cb4c343e4acbc5ae9bdb",
-  "ProofRepair::batch": "aeea2036efd7f715de09a2be0ca5d488954d63986a17160c9ea9aae744a921c3",
-  "ProofRepair::context": "b7f0911f9085538a186f9bce59a494554f9af67dfd85f818daa9eff416b9acfb",
+  "ProofRepair::batch": "916171eb0d7743e854aebe226d74e643f249d9bf4b9dc4cc0a06be63029ee651",
+  "ProofRepair::context": "90e57345cc192ae1f40c2c1e0f8fd8f9e0810a2ed9b6a21ad024e058a9c44a5e",
   "ProofRepair::due": "69d4b06fc1768b5dc8b9d5c64d8ce60732df0ed6f5b60e077297479dc80d4a70",
   "ProofRepair::ensure": "bea182bbd4ad8c7112b763a6871e23b972f04f7a4829cd2b1ba9ad7a2fbe9136",
   "ProofRepair::forFact": "58f72f3e61dac6920f33bc0c0b0022f6a95a3bc9b14463ead6944c7af20c4846",
@@ -513,6 +513,7 @@
   "ProofRepair::resolvedReviews": "92cae83fb8b9d7252841254eaf3e2ea88fa71ee3f0c91bbe2eb1806195399846",
   "ProofRepair::reviewOriginal": "2689325ffbf2dd9f977a2ea65984b8f4c592d7ebb5d216353b846b70e9dc4f83",
   "ProofRepair::reviewProof": "56233f4535a641c36cb4d57dfac98d16e6b2bef9b5aed39ab9087671ad8e1855",
+  "ProofRepair::sourceKey": "8dcafd2f5f2286b5ddf4a8db6092b8d11b3b0cc6837fbb19a9e32282489593a0",
   "ProofRepair::start": "1719782984dc29bfa7ee251f0dd5b8651acc5f516d75c19c58c7b55a794a7caa",
   "ProofRepair::taskItems": "f2e3bdb506060a8ee7e14f71dfa668bb71c707e66e86d3f4da32c6837fe791a2",
   "Provenance::agentModel": "5db96fa4e573802a8531b0af6017329eefac8f26271e65547a087b78eb6c306f",
@@ -2204,6 +2205,20 @@
     "+Journal::updated",
     "+Journal::wants",
     "+Journal::write"
+   ]
+  },
+  {
+   "date": "2026-11-28",
+   "decision": "compatible",
+   "client_version": "1.23.2",
+   "min_version": "1.0.0",
+   "note": "Repair procedures now need the document capability and receive the paper of extracted facts; clients that declare document (all since 1.12) keep getting them; the extraction answer gains an optional intuition",
+   "changed": [
+    "Procedures::INSTRUCTIONS",
+    "Procedures::defs",
+    "ProofRepair::batch",
+    "ProofRepair::context",
+    "+ProofRepair::sourceKey"
    ]
   }
  ]

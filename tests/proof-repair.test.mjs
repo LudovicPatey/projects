@@ -1,9 +1,10 @@
 // A proof an AI review found flawed is repaired by an AI of another company and checked again by one of the reviewer's side, in
 // rounds, until both agree on a proof, both agree on a gap, or the rounds run out and people decide.
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { after, before, test } from 'node:test';
 import { startApp } from './harness.mjs';
-import { repairView } from '../public/assets/js/repair-model.js';
+import { repairStep, repairView } from '../public/assets/js/repair-model.js';
 
 const ANN = '0000-0002-1825-0097';
 const NOW = { sweeps: { quiet_minutes: 0, check_minutes: 0, rewrite_hours: 0, source_hours: 0, check_hours: 0, second_hours: 0, symbols_hours: 0, review_hours: 0, consolidate_hours: 0, repair_hours: 0, recheck_hours: 0 } };
@@ -13,7 +14,7 @@ const project = async (title) => (await app.call(ann, 'POST', '/api/projects', {
 const F = (ref, extra = {}) => ({ ref, title: ref, kind: 'lemma', labels: ['conclusion'], method: 'deduced', statement_text: `S ${ref}.`, proof_text: `Proof of ${ref}.`, ...extra });
 const facts = async (pid, list) => Object.fromEntries((await app.call(key, 'POST', `/api/projects/${pid}/facts/batch`, { format: 'native', ai_model: 'claude-opus-5-5', facts: list })).data.created.map((x) => [x.ref, x.id]));
 const review = (fid, model, verdict, body = 'Step 2 uses a bound that is not proved.') => app.call(key, 'POST', `/api/facts/${fid}/reviews`, { verdict, body_text: body, ai_model: model });
-const claim = (pid, kind, model) => app.call(key, 'POST', '/api/ai/tasks/claim', { client_name: 'c', ai_model: model, project_id: pid, kinds: [kind], models: { [kind]: [model] }, features: ['procedures', 'review'], capabilities: [] });
+const claim = (pid, kind, model) => app.call(key, 'POST', '/api/ai/tasks/claim', { client_name: 'c', ai_model: model, project_id: pid, kinds: [kind], models: { [kind]: [model] }, features: ['procedures', 'review'], capabilities: ['document'] });
 const answer = (t, model, ans) => app.call(key, 'POST', `/api/ai/tasks/${t.id}/answer`, { lease: t.lease, ai_model: model, generation_seconds: 9, answer: ans });
 const fact = async (fid) => (await app.call(ann, 'GET', `/api/facts/${fid}`)).data;
 
@@ -132,4 +133,43 @@ test('the overview lists the disputed facts that wait for people, not those an A
   const more = actions.find((x) => x.kind === 'disputed_more');
   assert.equal(more.title, '2 other disputed facts no AI is repairing');
   assert.deepEqual(more.link, { view: 'facts', query: { status: 'disputed' } });
+});
+
+// A fact taken from a paper is repaired with that paper in hand: what the extraction left out (a claim, a definition) is there.
+test('a repair of a fact taken from a paper receives the paper, one paper per task', async () => {
+  const pid = await project('From papers');
+  const PDF = Buffer.from('%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj 2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj 3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n');
+  const upload = async (title) => {
+    const f = new FormData(); f.set('title', title); f.set('origin', 'human'); f.set('pdf', new Blob([PDF], { type: 'application/pdf' }), 'p.pdf');
+    return (await (await fetch(`${app.base}/api/projects/${pid}/documents`, { method: 'POST', headers: { Cookie: ann.cookie, 'X-CSRF-Token': ann.csrf, Accept: 'application/json' }, body: f })).json()).id;
+  };
+  const [d1, d2] = [await upload('First paper'), await upload('Second paper')];
+  // Uploading queued their extraction; the sweeps wait for extractions, so they are cancelled here.
+  for (const x of (await app.call(ann, 'GET', `/api/projects/${pid}/ai`)).data.tasks.filter((x) => x.kind === 'extract')) await app.call(ann, 'POST', `/api/ai/tasks/${x.id}/cancel`, {});
+  const X = (ref, doc) => F(ref, { method: 'extracted', sources: [{ type: 'document', id: doc, quote: `Theorem ${ref} holds`, covers: 'both', page: 3 }] });
+  const id = await facts(pid, [X('a', d1), X('b', d2), X('c', d1)]);
+  for (const k of ['a', 'b', 'c']) assert.ok((await review(id[k], 'gpt-5.5', 'gap', 'Claim 3.5 is used without proof.')).status < 300);
+  const t = (await claim(pid, 'proof_repair', 'claude-opus-5-5')).data.task;
+  const facts1 = t.context.repairs.map((r) => r.fact.fact_id).sort();
+  assert.deepEqual(facts1, [id.a, id.c].sort(), 'the repairs of one paper together');
+  assert.equal(t.context.document?.title, 'First paper');
+  assert.match(t.recipe?.instructions || t.instructions || JSON.stringify(t), /what the\s+extraction left out/);
+
+  // Repairs that ended in a gap before repairers read the paper get one more round with it, once; a deduced fact does not.
+  await answer(t, 'claude-opus-5-5', { summary: '', repairs: t.context.repairs.map((r) => ({ repair_id: r.repair_id, outcome: 'real_gap', proof: null, explanation: 'Claim 3.5 is not here.' })) });
+  const own = await facts(pid, [F('own')]); await review(own.own, 'gpt-5.5', 'gap');
+  for (let i = 0; i < 6; i++) {
+    await app.call(ann, 'GET', `/api/projects/${pid}/ai`); // the sweeps queue what is due
+    const tn = (await claim(pid, 'proof_repair', 'claude-opus-5-5')).data.task;
+    if (!tn) break;
+    await answer(tn, 'claude-opus-5-5', { summary: '', repairs: tn.context.repairs.map((r) => ({ repair_id: r.repair_id, outcome: 'real_gap', proof: null, explanation: 'No.' })) });
+  }
+  for (const k of ['a', 'own']) assert.equal((await fact(k === 'own' ? own.own : id[k])).repairs[0].state, 'gap');
+  const reopen = () => spawnSync('php', ['-r', 'require "src/bootstrap.php"; echo App\\ProofRepair::reopenWithPapers();'], { cwd: app.dir, encoding: 'utf8' }).stdout;
+  assert.equal(reopen(), '3', 'a, b and c come from papers');
+  assert.equal(reopen(), '0', 'once');
+  const a = (await fact(id.a)).repairs[0];
+  assert.equal(a.state, 'repair'); assert.equal(a.round, 2);
+  assert.equal(repairStep(a.steps.at(-1)).what, 'Reopened the repair, with the paper');
+  assert.equal((await fact(own.own)).repairs[0].state, 'gap', 'a deduced fact has no paper to read');
 });

@@ -303,6 +303,7 @@ final class Db
         // Pieces of symbols cut at a LaTeX thin space, X\\ out of X\\,\\tilde\\in\\,U, before the cut was fixed.
         \App\Controllers\NotationController::repairCut();
         \App\Sanitizer::repairMathMarkup();
+        \App\ProofRepair::reopenWithPapers();
         // Existing AI content is attributed to the owner who issued the agent's token, or to its author.
         foreach (['messages' => 'author_id', 'comments' => 'author_id', 'bib_entries' => 'created_by', 'document_versions' => 'uploaded_by',
                   'fact_revisions' => 'author_id', 'fact_reviews' => 'reviewer_id', 'fact_lean' => 'created_by'] as $t => $col) {

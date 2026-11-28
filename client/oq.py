@@ -53,7 +53,7 @@ import webbrowser
 import zipfile
 import zlib
 
-VERSION = "1.23.1"
+VERSION = "1.23.2"
 API_LEVEL = 3  # raise with the server's AiTaskController::API_LEVEL when a client needs new server features
 GITHUB_REPO = "LudovicPatey/projects"
 KINDS = ["extract", "ask", "bib", "derive", "review", "lean", "notation", "consolidate", "latex"]
@@ -999,7 +999,7 @@ def strict(properties):
 
 FACT_SCHEMA = strict({
     "ref": {"type": "string"}, "title": {"type": "string"}, "kind": {"type": "string", "enum": FACT_KINDS},
-    "statement": {"type": "string"}, "proof": nullable(), "quote": nullable(), "page": nullable("integer"),
+    "statement": {"type": "string"}, "proof": nullable(), "intuition": nullable(), "quote": nullable(), "page": nullable("integer"),
     "covers": {"type": ["string", "null"], "enum": ["statement", "proof", "both", None]},
     "depends_on": {"type": "array", "items": {"type": "string"}},
     "local_notation": {"type": "array", "items": strict({"symbol": {"type": "string"}, "meaning": {"type": "string"}})},
@@ -1046,6 +1046,10 @@ Each fact must be readable alone: in "local_notation", define every symbol it us
 with its meaning in this fact, and every term the source defines, such as "left match": each fact is reviewed alone. Do not repeat the project's symbols there.
 Skip results already listed in task.json under "facts". For each result give an EXACT short "quote" copied from the document,
 its "page" when known, and "covers": "statement", "proof" or "both". Fill "proof" only when the document contains the proof.
+A sketch is not a proof: when the document only points to an argument ("formalizing the proof of Theorem 3.1 in RCA_0", "a straightforward
+relativization of the above proof gives", "similarly", "left to the reader", "follows the same lines"), leave "proof" null and "covers":
+"statement". The result is then a result the document states without proof: people accept it after reading the source. Put the sketch,
+in a sentence, in "intuition".
 A proof must be complete as written: when it relies on claims the document proves inside it ("Claim 3.5"), write their proofs
 in it, or extract each claim as a fact of its own, with its proof, and list its ref in "depends_on". Never leave a claim asserted
 without its proof, nor a construction "defined by induction" without its rule: each fact is reviewed alone.
@@ -1272,6 +1276,8 @@ def fact_items(task, answer, source_text):
                 "depends_on": [str(d) for d in f.get("depends_on") or []]}  # matched below against refs written the same way
         if f.get("proof"):
             item["proof_text"] = f["proof"]
+        if f.get("intuition"):
+            item["intuition_text"] = str(f["intuition"])[:2000]  # the idea, or the sketch a document gives instead of a proof
         glossary = {str(x.get("symbol") or "").strip(): str(x.get("meaning") or "").strip() for x in f.get("local_notation") or [] if isinstance(x, dict)}
         glossary = {k: v for k, v in glossary.items() if k and v}
         if glossary:
