@@ -22,6 +22,27 @@ results, notation, consolidation, undo, provenance and revisions.
 | Main agent, continuously | A **lead**. *Periodic* (default): one structured answer every 30 minutes, by any participating client. *Continuous*: a lead session runs all the time on a client started with `--lead`, with its own tools (`state`, `set_guidance`, `wait`, and reading facts and notes); it hands over every `--lead-minutes`. A model ends its session when it has nothing left to do, so the client keeps the lead on: it wakes a new session, with the same tools and what changed since, as soon as a worker reports or after 15 minutes, and only the time the lead works is counted. Its summary and guidance become a revision of the campaign's strategy on its question, when they change. Workers reread their lane with `guidance_read` |
 | One project on one computer | A **campaign** on a question or a project, shared: every member's client can contribute workers, each within its own limits |
 
+## Route board and checkpoints, after Pharos
+
+[Pharos](https://github.com/frenzymath/Pharos) (Apache-2.0), the successor of Danus by the same team, keeps its worker, verifier
+and fact graph and redesigns the main agent. Its first improvements are adapted here (`PROVER_STRATEGY` in `client/oq.py`,
+`third_party/pharos/README.md`):
+
+- **Route board.** The lead's answer has `routes`: every route ever considered, dead ones included, with its mechanism, origin
+  (expert, literature, lead), status (primary, secondary, parked, dead, untried), a progress grade (substantial, modest, none,
+  untested) with its evidence, its frontier (the exact statement its next piece must deliver), obstruction, revisit condition and
+  lanes. It is kept with the guidance; an answer without `routes` keeps the board as it was.
+- **Rules of the lead**, from Pharos's main-agent skills: materially different routes; a probe before a standing allocation;
+  progress judged by new understanding, a genuinely simpler remaining problem or a key lemma reduced, not by the number of facts;
+  a route abandoned only after a counterexample that resists repair or no movement on its central problem; lanes favour genuine
+  progress while keeping diversity, never spread evenly; after failures, the common stuck points before new routes.
+- **Checkpoints.** When `audit_due` (no checkpoint yet, or the latest older than 4 hours) or the picture changed, the lead writes a
+  checkpoint: trigger, verdict, key theorems established (with fact ids) and expected, what is dangerous, what changed, and the
+  board as it stood. It is stored once in `prover_checkpoints` and never changed; the lead reads the latest first. Its verdict
+  appears in the strategy on the question.
+- **Empty proofs** (too short, or only "obvious", "left to the reader") are refused before the verifier is called, after Pharos's
+  prechecks.
+
 ## Rules kept from Danus
 
 - Text-only mathematics: no code execution, no computer algebra, no solver. The sessions have no shell.
@@ -52,7 +73,7 @@ results, notation, consolidation, undo, provenance and revisions.
 | `fact_read(id)` | Statement, proof, dependencies, status, `usable` |
 | `note_search(query, kinds)` | Ranked notes of the campaign |
 | `note_add(kind, claim, evidence)` | Shares a finding |
-| `fact_submit(title, kind, statement, proof, depends_on, glossary)` | Runs the verifier; accepted, the fact is created on the platform with its review |
+| `fact_submit(title, kind, statement, proof, depends_on, glossary)` | Refuses an empty proof; otherwise runs the verifier; accepted, the fact is created on the platform with its review |
 | `fact_verify(id)` | Runs the verifier on an existing fact that is not usable yet; its verdict becomes a review |
 | `cite_result(title, statement, reference, quote)` | Records a result of the literature as a cited result, and checks it against its source |
 

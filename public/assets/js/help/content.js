@@ -963,12 +963,14 @@ export const ARTICLES = [
   },
   {
     slug: 'native-prover', category: 'ai', title: 'The native prover (experimental)', summary: 'A proof search on the project\'s own facts, shared by every member\'s client.',
-    keywords: 'native prover campaign round lead worker lane verifier verify cite literature notes dead end comparison danus experimental mcp tools',
+    keywords: 'native prover campaign round lead worker lane verifier verify cite literature notes dead end comparison danus pharos route board checkpoint audit experimental mcp tools',
     blocks: [
       p('The native prover searches for proofs like [Danus](help:danus), whose instructions it adapts, but it works directly on the project\'s facts: there is nothing to copy or translate. It runs beside Danus while the two are compared.'),
       table(['', 'What it is'],
         ['**Campaign**', 'A proof search on a question, or on the whole project. Every member\'s client can join it, within its own limits.'],
         ['**Lead**', 'A round every 30 minutes: one client sums up the state of the search, gives guidance and splits the work into **lanes**. The summary becomes a revision of the strategy **Proof search with the native prover** on the question.'],
+        ['**Route board**', 'Every approach the lead ever considered, dead ones included: its mechanism, status, the exact statement its next piece must deliver, its obstruction, and a grade of its recent progress. An untried route gets a probe before a standing allocation. Shown in the strategy on the question'],
+        ['**Checkpoint**', 'Every 4 hours, or when the picture changes, the lead audits every route and writes a dated record that never changes: the verdict, the key theorems established and expected, what is dangerous. It reads the latest one first when it resumes. The verdict appears in the strategy'],
         ['**Worker**', 'A round: a session of at most 30 minutes on one lane. The AI searches the facts and the notes, shares notes, and submits results.'],
         ['**Verifier**', 'A fresh session that sees only the statement, the proof and the facts it cites. Accepted, the result becomes a fact, with the verifier\'s review. Rejected, its repair hints are shared as a note.']),
       list('A proof may build only on facts that are established or that the verifier accepted, and on cited results, with everything they rely on. An unchecked proved fact must be verified first.', 'A result of the literature becomes a [cited result](help:reviews), checked against its source at once. The prover may use any cited result unless people dispute it or its source states something else: people check the citations that matter, not all of them. When a result worth reading relies on cited results nobody accepted, the overview lists them, so that you check those sources.', 'The verifier is the other AI when your computer has both Claude and ChatGPT: its acceptance then counts as an independent check.', 'The sessions have no shell: they read, search the web, and use the prover\'s tools. Your platform key stays in the client.'),
@@ -981,6 +983,7 @@ export const ARTICLES = [
       list('Only a computer started with `--lead` runs the lead session. Without one, a lead still answers every 30 minutes.', '`--lead-minutes` sets the length of a session; the next one continues from its handover.'),
       cmd('python3 oq.py prove status --project ID', 'The campaigns of a project, with their rounds, facts and summary'),
       cmd('python3 oq.py prove stats --project ID', 'Danus and the native prover side by side: computing time, facts, facts per hour, and what became of them'),
+      p('The route board, the checkpoints and the rules the lead follows to grade progress, abandon a route and share out the lanes are adapted from [Pharos](https://github.com/frenzymath/Pharos), the successor of Danus by the same team. A proof that only says the result is obvious, or is too short to check, is refused before the verifier is called.'),
       warn('It is experimental and starts only from the command line. Like Danus, it is the heaviest use of your subscription: your [usage limits](help:ai-client) apply between rounds, and each round has its own time limit.'),
     ],
     related: ['danus', 'ai-client', 'reviews'],

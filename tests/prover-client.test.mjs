@@ -39,16 +39,17 @@ if "--mcp-config" in a:
     call = lambda name, args: json.loads(rpc("tools/call", {"name": name, "arguments": args})["result"]["content"][0]["text"])
     found = call("fact_search", {"query": "checked lemma"})["results"]
     base = [f for f in found if f["usable"]][0]
-    bad = call("fact_submit", {"title": "Bad", "statement": "S bad.", "proof": "WRONG step.", "depends_on": [base["id"]]})
-    good = call("fact_submit", {"title": "Good", "statement": "S good.", "proof": "By the checked lemma.", "depends_on": [base["id"]]})
+    bad = call("fact_submit", {"title": "Bad", "statement": "Every S is bad.", "proof": "WRONG step: apply the checked lemma to every S at once.", "depends_on": [base["id"]]})
+    good = call("fact_submit", {"title": "Good", "statement": "Every S is good.", "proof": "By the checked lemma, applied to each S in turn, every S is good.", "depends_on": [base["id"]]})
+    empty = call("fact_submit", {"title": "Empty", "statement": "Every S is obvious.", "proof": "Obviously true.", "depends_on": [base["id"]]})
     loose = [f for f in call("fact_search", {"query": "loose"})["results"] if not f["usable"]][0]
-    refused = call("fact_submit", {"title": "On loose", "statement": "S x.", "proof": "By loose.", "depends_on": [loose["id"]]})
+    refused = call("fact_submit", {"title": "On loose", "statement": "Every x satisfies S.", "proof": "By the loose fact, applied to each x in turn.", "depends_on": [loose["id"]]})
     verified = call("fact_verify", {"id": loose["id"]})
     cited = call("cite_result", {"title": "Hindman", "statement": "IP sets.", "reference": {"title": "Finite sums", "year": 1974}})
     note = call("note_add", {"kind": "dead_end", "claim": "Induction on k", "evidence": "Fails at 3."})
     seen = call("note_search", {"query": "induction"})["results"]
     p.stdin.close(); p.wait()
-    json.dump({"names": names, "bad": bad, "good": good, "refused": refused, "verified": verified, "cited": cited, "note": note, "seen": seen, "argv": a}, open(os.environ["HOME"] + "/worker.json", "w"))
+    json.dump({"names": names, "bad": bad, "good": good, "empty": empty, "refused": refused, "verified": verified, "cited": cited, "note": note, "seen": seen, "argv": a}, open(os.environ["HOME"] + "/worker.json", "w"))
     out(result="Found one lemma.")
 elif "lanes" in prompt:
     log.write("lead\\n")
@@ -139,6 +140,7 @@ test('a full campaign: the lead gives lanes, a worker proves, its verifier judge
   const w = JSON.parse(fs.readFileSync(path.join(tmp, 'worker.json')));
   assert.equal(w.bad.accepted, false); assert.equal(w.bad.repair_hints, 'Fix step 1.');
   assert.equal(w.good.accepted, true); assert.match(w.good.label, /good/);
+  assert.equal(w.empty.accepted, false); assert.match(w.empty.error, /too short to be checked.*verifier was not called/, 'an empty proof never reaches the verifier');
   assert.match(w.refused.error, /not usable yet/, 'no verifier is spent on a proof that cites an unchecked fact');
   assert.equal(w.verified.accepted, true); assert.equal(w.verified.usable, true, 'once verified, the loose fact is usable');
   assert.equal(w.cited.source_check, 'confirmed'); assert.equal(w.cited.usable, true);

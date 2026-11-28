@@ -53,7 +53,7 @@ import webbrowser
 import zipfile
 import zlib
 
-VERSION = "1.22.11"
+VERSION = "1.23.0"
 API_LEVEL = 3  # raise with the server's AiTaskController::API_LEVEL when a client needs new server features
 GITHUB_REPO = "LudovicPatey/projects"
 KINDS = ["extract", "ask", "bib", "derive", "review", "lean", "notation", "consolidate", "latex"]
@@ -4145,14 +4145,45 @@ project's notation or a cited fact. Do not run any computation, and do not searc
 "verdict" is "correct" only if there is no critical error and no gap; otherwise "wrong". In "report", list each critical error and each gap
 with its location. In "repair_hints", say what the worker must change, critical errors first."""
 
+# How the lead keeps the strategy: adapted from Pharos's main-agent skills (route-plans, assessing-genuine-mathematical-progress,
+# determining-when-to-abandon-a-proof-strategy, evaluating-all-proof-strategies-and-allocating-workers, checkpoint), Apache-2.0.
+PROVER_STRATEGY = """Your strategy lives on the route board ("routes"), one entry for every route ever considered, dead ones included:
+- name; "mechanism" in a paragraph; "origin": expert (the members' goal or notes), literature, or lead;
+- "status": primary, secondary, parked (say in "revisit" what would bring it back), dead (say what killed it), or untried;
+- "frontier": the exact statement the next piece must deliver, with its hypotheses, so that a worker can resume the route;
+- "obstruction": the decisive obstacle; "evidence": what supports or weakens the route, with fact ids; "lanes": the lanes working on it.
+Routes are materially different when they rest on different key ingredients, so that what kills one does not kill the other: two or three
+credible routes are worth more than six variants of one. Give an untried route a probe before a standing allocation: one lane on the single
+statement whose outcome tells the most, usually its first load-bearing step. A claim a route rests on that feels fragile gets a lane that
+tries to refute it.
+Grade each route's recent work in "progress": substantial, modest, none or untested, and say why in "evidence". Progress is new
+understanding, a remaining problem that is genuinely simpler, an essential reduction of a key lemma, or getting past where earlier
+attempts stalled. It is not reformulations, more examples beyond the first few, side lemmas, fewer remaining cases when those cases are as
+hard as the problem, or the number of facts.
+Declare a route dead only when a counterexample refutes it and real attempts to repair it failed, or when nothing moves on its central
+problem and the activity is only trivial cases and lemmas; keep it if its recent work directly helps the main proof.
+Allocate the lanes: untried routes first; then favour the routes making genuine progress while keeping some diversity; reduce a route
+without progress, but not to nothing unless it is dead; never spread the lanes evenly by default; and point stalled routes to what other
+routes found. When fewer than two credible routes are alive, or every plan failed, first write what the failures have in common, then
+propose new routes that avoid it: never the same routes in new words.
+Checkpoint: when "audit_due" is true, or the picture changed materially (a route died, the central obstacle moved, the architecture of
+the proof changed, a target became a fact), write a checkpoint ("write": true) with "trigger", "verdict" (is the goal proved; if not,
+the single thing blocking it and the current best proof skeleton), "established" (the key theorems, each with the fact ids that support
+it, and which part is checked), "expected" (for each live route, the theorem it aims at and what stands in between), "dangerous"
+(fragile claims, heuristics that misled, failures to avoid) and "changes" (since the previous checkpoint, given in "checkpoint").
+It is a complete, fresh record, never a delta, and it cannot be changed later. Otherwise set "write" to false."""
+
 PROVER_LEAD = """You are the lead of the project's prover: you own the strategy and give the workers their lanes; you never create facts.
-Read lead.json: the problem, your previous guidance, the notes of the workers (findings, dead ends, verification outcomes), the usable facts
-and the activity of each lane. Step back from the local threads and control the whole search:
-1. Inventory every credible approach, parked ones included: its mechanism, its frontier, its decisive obstacle, the evidence for and against.
+Read lead.json: the problem, your previous guidance and route board, the latest checkpoint and whether an audit is due, the notes of the
+workers (findings, dead ends, verification outcomes), the usable facts and the activity of each lane. Step back from the local threads and
+control the whole search:
+1. Update the route board: every credible approach, parked and dead ones included, graded as below.
 2. Write "summary": the mathematical verdict in a few sentences. "elaboration": the state, citing fact ids for what is established and
    marking every idea that is not, with closed routes, missing bridge lemmas and dangerous heuristics.
 3. Write "guidance": the next steps and the reasons, the alternatives and when to return to a parked route.
-4. Give 1 to {lanes} "lanes", each a distinct line of work with a concrete "task", without duplicating each other.
+4. Give 1 to {lanes} "lanes", each a distinct line of work with a concrete "task" that carries the context of its route, without
+   duplicating each other.
+{strategy}
 Judge progress by the route to the theorem, not by the number of facts. Set "stop" to true only when the goal is a usable fact standing on
 usable facts, or when nothing credible is left; people then decide. Use web search for the literature when it helps; it is not a fact.
 {rules}"""
@@ -4165,19 +4196,20 @@ note_add.
 Control loop:
 1. Start with state. If there is no guidance yet, or it is stale, set it now with set_guidance.
 2. A control beat at least every 15 minutes: call state to see the new notes, facts and rejected proofs, and what each lane is doing.
-   Inventory every credible approach, parked ones included: its mechanism, its frontier, its decisive obstacle, the evidence for and
-   against. When the synthesis or the guidance materially changes, call set_guidance: "summary" (the mathematical verdict),
+   Update the route board, graded as below. When the synthesis, the board or the guidance materially changes, call set_guidance: "summary" (the mathematical verdict),
    "elaboration" (the state, citing fact ids for what is established and marking every idea that is not, closed routes, missing bridge
    lemmas, dangerous heuristics), "guidance" (next steps and reasons, alternatives, when to return to a parked route) and 1 to {lanes}
-   "lanes" (distinct lines of work, each with a concrete task). Deliberately continue, sharpen or redirect each lane.
+   "lanes" (distinct lines of work, each with a concrete task carrying its route's context), "routes" and "checkpoint". Deliberately
+   continue, sharpen or redirect each lane.
 3. Between beats, keep reasoning about the mathematics at the level of architecture: mechanisms, interfaces, decisive gaps. Search the
    literature with web search for the techniques around the problem, and record a map of them with note_add (kinds direction, plan,
    obstacle): notes and literature are never facts. When nothing is left to think through until the workers report, call wait,
    or end your answer: you are woken up again when the workers report something new, or at the next beat.
-4. Once per session, a macro audit: every credible direction, its frontier and obstacle, the evidence gained, and why to continue, park or
-   resume it, recorded in the guidance with the conditions for revisiting a parked route.
+4. The macro audit: whenever state says "audit_due", or the picture changed materially, audit every route and record the audit as a
+   checkpoint in set_guidance. On resuming, read the latest checkpoint and the route board in state first.
 5. state tells the minutes left. Before the end, and whenever you end your answer, keep the guidance current with a handover in
    "elaboration", so that the next session continues from it.
+{strategy}
 Judge progress by the route to the theorem, not by the number of facts. Set "stop" to true only when the goal is a usable fact standing
 on usable facts, or when nothing credible is left; people then decide.
 {rules}
@@ -4188,11 +4220,19 @@ work states this result: read it when you can find it, with web search. "verdict
 equivalent form, with the same hypotheses and base system; "differs" if it states something different, such as $\\mathsf{RCA}_0$ for $\\mathsf{RCA}$; "not_found" if you could not find it or read it.
 In "explanation", quote briefly what the work states, and where (theorem number, page). You do not judge whether the result is true."""
 
+ROUTE_FIELDS = {"name": {"type": "string"}, "mechanism": {"type": "string"}, "origin": {"type": "string", "enum": ["expert", "literature", "lead"]},
+                "status": {"type": "string", "enum": ["primary", "secondary", "parked", "dead", "untried"]},
+                "progress": {"type": "string", "enum": ["substantial", "modest", "none", "untested"]}, "evidence": {"type": "string"},
+                "frontier": {"type": "string"}, "obstruction": {"type": "string"}, "revisit": {"type": "string"}, "lanes": {"type": "array", "items": {"type": "integer"}}}
+CHECKPOINT_FIELDS = {"write": {"type": "boolean"}, "trigger": {"type": "string"}, "verdict": {"type": "string"}, "established": {"type": "string"},
+                     "expected": {"type": "string"}, "dangerous": {"type": "string"}, "changes": {"type": "string"}}
+
 PROVER_SCHEMAS = {
     "verify": strict({"verdict": {"type": "string", "enum": ["correct", "wrong"]}, "report": {"type": "string"}, "repair_hints": {"type": "string"}}),
     "source": strict({"verdict": {"type": "string", "enum": ["confirmed", "differs", "not_found"]}, "explanation": {"type": "string"}}),
     "lead": strict({"summary": {"type": "string"}, "elaboration": {"type": "string"}, "guidance": {"type": "string"},
-                    "lanes": {"type": "array", "items": strict({"title": {"type": "string"}, "task": {"type": "string"}})}, "stop": {"type": "boolean"}}),
+                    "lanes": {"type": "array", "items": strict({"title": {"type": "string"}, "task": {"type": "string"}})},
+                    "routes": {"type": "array", "items": strict(ROUTE_FIELDS)}, "checkpoint": strict(CHECKPOINT_FIELDS), "stop": {"type": "boolean"}}),
 }
 
 PROVER_TOOLS = [
@@ -4218,9 +4258,11 @@ PROVER_TOOLS = [
                      "quote": {"type": "string"}}, "required": ["title", "statement", "reference"]}},
     {"name": "state", "description": "What changed since your last call: new notes (findings, dead ends, rejected proofs), new facts, the rounds running on each lane, the current guidance, and the minutes left in your session.",
      "inputSchema": {"type": "object", "properties": {}}},
-    {"name": "set_guidance", "description": "Replaces the guidance of the campaign, which workers read: summary, elaboration, guidance, and 1 to 8 lanes, each with a title and a task. Set stop to true only when the goal is established or nothing credible is left.",
+    {"name": "set_guidance", "description": "Replaces the guidance of the campaign, which workers read: summary, elaboration, guidance, 1 to 8 lanes (each with a title and a task), the route board (routes; leave it out to keep the current one) and, when an audit is due or the picture changed, a checkpoint with write true. Set stop to true only when the goal is established or nothing credible is left.",
      "inputSchema": {"type": "object", "properties": {"summary": {"type": "string"}, "elaboration": {"type": "string"}, "guidance": {"type": "string"},
                      "lanes": {"type": "array", "items": {"type": "object", "properties": {"title": {"type": "string"}, "task": {"type": "string"}}, "required": ["title", "task"]}},
+                     "routes": {"type": "array", "items": {"type": "object", "properties": ROUTE_FIELDS, "required": ["name", "mechanism", "status", "progress", "frontier"]}},
+                     "checkpoint": {"type": "object", "properties": CHECKPOINT_FIELDS, "required": ["write"]},
                      "stop": {"type": "boolean"}}, "required": ["summary", "guidance", "lanes"]}},
     {"name": "wait", "description": "Sleeps until the workers report something new, or for at most this many minutes (up to 20), then says what is new.",
      "inputSchema": {"type": "object", "properties": {"minutes": {"type": "number"}}, "required": ["minutes"]}},
@@ -4232,6 +4274,31 @@ PROVER_ROLES = {
     "lead": ("state", "set_guidance", "wait", "fact_search", "fact_read", "note_search", "note_add"),
 }
 LEAD_NOTE_KINDS = ("plan", "direction", "obstacle", "dead_end")
+
+
+# Before the verifier, the submissions that cannot be proofs: adapted from Pharos (pharos/verify/prechecks.py, Apache-2.0).
+# These checks can refuse, never accept: correctness is the verifier's.
+VACUOUS_PROOFS = ("todo", "fixme", "tbd", "to be done", "see above", "see below", "obvious", "obviously true", "trivial", "trivially true",
+                  "left as exercise", "left to the reader", "exercise for the reader", "by inspection", "by definition", "clear", "clearly", "qed")
+
+
+def proof_precheck(statement, proof):
+    """Why this submission cannot be passed by a verifier, or None."""
+    def clean(text):
+        t = re.sub(r"```[\s\S]*?```", "", str(text or ""))
+        t = re.sub(r"`[^`\n]*`", "", t)
+        t = re.sub(r"^\s*>\s?", "", t, flags=re.M)
+        t = re.sub(r"^\s*[-*_]{3,}\s*$", "", t, flags=re.M)
+        t = re.sub(r"^\s*#+\s*", "", t, flags=re.M)
+        return re.sub(r"\s+", " ", t).strip()
+    st, pr = clean(statement), clean(proof)
+    if len(st) < 10:
+        return f"The statement has only {len(st)} characters: there is nothing to verify."
+    if len(pr) < 30 or len(re.findall(r"\b\w+\b", pr)) < 5:
+        return "The proof is too short to be checked: write the argument out in full."
+    if re.sub(r"[^\w\s]", "", pr.lower()).strip() in VACUOUS_PROOFS:
+        return "The proof only says that the result is obvious: write the argument out in full."
+    return None
 
 
 def ranked(rows, query, text, limit):
@@ -4312,11 +4379,17 @@ class ProverToolbox:
         running = [{"lane": x.get("lane"), "client": x.get("client_name"), "model": x.get("ai_model"), "since": x.get("started_at")} for x in c.get("recent_rounds") or [] if x.get("status") == "running" and x.get("kind") == "worker"]
         recent = [{k: x.get(k) for k in ("kind", "lane", "status", "facts", "rejected", "notes", "summary_text")} for x in (c.get("recent_rounds") or [])[:20] if x.get("status") != "running"]
         return {"minutes_left": max(0, round((self.deadline - time.time()) / 60)), "guidance": c.get("guidance"), "status": c.get("status"),
+                "checkpoint": c.get("checkpoint"), "audit_due": c.get("audit_due", False),
                 "new_notes": notes, "new_facts": new_facts[:80], "usable_facts": sum(1 for f in self.facts.values() if f.get("usable")), "running": running, "recent_rounds": recent}
 
-    def tool_set_guidance(self, summary, guidance, lanes, elaboration="", stop=False):
-        r = self.api.post(f"/api/prover/rounds/{self.round['id']}/lead", {"summary": summary, "elaboration": elaboration, "guidance": guidance, "lanes": lanes, "stop": bool(stop)})
-        return {"saved": True, "paused": r.get("paused", False)}
+    def tool_set_guidance(self, summary, guidance, lanes, elaboration="", stop=False, routes=None, checkpoint=None):
+        body = {"summary": summary, "elaboration": elaboration, "guidance": guidance, "lanes": lanes, "stop": bool(stop)}
+        if routes is not None:
+            body["routes"] = routes
+        if checkpoint:
+            body["checkpoint"] = checkpoint
+        r = self.api.post(f"/api/prover/rounds/{self.round['id']}/lead", body)
+        return {"saved": True, "paused": r.get("paused", False), "checkpoint_id": r.get("checkpoint_id")}
 
     def tool_wait(self, minutes):
         end = min(time.time() + max(0.0, min(float(minutes), 20.0)) * 60, self.deadline - 60)
@@ -4372,6 +4445,9 @@ class ProverToolbox:
         bad = self.unusable(deps)
         if bad:
             return {"accepted": False, "error": f"Facts {bad} are not usable yet: verify them with fact_verify, or do without them."}
+        empty = proof_precheck(statement, proof)
+        if empty:
+            return {"accepted": False, "error": empty + " The verifier was not called."}
         answer, model, seconds = self.verify(statement, proof, deps, glossary)
         if answer.get("verdict") != "correct":
             self.api.post(f"/api/prover/rounds/{self.round['id']}/rejected", {"statement": statement, "hints": f"{answer.get('repair_hints') or ''}\n\n{answer.get('report') or ''}"})
@@ -4534,9 +4610,10 @@ def prover_round(api, campaign, round_, opts):
         if round_["kind"] == "lead" and not session:
             usable = [box.brief(f) for f in box.facts.values() if f.get("usable")][-400:]
             stats = api.get(f"/api/prover/campaigns/{campaign['id']}").get("recent_rounds") or []
-            (workdir / "lead.json").write_text(json.dumps({"problem": prover_problem(campaign, box, {}), "previous": campaign.get("guidance"), "notes": box.notes[-300:],
+            (workdir / "lead.json").write_text(json.dumps({"problem": prover_problem(campaign, box, {}), "previous": campaign.get("guidance"),
+                                                           "checkpoint": campaign.get("checkpoint"), "audit_due": campaign.get("audit_due", False), "notes": box.notes[-300:],
                                                            "usable_facts": usable, "rounds": stats[:60]}, ensure_ascii=False, indent=1), encoding="utf-8")
-            prompt = f"{SAFETY}\n\n" + PROVER_LEAD.format(lanes=max(1, opts.workers * 2), rules=PROVER_RULES) + "\n\nRead lead.json in the current folder to begin."
+            prompt = f"{SAFETY}\n\n" + PROVER_LEAD.format(lanes=max(1, opts.workers * 2), rules=PROVER_RULES, strategy=PROVER_STRATEGY) + "\n\nRead lead.json in the current folder to begin."
             answer, model, seconds = run_ai(opts.provider, prompt, PROVER_SCHEMAS["lead"], workdir, opts.model, True, opts.round_seconds)
             api.post(f"/api/prover/rounds/{round_['id']}/lead", {**answer, "generation_seconds": seconds})
             return round(seconds), str(answer.get("summary") or "")[:500]
@@ -4547,7 +4624,7 @@ def prover_round(api, campaign, round_, opts):
             cmd = worker_command(opts.provider, gate, workdir, opts.model, True, box.role)
             cmd[0] = shutil.which(cmd[0]) or cmd[0]
             env = {**safe_env(opts.provider), "MCP_TOOL_TIMEOUT": "7200000", "MCP_TIMEOUT": "60000"}
-            role = PROVER_LEAD_SESSION.format(minutes=round(limit / 60), lanes=max(2, opts.workers * 2), rules=PROVER_RULES) if session else PROVER_WORKER.format(rules=PROVER_RULES)
+            role = PROVER_LEAD_SESSION.format(minutes=round(limit / 60), lanes=max(2, opts.workers * 2), rules=PROVER_RULES, strategy=PROVER_STRATEGY) if session else PROVER_WORKER.format(rules=PROVER_RULES)
             prompt = f"{SAFETY}\n\n{role}\n\nRead PROBLEM.md in the current folder to begin."
             said, active = "", 0.0
             while True:

@@ -102,3 +102,28 @@ test('the comparison puts Danus and the native prover side by side', async () =>
   assert.ok(s.native.seconds >= 1900); assert.ok(s.native.facts_per_hour > 0);
   assert.equal(s.danus.facts, 0); assert.equal(s.danus.facts_per_hour, null);
 });
+
+// After Pharos: the lead keeps a route board, never loses a route by omission, and records its audits as write-once checkpoints.
+test('the lead keeps a route board and records its audits as checkpoints', async () => {
+  const q2 = (await app.call(ann, 'POST', `/api/projects/${pid}/questions`, { title: 'Does RCA_0 prove the finite union theorem for 2 colors?' })).data.id;
+  const c2 = (await app.call(key, 'POST', `/api/projects/${pid}/prover/campaigns`, { question_id: q2 })).data.id;
+  const round = (await app.call(key, 'POST', `/api/prover/campaigns/${c2}/rounds`, { engine: 'claude', ai_model: 'claude-opus-5-5', client_name: 'mac' })).data.round;
+  assert.equal(round.kind, 'lead');
+  let c = (await app.call(ann, 'GET', `/api/prover/campaigns/${c2}`)).data;
+  assert.equal(c.audit_due, false, 'no audit before the lead has started'); assert.equal(c.checkpoint, null);
+  const routes = [
+    { name: 'Ultrafilters', mechanism: 'Idempotent ultrafilters, formalized.', origin: 'literature', status: 'primary', progress: 'untested', evidence: '', frontier: 'An idempotent ultrafilter exists in ACA_0^+.', obstruction: 'Existence of ultrafilters.', revisit: '', lanes: [0, 7] },
+    { name: 'Direct coding', mechanism: 'Code the jump.', origin: 'bogus', status: 'nonsense', progress: 'nope', frontier: '', lanes: [1] },
+  ];
+  const ans = await app.call(key, 'POST', `/api/prover/rounds/${round.id}/lead`, { summary: 'Open.', elaboration: '', guidance: 'Probe both.', lanes: [{ title: 'A', task: 'Probe the ultrafilter route.' }, { title: 'B', task: 'Probe the coding.' }],
+    routes, checkpoint: { write: true, trigger: 'Opening', verdict: 'Not proved: no route probed yet.', established: 'Nothing yet.', expected: 'Ultrafilters: existence.', dangerous: 'None yet.', changes: 'First checkpoint.' } });
+  assert.equal(ans.status, 200, JSON.stringify(ans.data)); assert.ok(ans.data.checkpoint_id);
+  c = (await app.call(ann, 'GET', `/api/prover/campaigns/${c2}`)).data;
+  const [u, d] = c.guidance.routes;
+  assert.deepEqual(u.lanes, [0], 'only lanes that exist'); assert.equal(u.origin, 'literature');
+  assert.deepEqual([d.origin, d.status, d.progress], ['lead', 'untried', 'untested'], 'unknown values fall back to safe defaults');
+  assert.equal(c.checkpoint.verdict, 'Not proved: no route probed yet.'); assert.equal(c.checkpoint.routes.length, 2, 'a checkpoint copies the board');
+  assert.equal(c.audit_due, false); assert.equal(c.checkpoints, 1);
+  const s = (await app.call(ann, 'GET', `/api/questions/${q2}`)).data.strategies[0];
+  assert.ok(s, 'the strategy of the question shows the board');
+});

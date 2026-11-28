@@ -25,6 +25,11 @@ final class ProverController
     public const LEAD_MODES = ['periodic', 'continuous'];
     private const ROUND_LIMIT = 4 * 3600; // a round still running after this is abandoned
     private const MAX_LANES = 8;
+    private const MAX_ROUTES = 16;
+    public const AUDIT_EVERY = 4 * 3600;  // the lead's macro audit, recorded as a checkpoint (after Pharos)
+    public const ROUTE_STATUSES = ['primary', 'secondary', 'parked', 'dead', 'untried'];
+    public const ROUTE_PROGRESS = ['substantial', 'modest', 'none', 'untested'];
+    public const ROUTE_ORIGINS = ['expert', 'literature', 'lead'];
 
     // ----- campaigns -----
 
@@ -146,11 +151,19 @@ final class ProverController
             if ($t !== '' && $task !== '') $lanes[] = ['title' => $t, 'task' => $task];
         }
         if (!$lanes) throw new HttpError(422, 'Give at least one lane, with a title and a task.');
-        $g = ['summary' => $text('summary', 2000), 'elaboration' => $text('elaboration', 20000), 'guidance' => $text('guidance', 20000), 'lanes' => $lanes, 'model' => $x['ai_model'], 'at' => Db::now()];
+        $routes = self::routes($r->input('routes'), count($lanes));
+        // Without a new board, the lead keeps the one it had: a route is never forgotten because an answer left it out.
+        if ($routes === null) $routes = self::guidance($c)['routes'] ?? [];
+        $g = ['summary' => $text('summary', 2000), 'elaboration' => $text('elaboration', 20000), 'guidance' => $text('guidance', 20000), 'lanes' => $lanes, 'routes' => $routes, 'model' => $x['ai_model'], 'at' => Db::now()];
         $model = $x['ai_model'];
         $sid = $c['strategy_id'] ? (int)$c['strategy_id'] : null;
         if ($c['question_id']) {
-            $html = Sanitizer::clean(Sanitizer::textToHtml("**State of the search**\n\n{$g['summary']}\n\n{$g['elaboration']}\n\n**Guidance**\n\n{$g['guidance']}\n\n**Lanes**\n\n"
+            $board = $routes ? "\n\n**Routes**\n\n" . implode("\n", array_map(fn($x) => "- **{$x['name']}** ({$x['status']}, progress: {$x['progress']}): {$x['mechanism']}"
+                . ($x['frontier'] !== '' ? " Frontier: {$x['frontier']}" : '') . ($x['obstruction'] !== '' ? " Obstruction: {$x['obstruction']}" : ''), $routes)) : '';
+            $cpIn = $r->input('checkpoint');
+            $audit = is_array($cpIn) && ($cpIn['write'] ?? false) === true && trim((string)($cpIn['verdict'] ?? '')) !== ''
+                ? "\n\n**Audit of " . gmdate('Y-m-d H:i') . ' UTC**' . "\n\n" . mb_substr(trim((string)$cpIn['verdict']), 0, 4000) : '';
+            $html = Sanitizer::clean(Sanitizer::textToHtml("**State of the search**\n\n{$g['summary']}{$audit}\n\n{$g['elaboration']}{$board}\n\n**Guidance**\n\n{$g['guidance']}\n\n**Lanes**\n\n"
                 . implode("\n", array_map(fn($l) => "- **{$l['title']}**: {$l['task']}", $lanes)), (int)$c['project_id']))['html'];
             $stamp = Provenance::stamp($model, $r->input('generation_seconds'));
             Db::tx(function () use (&$sid, $c, $html, $model, $stamp) {
@@ -169,9 +182,20 @@ final class ProverController
                 }
             });
         }
+        // The audit and its record are one action: a checkpoint is written once and never changed.
+        $cp = $r->input('checkpoint');
+        $checkpoint = null;
+        if (is_array($cp) && ($cp['write'] ?? false) === true) {
+            $body = [];
+            foreach (['verdict' => 4000, 'established' => 20000, 'expected' => 20000, 'dangerous' => 8000, 'changes' => 8000] as $k => $n) $body[$k] = mb_substr(trim((string)($cp[$k] ?? '')), 0, $n);
+            if ($body['verdict'] === '') throw new HttpError(422, 'A checkpoint needs its verdict.');
+            $body['routes'] = $routes;
+            $checkpoint = Db::insert('prover_checkpoints', ['campaign_id' => $c['id'], 'round_id' => $x['id'], 'trigger_text' => mb_substr(trim((string)($cp['trigger'] ?? '')), 0, 500) ?: 'Audit',
+                'body_json' => json_encode($body, JSON_UNESCAPED_UNICODE), 'ai_model' => $x['ai_model'], 'created_at' => Db::now()]);
+        }
         $stop = $r->input('stop') === true;
         Db::update('prover_campaigns', ['guidance_json' => json_encode($g, JSON_UNESCAPED_UNICODE), 'strategy_id' => $sid, 'status' => $stop ? 'paused' : $c['status'], 'lead_at' => Db::now(), 'updated_at' => Db::now()], 'id = :id', ['id' => $c['id']]);
-        Response::json(['ok' => true, 'strategy_id' => $sid, 'paused' => $stop]);
+        Response::json(['ok' => true, 'strategy_id' => $sid, 'paused' => $stop, 'checkpoint_id' => $checkpoint]);
     }
 
     // ----- notes and facts of a round -----
@@ -329,6 +353,34 @@ final class ProverController
         return $x;
     }
 
+    /**
+     * The route board, after Pharos: every route ever considered, dead ones included, each with what the next piece must deliver.
+     * Null when none was sent. @return list<array>|null
+     */
+    private static function routes(mixed $raw, int $lanes): ?array
+    {
+        if (!is_array($raw)) return null;
+        $out = [];
+        $text = fn($x, $k, $n) => mb_substr(trim(is_scalar($x[$k] ?? null) ? (string)$x[$k] : ''), 0, $n);
+        foreach (array_slice($raw, 0, self::MAX_ROUTES) as $x) {
+            if (!is_array($x) || $text($x, 'name', 200) === '') continue;
+            $pick = fn($k, $list, $default) => in_array($x[$k] ?? null, $list, true) ? $x[$k] : $default;
+            $out[] = ['name' => $text($x, 'name', 200), 'mechanism' => $text($x, 'mechanism', 4000), 'origin' => $pick('origin', self::ROUTE_ORIGINS, 'lead'),
+                'status' => $pick('status', self::ROUTE_STATUSES, 'untried'), 'progress' => $pick('progress', self::ROUTE_PROGRESS, 'untested'),
+                'evidence' => $text($x, 'evidence', 4000), 'frontier' => $text($x, 'frontier', 4000), 'obstruction' => $text($x, 'obstruction', 4000), 'revisit' => $text($x, 'revisit', 2000),
+                'lanes' => array_values(array_unique(array_filter(array_map('intval', is_array($x['lanes'] ?? null) ? $x['lanes'] : []), fn($i) => $i >= 0 && $i < $lanes)))];
+        }
+        return $out;
+    }
+
+    /** The latest checkpoint of a campaign: readers take only the latest. */
+    private static function checkpoint(int $cid): ?array
+    {
+        $x = Db::one('SELECT id, round_id, trigger_text, body_json, ai_model, created_at FROM prover_checkpoints WHERE campaign_id = ? ORDER BY id DESC LIMIT 1', [$cid]);
+        if (!$x) return null;
+        return ['id' => (int)$x['id'], 'trigger' => $x['trigger_text'], 'model' => $x['ai_model'], 'at' => $x['created_at']] + (json_decode((string)$x['body_json'], true) ?: []);
+    }
+
     private static function guidance(array $c): array
     {
         return json_decode((string)$c['guidance_json'], true) ?: [];
@@ -340,7 +392,9 @@ final class ProverController
         $stats = Db::one("SELECT COUNT(*) AS rounds, COALESCE(SUM(seconds), 0) AS seconds, COALESCE(SUM(facts), 0) AS facts, COALESCE(SUM(rejected), 0) AS rejected, SUM(status = 'running') AS running FROM prover_rounds WHERE campaign_id = ?", [$c['id']]);
         return ['id' => (int)$c['id'], 'project_id' => (int)$c['project_id'], 'question_id' => $c['question_id'] ? (int)$c['question_id'] : null, 'goal' => $c['goal_text'],
             'status' => $c['status'], 'lead_mode' => $c['lead_mode'] ?? 'periodic', 'strategy_id' => $c['strategy_id'] ? (int)$c['strategy_id'] : null, 'lead_at' => $c['lead_at'], 'created_at' => $c['created_at'],
-            'guidance' => $g ?: null, 'rounds' => (int)$stats['rounds'], 'running' => (int)$stats['running'], 'seconds' => (int)$stats['seconds'], 'facts' => (int)$stats['facts'], 'rejected' => (int)$stats['rejected']];
+            'guidance' => $g ?: null, 'checkpoint' => $cp = self::checkpoint((int)$c['id']), 'checkpoints' => (int)Db::value('SELECT COUNT(*) FROM prover_checkpoints WHERE campaign_id = ?', [$c['id']]),
+            // The macro audit is due when no checkpoint is recorded since the lead started, or the latest is four hours old.
+            'audit_due' => $g !== [] && (!$cp || strtotime((string)$cp['at']) < time() - self::AUDIT_EVERY), 'rounds' => (int)$stats['rounds'], 'running' => (int)$stats['running'], 'seconds' => (int)$stats['seconds'], 'facts' => (int)$stats['facts'], 'rejected' => (int)$stats['rejected']];
     }
 
     private static function ints(array $row, array $keys): array

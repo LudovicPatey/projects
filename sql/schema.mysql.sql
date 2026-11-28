@@ -920,6 +920,19 @@ CREATE TABLE IF NOT EXISTS prover_notes (
   FOREIGN KEY (campaign_id) REFERENCES prover_campaigns(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+-- The lead's dated audits of a campaign, after Pharos: written once, never changed; readers take the latest.
+CREATE TABLE IF NOT EXISTS prover_checkpoints (
+  id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  campaign_id INT UNSIGNED NOT NULL,
+  round_id INT UNSIGNED NULL,
+  trigger_text VARCHAR(500) NOT NULL,     -- the four-hour audit, or the change that called for it
+  body_json MEDIUMTEXT NOT NULL,          -- verdict, established, expected, dangerous, changes, and the route board as it stood
+  ai_model VARCHAR(120) NULL,
+  created_at DATETIME NOT NULL,
+  KEY idx_checkpoint_campaign (campaign_id, id),
+  FOREIGN KEY (campaign_id) REFERENCES prover_campaigns(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 -- A reader set aside a fact flagged as worth reading: it leaves their suggestions.
 CREATE TABLE IF NOT EXISTS fact_highlight_dismissals (
   user_id INT UNSIGNED NOT NULL,
