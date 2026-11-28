@@ -59,6 +59,64 @@ test('the key reads the project, its graph, every fact and the notation', async 
   assert.ok(keys[0].uses >= 5); assert.ok(keys[0].last_used_at);
 });
 
+test('the key reads the AI queue with each failure grouped and given a likely cause, and the rest of the project', async () => {
+  // Three tasks failed with the same error, one with another, one still pending, one from a private conversation.
+  const now = new Date().toISOString().slice(0, 19).replace('T', ' ');
+  const add = (kind, status, error, conv = 'NULL', created = now) => sql(`INSERT INTO ai_tasks (project_id, kind, status, error_text, attempts, conversation_id, created_at, updated_at, client_name) VALUES (${pid}, '${kind}', '${status}', ${error === null ? 'NULL' : `'${error}'`}, 3, ${conv}, '${created}', '${created}', 'mac (claude)')`);
+  for (const n of [11, 12, 13]) add('review', 'failed', `Claude stopped: API Error: 429 rate_limit_error after ${n} seconds`);
+  add('extract', 'failed', 'Traceback (most recent call last): KeyError: page');
+  add('bib', 'pending', null, 'NULL', '2020-01-01 00:00:00');
+  const conv = (await app.call(ann, 'GET', `/api/projects/${pid}/conversations`)).data.conversations?.[0]?.id ?? 1;
+  add('ask', 'failed', 'The secret lemma error', String(conv));
+  const t = (await audit('/api/audit/tasks')).data;
+  const rate = t.failures.find((g) => g.signature.includes('429'));
+  assert.equal(rate.count, 3); assert.equal(rate.failed_for_good, 3); assert.equal(rate.cause, 'provider'); assert.deepEqual(rate.kinds, { review: 3 });
+  assert.equal(t.failures.find((g) => g.signature.includes('keyerror')).cause, 'client');
+  assert.ok(t.waiting_over_a_day >= 1); assert.equal(t.hidden_private, 1);
+  assert.equal(JSON.stringify(t).includes('secret lemma'), false, 'a private conversation stays hidden');
+  assert.ok(Array.isArray(t.clients)); assert.ok(t.causes.platform);
+  assert.ok(t.tasks.every((x) => !('prompt' in x) && !('prompt_text' in x)), 'never the prompt');
+
+  const q = (await app.call(ann, 'POST', `/api/projects/${pid}/questions`, { title: 'Does every lemma hold?' })).data;
+  const f = (await audit('/api/audit/graph')).data.facts[0];
+  await app.call(ann, 'POST', `/api/questions/${q.id}/answers`, { answer: 'positive', fact_id: f.id, body_text: 'By lemma 1.' });
+  const qs = (await audit('/api/audit/questions')).data.questions.find((x) => x.id === q.id);
+  assert.equal(qs.answers[0].state, 'proposed'); assert.match(qs.answers[0].rationale, /lemma 1/);
+  const d = (await audit('/api/audit/decisions')).data; assert.ok(Array.isArray(d.consolidation) && Array.isArray(d.references));
+  const src = (await audit('/api/audit/sources')).data; assert.ok(Array.isArray(src.documents) && Array.isArray(src.bibliography));
+  assert.ok(Array.isArray((await audit('/api/audit/prover')).data.campaigns));
+  assert.equal((await audit('/api/audit/project')).data.routes.length, 10);
+});
+
+test('nothing is lost: the journal keeps replaced values, deleted rows, client holds and server errors', async () => {
+  const q = (await app.call(ann, 'POST', `/api/projects/${pid}/questions`, { title: 'First wording?' })).data;
+  assert.equal((await app.call(ann, 'PATCH', `/api/questions/${q.id}`, { title: 'Second wording?' })).status, 200);
+  const f = (await audit('/api/audit/graph')).data.facts[0];
+  const c = (await app.call(ann, 'POST', '/api/comments', { target_type: 'fact', target_id: f.id, body_text: 'A remark that will be deleted.' })).data;
+  const cid = c.id ?? c.comment?.id;
+  assert.equal((await app.call(ann, 'DELETE', `/api/comments/${cid}`)).status, 200);
+  assert.equal((await app.call(key, 'POST', '/api/ai/clients/state', { client_name: 'mac (claude)', state: 'hold', reason: 'Claude: usage limit reached.', until: '2030-01-01 10:00:00' })).status, 200);
+  assert.equal((await app.call(key, 'POST', '/api/ai/clients/state', { client_name: 'mac', state: 'asleep' })).status, 422);
+  assert.equal((await app.call(ann, 'POST', '/api/ai/clients/state', { client_name: 'mac', state: 'hold' })).status, 403, 'only a client reports');
+  // A message of the private conversation is edited: its old text must never reach the audit.
+  const conv = (await app.call(ann, 'GET', `/api/projects/${pid}/conversations`)).data.conversations.find((x) => x.subject === 'Private');
+  const mid = (await app.call(ann, 'GET', `/api/conversations/${conv.id}`)).data.messages[0].id;
+  await app.call(ann, 'PATCH', `/api/messages/${mid}`, { body_text: 'Edited.' });
+  const all = [];
+  for (let after = 0; after !== null;) { const page = (await audit(`/api/audit/journal?after=${after}`)).data; all.push(...page.entries); after = page.next; }
+  const reword = all.find((e) => e.action === 'update' && e.item_type === 'open_questions' && e.item_id === q.id);
+  assert.equal(reword.data.before.title, 'First wording?'); assert.equal(reword.actor, 'human');
+  const gone = all.find((e) => e.action === 'delete' && e.item_type === 'comments' && e.item_id === cid);
+  assert.match(gone.data.row.body_html, /will be deleted/);
+  const hold = all.find((e) => e.action === 'client.hold');
+  assert.match(hold.data.reason, /usage limit/); assert.equal(hold.actor, 'client');
+  const text = JSON.stringify(all);
+  assert.equal(text.includes('secret lemma'), false, 'nothing of a private conversation'); assert.equal(text.includes('prompt_text'), false);
+  for (const orcid of [ANN, BOB, EVE]) assert.equal(text.includes(orcid), false);
+  // Audit keys, leases and read marks are bookkeeping, not information.
+  assert.ok(!all.some((e) => ['audit_keys', 'read_marks', 'login_tokens'].includes(e.item_type)));
+});
+
 test('it shows nothing private, and nothing personal', async () => {
   const all = (await audit('/api/audit/facts?offset=200')).data.facts;
   const fromTalk = all.find((f) => f.title === 'From a private talk');

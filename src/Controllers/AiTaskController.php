@@ -441,7 +441,7 @@ final class AiTaskController
             [$pid, gmdate('Y-m-d H:i:s', time() - self::ONLINE_SECONDS)]), 'user_id'));
     }
 
-    private static function latestVersion(): ?string
+    public static function latestVersion(): ?string
     {
         preg_match('/^VERSION = "([^"]+)"/m', (string)@file_get_contents(__DIR__ . '/../../client/oq.py', false, null, 0, 8192), $m);
         return $m[1] ?? null;
@@ -798,6 +798,17 @@ final class AiTaskController
                 $docModel, Provenance::stamp($docModel, $r->input('generation_seconds')));
         } finally { @unlink($tmp); }
         Response::json(['document_id' => $id] + DocumentController::present($id), 201);
+    }
+
+    /** A client went on hold, resumed or met an error: kept in the journal, so that a waiting client is told from a broken one. */
+    public static function clientState(Request $r): never
+    {
+        self::aiOnly();
+        $state = $r->str('state');
+        if (!in_array($state, ['hold', 'working', 'error'], true)) throw new HttpError(422, 'state must be hold, working or error.');
+        \App\Journal::event('client.' . $state, null, ['client' => mb_substr($r->str('client_name'), 0, 80), 'reason' => mb_substr($r->str('reason'), 0, 1000),
+            'until' => $r->str('until') ?: null, 'version' => \App\ClientProtocol::clientVersion()]);
+        Response::json(['ok' => true]);
     }
 
     public static function complete(Request $r): never

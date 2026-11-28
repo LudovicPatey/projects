@@ -35,6 +35,10 @@ npm test
 
 - Database changes go in `sql/schema.mysql.sql` for new installations, and in the idempotent migrations of `Db::install()` for existing ones.
 - Every AI-generated item records its model, responsible user and, when measured, its generation time.
+- Nothing is lost: every update and delete through `Db` keeps the replaced values and the deleted rows in the append-only `journal`
+  (`src/Journal.php`), and events nothing else stores (server errors, client holds) are added with `Journal::event`. Write through
+  `Db::update` and `Db::run`, never around them; a new table of pure bookkeeping or secrets goes in `Journal::SKIP_TABLES`, and a column
+  that only tracks time or leases in `Journal::QUIET`. Never update or delete the journal.
 - Results returned to a user must respect visibility: conversations and their comments are limited to participants.
 - Never commit `config/config.php`, `cache/`, databases, uploads, backups or tokens.
 - The platform never runs an AI model. AI work goes through the queue (`AiTaskController`) and the local client `client/oq.py`, which has no dependency and never gives its key to the AI process.

@@ -174,6 +174,7 @@ Humans review, comment, retract, delete and report Lean checks in the interface.
 | PATCH | `/api/facts/{id}` | Same fields, only by the client or agent that added the fact. A change of content creates a revision. |
 | POST | `/api/facts/{id}/reviews` | `{"verdict": "correct" \| "gap" \| "incorrect", "body_text": "…", "ai_model": "…"}`. A model cannot review its own revision. |
 | POST | `/api/facts/{id}/lean` | `{"code", "ai_model", "decl_name"?, "lean_version"?, "mathlib_rev"?, "url"?, "assumes"?}`. `assumes`: `[{fact_id, hypothesis}]`, dependencies of the fact that the theorem takes as hypotheses, each the name of a hypothesis in the code; anything else is refused. `GET /api/facts/{id}` returns them in each Lean proof's `assumes`, with `label`, `title` and that fact's own `lean` state. |
+| POST | `/api/ai/clients/state` | `{"client_name", "state": "hold" \| "working" \| "error", "reason"?, "until"?}`: a client says when it goes on hold (a usage limit, working hours, a pause), resumes, or meets an error. Kept in the journal for audits. |
 | POST | `/api/ai/tasks/{id}/document` | `{"lease", "sha256", "pdf_base64", "ai_model", "generation_seconds"?}`, for a `latex` task: the PDF compiled from `context.latex.files` (`main.tex`, `refs.bib`). Refused (409) when `sha256` is no longer the source the platform builds, after the facts changed. The platform adds the file, or a new version of the one made from that fact, and returns it. |
 | POST | `/api/fact-lean/{id}/check` | `{"status": "compiles" \| "fails", "lean_version", "ai_model", "mathlib_rev"?, "log"?}`. Report only what you actually ran. |
 
@@ -298,6 +299,12 @@ An owner creates an **audit key** on the project's Admin page, under **Audit acc
 | GET | `/api/audit/graph` | Every fact, briefly, and the dependencies `[fact, depends_on]`. |
 | GET | `/api/audit/facts?offset=0` | 200 full facts at a time, as `GET /api/facts/{id}` gives them: statement, proof, sources, reviews, other proofs, Lean proofs, rewrites. `next` is the next offset, or null. |
 | GET | `/api/audit/notation` | The notation entries (each with `decided_by`: `null`, `consolidation` or `person`, and `decided_at`), the symbols several facts define (a symbol written `$FS(H)$` in a fact is the same as `FS(H)`), and the rewriting progress. |
+| GET | `/api/audit/tasks` | The AI queue: every task (kind, status, subject, attempts, client and its version, model, time, summary, `error`, and its likely `cause`: platform, client, provider, timeout, content or unknown), never a prompt; `failures`, the errors grouped by `signature` (numbers, paths and names taken out, HTTP statuses kept) with their count, how many failed for good, kinds, client versions and task ids; `waiting_over_a_day`; the `clients` with their versions and `latest_client_version`; `hidden_private`, the tasks of private conversations, counted only. |
+| GET | `/api/audit/questions` | Questions with their statements, answers (state, fact, rationale, note, dates) and strategies. |
+| GET | `/api/audit/decisions` | Consolidation proposals (kind, reason, confidence, `automatic`, `decided_by`: `ai` or `person`, `undone`, second reading, dates) and reference suggestions (automatic or decided, with the record that verified them). |
+| GET | `/api/audit/sources` | Files with their versions and the files of each version, and the bibliography with `has_pdf`. |
+| GET | `/api/audit/prover` | Proof-search campaigns: guidance and route board, rounds, checkpoints. |
+| GET | `/api/audit/journal?after=0` | The journal, oldest first, 1000 entries at a time (`next`): `action` (`update` with the replaced values in `data.before`, `delete` with the row in `data.row`, `error` for a server error, `client.hold`, `client.working`, `client.error`), `item_type` (the table), `item_id`, `actor` (human, agent, client, audit, system), `at`. Private conversations, their tasks and every prompt stay out. |
 
 Owners manage keys with `GET`/`POST /api/projects/{id}/audit-keys` (`{"label", "days"}`) and `DELETE /api/projects/{id}/audit-keys/{kid}`. To save everything for a local audit, from a copy of the repository:
 

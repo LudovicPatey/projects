@@ -920,6 +920,23 @@ CREATE TABLE IF NOT EXISTS prover_notes (
   FOREIGN KEY (campaign_id) REFERENCES prover_campaigns(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+-- What changed, so that nothing is lost (src/Journal.php): the values a row had before an update, a whole row before a delete,
+-- and events nothing else keeps, such as server errors. Append-only: never updated, never deleted, not tied to a project by a
+-- foreign key, so that it outlives what it records.
+CREATE TABLE IF NOT EXISTS journal (
+  id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  project_id INT UNSIGNED NULL,
+  action VARCHAR(40) NOT NULL,            -- update, delete, error, or an event name
+  item_type VARCHAR(40) NULL,             -- the table, for update and delete
+  item_id INT UNSIGNED NULL,
+  actor_id INT UNSIGNED NULL,
+  actor_kind VARCHAR(10) NULL,            -- human, agent, client, audit, system
+  data_json MEDIUMTEXT NOT NULL,          -- {before} for an update, {row} for a delete, the details of an event
+  KEY idx_journal_project (project_id, id),
+  KEY idx_journal_item (item_type, item_id),
+  created_at DATETIME NOT NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 -- The lead's dated audits of a campaign, after Pharos: written once, never changed; readers take the latest.
 CREATE TABLE IF NOT EXISTS prover_checkpoints (
   id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,

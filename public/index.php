@@ -62,6 +62,7 @@ $routes = [
     ['POST',   '/api/ai/tasks/{id}/heartbeat',            [AiTaskController::class, 'heartbeat']],
     ['POST',   '/api/ai/tasks/{id}/complete',             [AiTaskController::class, 'complete']],
     ['POST',   '/api/ai/tasks/{id}/document',             [AiTaskController::class, 'document']],
+    ['POST',   '/api/ai/clients/state',                   [AiTaskController::class, 'clientState']],
     ['POST',   '/api/ai/tasks/{id}/fail',                 [AiTaskController::class, 'fail']],
     ['POST',   '/api/ai/tasks/{id}/release',              [AiTaskController::class, 'release']],
     ['POST',   '/api/ai/tasks/{id}/cancel',               [AiTaskController::class, 'cancel']],
@@ -172,6 +173,12 @@ $routes = [
     ['GET',    '/api/audit/graph',                        [AuditController::class, 'graph'], false],
     ['GET',    '/api/audit/facts',                        [AuditController::class, 'facts'], false],
     ['GET',    '/api/audit/notation',                     [AuditController::class, 'notation'], false],
+    ['GET',    '/api/audit/tasks',                        [AuditController::class, 'tasks'], false],
+    ['GET',    '/api/audit/questions',                    [AuditController::class, 'questions'], false],
+    ['GET',    '/api/audit/decisions',                    [AuditController::class, 'decisions'], false],
+    ['GET',    '/api/audit/sources',                      [AuditController::class, 'sources'], false],
+    ['GET',    '/api/audit/prover',                       [AuditController::class, 'prover'], false],
+    ['GET',    '/api/audit/journal',                      [AuditController::class, 'journal'], false],
     ['GET',    '/api/projects/{id}/admin/preview',        [AdminController::class, 'preview']],
     ['POST',   '/api/projects/{id}/admin',                [AdminController::class, 'run']],
     ['GET',    '/api/projects/{id}/notation',             [NotationController::class, 'list']],
@@ -258,6 +265,10 @@ try {
         . htmlspecialchars($e->getMessage()) . ' — <a href="' . htmlspecialchars(Config::appUrl() ?: '/') . '/">back</a></p>';
 } catch (Throwable $e) {
     error_log((string)$e);
+    // A server error is a bug: kept in the journal, where an audit finds it, not only in a log file that rotates.
+    \App\Journal::event('error', null, ['method' => $_SERVER['REQUEST_METHOD'] ?? '', 'path' => parse_url($_SERVER['REQUEST_URI'] ?? '', PHP_URL_PATH),
+        'error' => get_class($e) . ': ' . mb_substr($e->getMessage(), 0, 2000), 'at' => basename($e->getFile()) . ':' . $e->getLine(),
+        'trace' => mb_substr($e->getTraceAsString(), 0, 4000)]);
     $msg = Config::isDev() ? $e->getMessage() . ' @ ' . basename($e->getFile()) . ':' . $e->getLine() : 'Internal server error';
     if ($isApi) Response::json(['error' => $msg], 500);
     http_response_code(500);

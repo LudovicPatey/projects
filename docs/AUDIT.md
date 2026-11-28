@@ -13,8 +13,23 @@ OQ_AUDIT_URL=https://projects.example.org OQ_AUDIT_KEY=oqa_… npm run audit:fet
 ```
 
 The key comes from the environment: never write it to a file of the repository, a commit, a log or a report, and never print it.
-Everything lands in `audit/` (git-ignored): `project.json`, `graph.json`, `notation.json`, `facts.json`, and `facts/*.md` to read.
-The routes are listed in `docs/AGENT_API.md`, "Audit API". To look at the interface itself, open the project in a browser.
+Everything lands in `audit/` (git-ignored):
+
+| File | What it holds |
+|---|---|
+| `project.json` | The project and its summary counts |
+| `graph.json`, `facts.json`, `facts/*.md` | Every fact in full, with its dependencies, sources, reviews, other proofs, Lean proofs and rewrites |
+| `notation.json` | The notation, who settled each entry, and the symbols facts define |
+| `tasks.json`, `failures.md` | The AI queue: every task with its error and likely cause, the failures grouped by error, the clients and their versions |
+| `questions.json` | Questions, answers with their rationales, strategies |
+| `decisions.json` | What the AI proposed and what became of it: consolidation proposals (applied on its own, decided by people, undone) and reference suggestions |
+| `sources.json` | Files and their versions, the bibliography and which references have a PDF |
+| `prover.json` | Proof-search campaigns: route board, rounds, checkpoints |
+| `journal.json` | Everything that changed: the values each update replaced, each deleted row, server errors, and the holds and errors the clients reported. `failures.md` sums up the server errors and the clients' reports |
+
+The routes are listed in `docs/AGENT_API.md`, "Audit API". Tasks from private conversations are counted, never shown. Clients from
+1.23.1 report when they go on hold (a usage limit, working hours) and the errors they meet; older ones do not. The interface itself
+is not in the export: open the project in a browser.
 
 ## What an audit covers
 
@@ -28,7 +43,27 @@ The data is consistent and up to date.
 - Counts that should be small: facts not in the current notation, cited results never checked, rewrites never checked, proposals
   waiting for people, isolated facts (no dependency, used by nothing), facts without topics, unresolved outside references.
 - Broken links: dependencies on deleted or merged facts, sources pointing at missing files, notation entries naming missing facts.
-- The AI queue: tasks failed for good, tasks waiting for a long time, sweeps that never finish, clients stopped by a usage limit.
+- The AI queue (`tasks.json`): tasks waiting for a long time, sweeps that never finish, clients that stopped reporting or still run an
+  old version (`clients`, `latest_client_version`).
+- **Every failure, by cause** (`failures.md`). A failed task is either a bug of the system, which must be fixed, or something the
+  system should have handled. For each group of identical errors (one bug failing thirty tasks is one finding), read the error and the
+  tasks it hit, confirm or correct the likely cause, and act:
+
+  | Cause | Example | What follows |
+  |---|---|---|
+  | platform | an HTTP 500, an answer the server refused although it was valid | a bug of the server: find it in the code, fix it, test it |
+  | client | a Python traceback, a crash, a wrong command | a bug of the client: fix it and release a client; check which versions are affected |
+  | provider | usage limit, 429 or 529, a safety refusal | the client must wait and retry, not fail for good; a refusal may come from our own wording (an instruction that reads as unsafe) |
+  | timeout | "did not finish within 1800 seconds" | a time limit too short, a task too large for one session, or a model that loops |
+  | content | a file that cannot be read, a source that does not exist | not a bug: the page must tell people what to do |
+  | unknown | anything else | read it: the cause is a hint, never a verdict |
+
+  A task that failed for good and that a person still needs must be asked again once the cause is fixed: say which. Tasks that
+  succeeded after several attempts (`attempts` above 1) count too: they hide an error that wastes time. A task keeps only its last
+  error; the journal (`journal.json`, item type `ai_tasks`) has the earlier ones.
+- **Server errors** (`failures.md`, from the journal): each is a bug of the platform, with its route and the line that failed.
+- **What was deleted or overwritten** (`journal.json`): a deletion or an overwrite nobody meant, a person undoing the AI's work by
+  hand, or the AI overwriting a person's text, are findings.
 - Provenance: every AI-generated item has its model, its responsible user and, when measured, its generation time.
 
 ### 2. Semantics
@@ -45,7 +80,10 @@ mathematician would.
   formulations of the infinite pigeonhole principle were once shown as different meanings.) Is each adopted definition right?
   Do rewrites in the project notation say exactly what the original says?
 - **Cited results and source checks:** does the cited work state the result as written? Is the AI's verdict right?
-- **Generated text:** "worth reading" reasons, consolidation reasons, second-reading reasons, summaries: is each claim true?
+- **Generated text:** "worth reading" reasons, consolidation reasons, second-reading reasons, summaries, answer rationales
+  (`questions.json`), the prover's route boards and checkpoints (`prover.json`): is each claim true?
+- **Questions and answers:** does each question say one thing (its title and statement must ask the same), and does each proposed or
+  ratified answer answer it as asked, in its base system?
 - **Wording of the interface about the data:** does each label, count and badge mean what it says? A count of "meanings" must count
   meanings, a "checked" badge must mean someone or something checked it.
 
@@ -57,9 +95,10 @@ taken by an AI, with its reason recorded and a way for people to overrule it.
 - List every action that still waits for a person: accept or reject buttons, check buttons, settings, "only a person can do this"
   (`humanOnly`, `requireHuman` in `src/Controllers`). For each one, ask whether an AI could take it, whether it can be undone, and
   what an error would cost.
-- Look at what is actually waiting: how many proposals, rewrites, references and citations wait for people, and for how long. A
-  queue that nobody empties is a decision that should move to the AI.
-- In the other direction, look at what the AI decided on its own: sample the automatic changes and check that they were right.
+- Look at what is actually waiting: how many proposals, rewrites, references, citations and answers wait for people, and for how long
+  (`decisions.json`, `questions.json`). A queue that nobody empties is a decision that should move to the AI.
+- In the other direction, look at what the AI decided on its own (`automatic` in `decisions.json`): sample the automatic changes and
+  check that they were right. The ones people undid (`undone`) are the evidence of what the AI gets wrong.
   A kind of decision the AI often gets wrong should go back to people, or need a second reading.
 - Check that each AI decision says that an AI took it, with its model and reason, and that it can be undone or overruled.
 - Keep for people what is theirs: endorsing results, accepting a cited result, what interests them (stars), the project's

@@ -89,7 +89,7 @@ export const AdminView = {
         </section>
         <section class="panel audit-panel">
           <header class="ai-head"><h2><icon name="key" :size="15"/> Audit access</h2></header>
-          <p class="muted small">An audit key lets an auditor, a person or an AI, read this project's facts, notation and reviews through the audit API. It is read-only, works only for this project, expires, and can be revoked at any time. Private conversations stay hidden, and no email or ORCID iD is shared.</p>
+          <p class="muted small">An audit key lets an auditor, a person or an AI, read this project's facts, notation, reviews, questions, files, AI proposals, proof searches and AI queue (with each failure and its error) through the audit API. It is read-only, works only for this project, expires, and can be revoked at any time. Private conversations stay hidden, prompts are never shared, and no email or ORCID iD is.</p>
           <div class="audit-form"><input v-model="keyForm.label" placeholder="Who it is for, e.g. Claude audit" aria-label="Label of the audit key" maxlength="120">
             <select v-model.number="keyForm.days" aria-label="How long it lasts"><option :value="1">1 day</option><option :value="7">7 days</option><option :value="30">30 days</option></select>
             <button class="btn primary sm" @click="createKey"><icon name="plus" :size="13"/> Create a key</button></div>

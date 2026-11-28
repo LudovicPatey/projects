@@ -34,9 +34,31 @@ final class Db
 
     public static function run(string $sql, array $params = []): \PDOStatement
     {
+        // Nothing is lost: a delete keeps a copy of the rows, a raw update the values it replaces (Journal).
+        $keep = null;
+        if (preg_match('/^\s*DELETE\s+FROM\s+(\w+)\s+(WHERE\s.+)$/is', $sql, $m) && Journal::wants($m[1])) {
+            try { $keep = ['delete', $m[1], self::pdo()->prepare("SELECT * FROM {$m[1]} {$m[2]}")]; $keep[2]->execute($params); $keep[3] = $keep[2]->fetchAll(); } catch (\Throwable) { $keep = null; }
+        } elseif (preg_match('/^\s*UPDATE\s+(\w+)\s+SET\s+(.+?)\s+(WHERE\s.+)$/is', $sql, $m) && array_is_list($params) && Journal::wants($m[1], self::setColumns($m[2]))) {
+            try {
+                $st = self::pdo()->prepare("SELECT * FROM {$m[1]} {$m[3]}");
+                $st->execute(array_slice($params, substr_count($m[2], '?')));
+                $keep = ['update', $m[1], null, $st->fetchAll(), self::setColumns($m[2])];
+            } catch (\Throwable) { $keep = null; }
+        }
         $st = self::pdo()->prepare($sql);
         $st->execute($params);
+        if ($keep && $keep[3]) {
+            if ($keep[0] === 'delete') Journal::deleted($keep[1], $keep[3]);
+            else Journal::updated($keep[1], $keep[3], $keep[4]);
+        }
         return $st;
+    }
+
+    /** The columns a SET clause assigns. */
+    private static function setColumns(string $set): array
+    {
+        preg_match_all('/(?:^|,)\s*(\w+)\s*=/', $set, $m);
+        return $m[1];
     }
 
     public static function all(string $sql, array $params = []): array
@@ -74,7 +96,15 @@ final class Db
         $set = implode(',', array_map(fn($c) => "$c = :set_$c", array_keys($data)));
         $p = [];
         foreach ($data as $k => $v) $p["set_$k"] = $v;
+        // The values it replaces go to the journal first, when they differ.
+        $before = [];
+        if (Journal::wants($table, array_keys($data))) {
+            try { $before = self::all("SELECT * FROM $table WHERE $where", $params); } catch (\Throwable) { $before = []; }
+            $changed = fn($row) => array_keys(array_filter($data, fn($v, $k) => array_key_exists($k, $row) && (string)$row[$k] !== (string)$v, ARRAY_FILTER_USE_BOTH));
+            $before = array_values(array_filter($before, fn($row) => $changed($row) !== []));
+        }
         self::run("UPDATE $table SET $set WHERE $where", array_merge($p, $params));
+        if ($before) Journal::updated($table, $before, array_keys($data));
     }
 
     private static int $depth = 0;

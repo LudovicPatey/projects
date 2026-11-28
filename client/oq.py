@@ -53,7 +53,7 @@ import webbrowser
 import zipfile
 import zlib
 
-VERSION = "1.23.0"
+VERSION = "1.23.1"
 API_LEVEL = 3  # raise with the server's AiTaskController::API_LEVEL when a client needs new server features
 GITHUB_REPO = "LudovicPatey/projects"
 KINDS = ["extract", "ask", "bib", "derive", "review", "lean", "notation", "consolidate", "latex"]
@@ -1580,6 +1580,16 @@ def claim_task(api, opts, body):
     return None, None
 
 
+def report_state(api, name, state, reason, until):
+    """Tells the platform when this client goes on hold, resumes or meets an error: the journal keeps it, so that an audit can tell
+    a client waiting for a usage limit from a broken one. Never stops the client."""
+    try:
+        api.post("/api/ai/clients/state", {"client_name": name, "state": state, "reason": str(reason)[:1000],
+                                           "until": time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(until)) if until else None})
+    except Exception:
+        pass
+
+
 def work_once(api, opts, name, stop=None):
     """Processes one task. Returns False when nothing may or can be done now."""
     allowed, reason, retry, limits = guard(opts.provider)
@@ -1683,12 +1693,15 @@ def run_loop(api, opts, name, stop=None, service=None):
             raise  # retrying cannot help: the platform refuses this version
         except ApiError as e:
             say(f"{time.strftime('%H:%M:%S')}  {e}. Trying again shortly.")
+            report_state(api, name, "error", str(e), None)
             if opts.once:
                 return done, 1
         hold = getattr(opts, "hold", None)
         if hold and hold[0] != last_hold:
             resume = f" Resumes around {time.strftime('%H:%M', time.localtime(hold[1]))}." if hold[1] else ""
             say(f"{time.strftime('%H:%M:%S')}  On hold: {hold[0]}{resume}")
+        if (hold[0] if hold else None) != last_hold:
+            report_state(api, name, "hold" if hold else "working", hold[0] if hold else "", hold[1] if hold else None)
         last_hold = hold[0] if hold else None
         if opts.once:
             break
