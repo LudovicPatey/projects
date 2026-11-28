@@ -38,7 +38,7 @@ test('a gap an AI found is repaired by another company, checked by the reviewerâ
   const item = t.context.repairs[0];
   assert.equal(item.steps[0].step, 'review'); assert.match(item.steps[0].text, /bound that is not proved/);
   assert.equal(item.fact.definitions[0].symbol, 'half-match', 'the repairer reads the factâ€™s definitions');
-  assert.equal((await answer(t, 'claude-opus-5-5', { summary: '', repairs: [{ repair_id: item.repair_id, outcome: 'repaired', proof: 'First prove the bound: $n\\le k$. Then step 2 follows.', explanation: 'Added the bound step 2 needed.' }] })).status, 200);
+  assert.equal((await answer(t, 'claude-opus-5-5', { summary: '', repairs: [{ repair_id: item.repair_id, outcome: 'repaired', proof: 'First prove the bound: $n\\le k$. Then step 2 follows.', explanation: 'Added the bound step 2 needed.', counterexample: null }] })).status, 200);
   f = await fact(id.lemma);
   assert.equal(f.repairs[0].state, 'check'); assert.equal(f.proofs.length, 1, 'the repaired proof is another proof');
   assert.match(f.proof_text || f.proof_html, /Proof of lemma/, 'the reviewed text never changes');
@@ -61,8 +61,8 @@ test('a gap the other side cannot fix is agreed on; a disagreement ends after th
   let t = (await claim(pid, 'proof_repair', 'claude-opus-5-5')).data.task;
   const by = Object.fromEntries(t.context.repairs.map((x) => [x.fact.fact_id, x.repair_id]));
   await answer(t, 'claude-opus-5-5', { summary: '', repairs: [
-    { repair_id: by[id.hard], outcome: 'real_gap', proof: null, explanation: 'It needs a result on stable colorings that is not among the dependencies.' },
-    { repair_id: by[id.disputed], outcome: 'review_wrong', proof: null, explanation: 'The bound is the induction hypothesis of step 1.' }] });
+    { repair_id: by[id.hard], outcome: 'real_gap', proof: null, explanation: 'It needs a result on stable colorings that is not among the dependencies.', counterexample: null },
+    { repair_id: by[id.disputed], outcome: 'review_wrong', proof: null, explanation: 'The bound is the induction hypothesis of step 1.', counterexample: null }] });
   assert.equal((await fact(id.hard)).repairs[0].state, 'gap');
   for (let round = 1; round <= 3; round++) {
     t = (await claim(pid, 'repair_check', 'gpt-5.5')).data.task;
@@ -71,7 +71,7 @@ test('a gap the other side cannot fix is agreed on; a disagreement ends after th
     if (round < 3) {
       t = (await claim(pid, 'proof_repair', 'claude-opus-5-5')).data.task;
       assert.equal(t.context.repairs[0].round, round + 1);
-      await answer(t, 'claude-opus-5-5', { summary: '', repairs: [{ repair_id: by[id.disputed], outcome: 'review_wrong', proof: null, explanation: 'It is the same bound.' }] });
+      await answer(t, 'claude-opus-5-5', { summary: '', repairs: [{ repair_id: by[id.disputed], outcome: 'review_wrong', proof: null, explanation: 'It is the same bound.', counterexample: null }] });
     }
   }
   const f = await fact(id.disputed);
@@ -108,7 +108,7 @@ test('a reviewer convinced that its review was wrong checks the fact: its review
   await review(id.convinced, 'gpt-5.5', 'gap');
   let t = (await claim(pid, 'proof_repair', 'claude-opus-5-5')).data.task;
   const rid = t.context.repairs[0].repair_id;
-  await answer(t, 'claude-opus-5-5', { summary: '', repairs: [{ repair_id: rid, outcome: 'review_wrong', proof: null, explanation: 'The bound is the induction hypothesis of step 1.' }] });
+  await answer(t, 'claude-opus-5-5', { summary: '', repairs: [{ repair_id: rid, outcome: 'review_wrong', proof: null, explanation: 'The bound is the induction hypothesis of step 1.', counterexample: null }] });
   t = (await claim(pid, 'repair_check', 'gpt-5.5')).data.task;
   await answer(t, 'gpt-5.5', { summary: '', checks: [{ repair_id: rid, verdict: 'correct', explanation: 'Agreed: step 1 gives it.' }] });
   const f = await fact(id.convinced);
@@ -156,13 +156,13 @@ test('a repair of a fact taken from a paper receives the paper, one paper per ta
   assert.match(t.recipe?.instructions || t.instructions || JSON.stringify(t), /what the\s+extraction left out/);
 
   // Repairs that ended in a gap before repairers read the paper get one more round with it, once; a deduced fact does not.
-  await answer(t, 'claude-opus-5-5', { summary: '', repairs: t.context.repairs.map((r) => ({ repair_id: r.repair_id, outcome: 'real_gap', proof: null, explanation: 'Claim 3.5 is not here.' })) });
+  await answer(t, 'claude-opus-5-5', { summary: '', repairs: t.context.repairs.map((r) => ({ repair_id: r.repair_id, outcome: 'real_gap', proof: null, explanation: 'Claim 3.5 is not here.', counterexample: null })) });
   const own = await facts(pid, [F('own')]); await review(own.own, 'gpt-5.5', 'gap');
   for (let i = 0; i < 6; i++) {
     await app.call(ann, 'GET', `/api/projects/${pid}/ai`); // the sweeps queue what is due
     const tn = (await claim(pid, 'proof_repair', 'claude-opus-5-5')).data.task;
     if (!tn) break;
-    await answer(tn, 'claude-opus-5-5', { summary: '', repairs: tn.context.repairs.map((r) => ({ repair_id: r.repair_id, outcome: 'real_gap', proof: null, explanation: 'No.' })) });
+    await answer(tn, 'claude-opus-5-5', { summary: '', repairs: tn.context.repairs.map((r) => ({ repair_id: r.repair_id, outcome: 'real_gap', proof: null, explanation: 'No.', counterexample: null })) });
   }
   for (const k of ['a', 'own']) assert.equal((await fact(k === 'own' ? own.own : id[k])).repairs[0].state, 'gap');
   const reopen = () => spawnSync('php', ['-r', 'require "src/bootstrap.php"; echo App\\ProofRepair::reopenWithPapers();'], { cwd: app.dir, encoding: 'utf8' }).stdout;
@@ -172,4 +172,36 @@ test('a repair of a fact taken from a paper receives the paper, one paper per ta
   assert.equal(a.state, 'repair'); assert.equal(a.round, 2);
   assert.equal(repairStep(a.steps.at(-1)).what, 'Reopened the repair, with the paper');
   assert.equal((await fact(own.own)).repairs[0].state, 'gap', 'a deduced fact has no paper to read');
+});
+
+// Both sides agree that the statement is false: the counterexample is worth keeping, as a fact of its own.
+test('a counterexample both sides agree on becomes a fact, and the refuted fact says so', async () => {
+  const pid = await project('Refuted');
+  const id = await facts(pid, [F('claim', { statement_text: 'Every group of order $p^2$ is cyclic.', proof_text: 'By Lagrange, done.' })]);
+  assert.ok((await review(id.claim, 'gpt-5.5', 'incorrect', 'False: $\\mathbb Z_p\\times\\mathbb Z_p$ is not cyclic.')).status < 300);
+  let t = (await claim(pid, 'proof_repair', 'claude-opus-5-5')).data.task;
+  const rid = t.context.repairs[0].repair_id;
+  // An answer that says the statement is false without the counterexample is not one: the step stays due.
+  await answer(t, 'claude-opus-5-5', { summary: '', repairs: [{ repair_id: rid, outcome: 'false_statement', proof: null, explanation: 'False.', counterexample: null }] });
+  assert.equal((await fact(id.claim)).repairs[0].state, 'repair');
+  await app.call(ann, 'GET', `/api/projects/${pid}/ai`);
+  t = (await claim(pid, 'proof_repair', 'claude-opus-5-5')).data.task;
+  await answer(t, 'claude-opus-5-5', { summary: '', repairs: [{ repair_id: rid, outcome: 'false_statement', proof: null, explanation: 'The review is right.',
+    counterexample: { title: 'A non-cyclic group of order $p^2$', statement: 'For every prime $p$, $\\mathbb Z_p\\times\\mathbb Z_p$ has order $p^2$ and is not cyclic.', proof: 'Every element has order 1 or $p$, so none generates a group of order $p^2$.' } }] });
+  let f = await fact(id.claim);
+  assert.equal(f.repairs[0].state, 'check');
+  assert.equal(repairView(f.repairs[0]).steps.at(-1).what, 'Found a counterexample: A non-cyclic group of order $p^2$');
+  t = (await claim(pid, 'repair_check', 'gpt-5.5')).data.task;
+  await answer(t, 'gpt-5.5', { summary: '', checks: [{ repair_id: rid, verdict: 'correct', explanation: 'Every non-identity element has order $p$: right.' }] });
+  f = await fact(id.claim);
+  const r = f.repairs[0];
+  assert.equal(r.state, 'refuted'); assert.ok(r.counterexample?.id);
+  assert.equal(repairView(r).head, 'Both AIs agree the statement is false');
+  const c = await fact(r.counterexample.id);
+  assert.equal(c.kind, 'counterexample'); assert.ok(c.labels.includes('counterexample'));
+  assert.equal(c.ai_model, 'claude-opus-5-5', 'written by the repairer');
+  assert.equal(c.status, 'ai_checked', 'the check of the other side is its independent review');
+  assert.match(c.proof_html, /statement of/);
+  const mine = f.reviews.find((v) => v.ai_model === 'gpt-5.5');
+  assert.equal(mine.verdict, 'incorrect'); assert.equal(mine.statement_verdict, 'false');
 });

@@ -233,6 +233,7 @@ final class Db
         $migrations[] = 'ALTER TABLE notations ADD COLUMN auto_suggestion_id INT UNSIGNED NULL';
         $migrations[] = 'ALTER TABLE fact_lean ADD COLUMN assumes_json TEXT NULL';
         $migrations[] = 'ALTER TABLE documents ADD COLUMN exported_fact_id INT UNSIGNED NULL';
+        $migrations[] = 'ALTER TABLE proof_repairs ADD COLUMN counterexample_fact_id INT UNSIGNED NULL';
         $migrations[] = 'ALTER TABLE ai_tasks ADD COLUMN priority SMALLINT NOT NULL DEFAULT 50';
         $migrations[] = 'ALTER TABLE projects ADD COLUMN sweeps_checked_at DATETIME NULL';
         // Upkeep queued one fact at a time, before sweeps: the sweeps take it over.

@@ -8,6 +8,7 @@ export const REPAIR_STATE = {
   proof: { icon: 'check-circle', tone: 'good', head: 'Both AIs agree on a proof', text: 'The reviewer’s side accepts it. A person still checks the fact before an answer can rest on it.' },
   gap: { icon: 'x', tone: 'warn', head: 'Both AIs see a gap neither can fix', text: 'Left to people: the review and the repairer’s reasons say what is missing.' },
   disagree: { icon: 'users', tone: 'bad', head: 'No agreement: left to people', text: 'The rounds ran out with both sides holding their view. Their arguments are below.' },
+  refuted: { icon: 'x', tone: 'bad', head: 'Both AIs agree the statement is false', text: 'The counterexample is now a fact of its own, with the reviewer’s side’s check as its review. People decide what becomes of this fact: retract it, or correct its statement.' },
   closed: { icon: 'archive', tone: 'muted', head: 'Closed', text: 'The fact changed since: this repair no longer applies.' },
 };
 
@@ -21,6 +22,7 @@ export function repairStep(s, proofNumber = () => null) {
   if (s.step === 'repair') {
     if (s.outcome === 'repaired') return { icon: 'edit', tone: 'ai', who, what: `Repaired it${proofNumber(s.proof_id) ? `: proof ${proofNumber(s.proof_id)}` : ''}`, text: s.text || '', proof: s.proof_id || null };
     if (s.outcome === 'review_wrong') return { icon: 'comment', tone: 'ai', who, what: 'Answered that the review is wrong', text: s.text || '' };
+    if (s.outcome === 'false_statement') return { icon: 'x', tone: 'warn', who, what: `Found a counterexample: ${s.counterexample?.title || 'the statement is false'}`, text: s.text || '' };
     return { icon: 'x', tone: 'warn', who, what: 'Could not fix it', text: s.text || '' };
   }
   return { icon: s.verdict === 'correct' ? 'check' : 'x', tone: s.verdict === 'correct' ? 'good' : 'warn', who, what: `Checked it and ${VERDICT[s.verdict] || 'answered'}`, text: s.text || '' };
@@ -32,6 +34,7 @@ export function repairView(r, proofNumber) {
   if (!st) return null;
   const open = r.state === 'repair' || r.state === 'check';
   return { ...st, open, round: open ? `Round ${r.round} of ${r.rounds}` : `${r.round} round${r.round === 1 ? '' : 's'}`, asked: r.asked_by ? `Asked by ${r.asked_by}` : null,
+    counterexample: r.counterexample || null,
     steps: (r.steps || []).map((s) => repairStep(s, proofNumber)) };
 }
 

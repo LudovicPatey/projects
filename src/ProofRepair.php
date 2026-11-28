@@ -237,6 +237,13 @@ final class ProofRepair
                 $row['state'] = 'check';
             } elseif ($outcome === 'review_wrong') {
                 $row['state'] = 'check';
+            } elseif ($outcome === 'false_statement') {
+                // A counterexample, as a fact of its own: the referee's side checks it before it becomes one.
+                $c = is_array($a['counterexample'] ?? null) ? $a['counterexample'] : [];
+                $c = ['title' => mb_substr(trim((string)($c['title'] ?? '')), 0, 250), 'statement' => trim((string)($c['statement'] ?? '')), 'proof' => trim((string)($c['proof'] ?? ''))];
+                if ($c['title'] === '' || $c['statement'] === '' || $c['proof'] === '') continue; // no counterexample: the step stays due
+                $step['counterexample'] = $c;
+                $row['state'] = 'check';
             } else {
                 $row['state'] = 'gap'; // the objection stands and its other side cannot fix it: both see a gap
             }
@@ -266,18 +273,24 @@ final class ProofRepair
             if ($verdict !== 'correct' && $text === '') continue; // a flaw must be explained
             $steps = json_decode((string)$r['steps_json'], true) ?: [];
             $last = end($steps);
-            if (($last['outcome'] ?? '') === 'repaired' && $r['proof_id']) self::reviewProof($r, $verdict, $text, $model, $each);
-            elseif ($verdict === 'correct') self::reviewOriginal($r, $text, $model, $each); // convinced: the original proof holds
-            $steps[] = ['step' => 'check', 'model' => $model, 'verdict' => $verdict, 'text' => $text, 'at' => Db::now()];
-            if ($verdict === 'correct') { $state = 'proof'; $by['agreed']++; }
+            $refuted = ($last['outcome'] ?? '') === 'false_statement' && $verdict === 'correct';
+            $counter = null;
+            if ($refuted) $counter = self::counterexample($r, $last, $text, $model, $each);
+            elseif (($last['outcome'] ?? '') === 'repaired' && $r['proof_id']) self::reviewProof($r, $verdict, $text, $model, $each);
+            elseif ($verdict === 'correct' && ($last['outcome'] ?? '') !== 'false_statement') self::reviewOriginal($r, $text, $model, $each); // convinced: the original proof holds
+            $steps[] = ['step' => 'check', 'model' => $model, 'verdict' => $verdict, 'text' => $text, 'at' => Db::now()] + ($counter ? ['fact_id' => $counter] : []);
+            if ($refuted) { $state = 'refuted'; $by['refuted'] = ($by['refuted'] ?? 0) + 1; }
+            elseif ($verdict === 'correct') { $state = 'proof'; $by['agreed']++; }
             elseif ((int)$r['round'] >= self::ROUNDS) { $state = 'disagree'; $by['left']++; }
             else { $state = 'repair'; $by['again']++; }
-            Db::update('proof_repairs', ['state' => $state, 'round' => $state === 'repair' ? (int)$r['round'] + 1 : (int)$r['round'], 'steps_json' => json_encode($steps), 'updated_at' => Db::now()], 'id = :id', ['id' => $id]);
+            Db::update('proof_repairs', ['state' => $state, 'round' => $state === 'repair' ? (int)$r['round'] + 1 : (int)$r['round'], 'steps_json' => json_encode($steps), 'updated_at' => Db::now()]
+                + ($counter ? ['counterexample_fact_id' => $counter] : []), 'id = :id', ['id' => $id]);
             if ($state === 'repair') self::queue((int)$r['project_id'], 'repair');
+            if ($counter) $facts[] = $counter;
             Activity::touch((int)$r['project_id'], 'fact', (int)$r['fact_id'], 'repair', $id);
             $facts[] = (int)$r['fact_id'];
         }
-        $what = implode(', ', array_filter([$by['agreed'] ? "{$by['agreed']} agreed on a proof" : '', $by['again'] ? "{$by['again']} back for another round" : '', $by['left'] ? "{$by['left']} left to people after " . self::ROUNDS . ' rounds' : '']));
+        $what = implode(', ', array_filter([!empty($by['refuted']) ? "{$by['refuted']} agreed on a counterexample, now a fact" : '', $by['agreed'] ? "{$by['agreed']} agreed on a proof" : '', $by['again'] ? "{$by['again']} back for another round" : '', $by['left'] ? "{$by['left']} left to people after " . self::ROUNDS . ' rounds' : '']));
         $n = count($facts);
         return ['summary' => "$n repair" . ($n === 1 ? '' : 's') . ' checked' . ($what ? " ($what)" : '') . '.', 'fact_ids' => $facts];
     }
@@ -296,6 +309,28 @@ final class ProofRepair
         $id = Db::insert('fact_proofs', Provenance::stamp($model, $seconds) + ['fact_id' => $r['fact_id'], 'revision_no' => $r['revision_no'], 'author_id' => Auth::id(),
             'author_kind' => 'agent', 'ai_model' => $model, 'body_html' => $html, 'created_at' => $now, 'updated_at' => $now]);
         Activity::touch($pid, 'fact', (int)$r['fact_id'], 'proof', $id);
+        return $id;
+    }
+
+    /**
+     * Both sides agree that the statement is false: the counterexample becomes a fact, written by the repairer's model, with the
+     * checker's verdict as its independent review; the refuted fact gets the checker's review that its statement is false.
+     * @return int the new fact
+     */
+    private static function counterexample(array $r, array $step, string $text, ?string $model, mixed $seconds): int
+    {
+        $pid = (int)$r['project_id'];
+        $c = $step['counterexample'];
+        $label = (string)Db::value('SELECT label FROM facts WHERE id = ?', [$r['fact_id']]);
+        $id = FactController::createForAi($pid, ['title' => $c['title'], 'kind' => 'counterexample', 'labels' => ['counterexample'], 'method' => 'deduced',
+            'statement_text' => $c['statement'], 'proof_text' => $c['proof'] . "\n\nThis shows that the statement of @{fact:{$r['fact_id']}} fails.",
+            'ai_model' => $step['model'] ?? null, 'tool' => 'repair', 'notes' => "Counterexample to $label, agreed on in its repair"]);
+        $review = fn(int $fid, array $body) => (function () use ($fid, $body) {
+            try { FactController::recordReview(Request::internal($body, ['id' => $fid])); }
+            catch (HttpError $e) { if ($e->status !== 403) throw $e; } // the model that wrote it cannot review it: the agreement stays in the repair
+        })();
+        $review($id, ['verdict' => 'correct', 'statement' => 'true', 'body_text' => $text ?: 'Checked as a counterexample in the repair of ' . $label . '.', 'ai_model' => $model, 'generation_seconds' => $seconds]);
+        $review((int)$r['fact_id'], ['verdict' => 'incorrect', 'statement' => 'false', 'body_text' => "The statement is false: see the counterexample @{fact:$id}, which both sides of the repair agreed on.", 'ai_model' => $model]);
         return $id;
     }
 
@@ -326,6 +361,7 @@ final class ProofRepair
     public static function forFact(int $fid, int $revision): array
     {
         return array_map(fn($r) => ['id' => (int)$r['id'], 'state' => $r['state'], 'round' => (int)$r['round'], 'rounds' => self::ROUNDS, 'proof_id' => $r['proof_id'] ? (int)$r['proof_id'] : null,
+            'counterexample' => $r['counterexample_fact_id'] ? Db::one('SELECT id, label, title FROM facts WHERE id = ? AND deleted_at IS NULL', [$r['counterexample_fact_id']]) : null,
             'asked_by' => $r['asked_by'] ? (string)Db::value('SELECT name FROM users WHERE id = ?', [$r['asked_by']]) : null, 'review_id' => (int)$r['review_id'],
             'steps' => json_decode((string)$r['steps_json'], true) ?: [], 'updated_at' => $r['updated_at']],
             Db::all("SELECT * FROM proof_repairs WHERE kind = 'proof' AND fact_id = ? AND revision_no = ? ORDER BY id DESC", [$fid, $revision]));

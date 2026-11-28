@@ -1402,6 +1402,12 @@ final class FactController
         return $it;
     }
 
+    /** A fact the platform writes for an AI, as an AI client's batch would: a counterexample two AIs agreed on. */
+    public static function createForAi(int $pid, array $it): int
+    {
+        return self::ingest($pid, $it, []);
+    }
+
     private static function ingest(int $pid, array $it, array $refs, bool $cited = false): int
     {
         $title = mb_substr(self::s($it, 'title'), 0, 255);

@@ -493,6 +493,7 @@ CREATE TABLE IF NOT EXISTS proof_repairs (
   round INT UNSIGNED NOT NULL DEFAULT 1,
   proof_id INT UNSIGNED NULL,             -- the last repaired proof (fact_proofs)
   steps_json MEDIUMTEXT NOT NULL,         -- each step: who, what, and why
+  counterexample_fact_id INT UNSIGNED NULL, -- refuted: the fact both sides agreed shows the statement false
   asked_by INT UNSIGNED NULL,             -- the member who asked for it, when a person's review started it
   created_at DATETIME NOT NULL,
   updated_at DATETIME NOT NULL,

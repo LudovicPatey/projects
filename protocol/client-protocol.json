@@ -1,7 +1,7 @@
 {
  "min_version": "1.0.0",
  "client_version": "1.23.3",
- "fingerprint": "56685aa222c3eb88220c7068ac86307810cbee0f811c9b861362eb3f389dde2d",
+ "fingerprint": "fa43cf48e18cb6921b437910360b99edc0ac9afbb498995accfe6e70081318cd",
  "routes": [
   "GET /api/ai/procedures AiTaskController::procedures",
   "GET /api/bib/{id}/pdf BibController::pdf",
@@ -308,6 +308,7 @@
   "FactController::content": "f5e0c3e75588e8a020460a2fd31cfb20ce7677bccba781778546e4cb0386b2c0",
   "FactController::create": "6bef9cdf710bc15409e96f7cf3d848bbb0ee562a7a7c68508067ba5838a46b50",
   "FactController::createCited": "ea5159b692993b86a98b5987ca5b32c71b6179b52a257b2c5f0c5e3d2649e02e",
+  "FactController::createForAi": "14cacdfdeff4bbbc3bafe718a78a1ffe5de1e6e94814ab839fdd3393b7720a96",
   "FactController::credit": "215111b6c3dd8774ef7ee66eafeb1296fc922999d3e0e103657fd0b74bb8f396",
   "FactController::definitions": "227f3dda761c7279db6ab53ba7a265ee3454b07a622e9070ca802e6bfe5aed8f",
   "FactController::deps": "97e51f43dde1619bc50a0b989a4f285a973b4a4762c6653675f40e9ead74cf68",
@@ -476,9 +477,9 @@
   "Notify::mentions": "87e12b1918ae6b9f84992280147d662e5dc4a5fff01d5418c4f370b99106da23",
   "Notify::send": "49a37c414cc94840696f77cfb49f21cc9ee4bfed2c9785504b4ab0825b71d7fe",
   "Procedures::CAPABILITIES": "4dce42bbadf21b695afcf974783a43c20da9c3e58306e6347d7f13d1e61f5e30",
-  "Procedures::INSTRUCTIONS": "1c21c7498361d739f0deb5b0e7a7e5aef485b77816f68a1bcb2448a5d5a61b83",
+  "Procedures::INSTRUCTIONS": "b740b5ee19d4b1ea69284b47b3b97ca824635eaed4c71ee429c1bf667b89210f",
   "Procedures::REQUEST_NOTE": "24b0a276d5999286c5ee3500049fb549cab02c47210fcc847ff3fd0c652e1b6a",
-  "Procedures::SCHEMAS": "e394d0e9608f882b9832b90c1cdb78386cac3feb870353c45d24d3d4af0c85f1",
+  "Procedures::SCHEMAS": "bbf73eb43dcac030c63f61e23f9c06bbf897276e511fdecf257a05b0f284c8d6",
   "Procedures::apply": "a054b2c79f791da2513248dc66fcfd5938b976ad624e36daa78b9521aa2fa9bd",
   "Procedures::capabilities": "0cd0fd2bbacd82074d877b676192b2e11c0b127be10e089ebd2c1de62a47729e",
   "Procedures::defs": "800e4000b5cc4c5be78c1f37fed80242eae7b84bb587631327eb291d7222feb7",
@@ -497,13 +498,14 @@
   "ProofRepair::CHARS": "43dd88fbe8c63652398eba7f48aeb0df8d67cd7002bbe42a2ad0ff263b685e8f",
   "ProofRepair::ROUNDS": "f6cc850e045d52bb02de323c143468561810ec8efd5088c766050b87113f6f87",
   "ProofRepair::addProof": "3ad6accb20a2b197179117c99bdd62ad523d08c5540f21c920a47f8576730862",
-  "ProofRepair::applyChecks": "04cc65281fd7afff0cf291d98ccfbed446e777622a1cf23729a10918cda063e7",
-  "ProofRepair::applyRepairs": "48bcce3f6885e6ed8e3194a62087da52784c820aec69cb4c343e4acbc5ae9bdb",
+  "ProofRepair::applyChecks": "79df2f7bf3ee76d7134d32a2b0eeaf2f43157e4e4b9f753b6387fd34d7ee0592",
+  "ProofRepair::applyRepairs": "4c29a63622f02d2a92530b769bbafbea9a12838b12997e6c4cf2ab18776974d0",
   "ProofRepair::batch": "916171eb0d7743e854aebe226d74e643f249d9bf4b9dc4cc0a06be63029ee651",
   "ProofRepair::context": "90e57345cc192ae1f40c2c1e0f8fd8f9e0810a2ed9b6a21ad024e058a9c44a5e",
+  "ProofRepair::counterexample": "c15fa981a7f2f217edeb6563e3107dc9def1053169bdeac7f807cba035aa64dc",
   "ProofRepair::due": "69d4b06fc1768b5dc8b9d5c64d8ce60732df0ed6f5b60e077297479dc80d4a70",
   "ProofRepair::ensure": "bea182bbd4ad8c7112b763a6871e23b972f04f7a4829cd2b1ba9ad7a2fbe9136",
-  "ProofRepair::forFact": "58f72f3e61dac6920f33bc0c0b0022f6a95a3bc9b14463ead6944c7af20c4846",
+  "ProofRepair::forFact": "e8e47ab5266e345c3322048c621744e046a4a2864a6777a08c07892ff9b45d50",
   "ProofRepair::fromObjection": "03e977443a459706929e002369961c27cabb38621ee41fdcc65bb3050edae147",
   "ProofRepair::lastBy": "e7b8f5a199af5075ffd25d9d4ceef805dda4d9f10b9bae9bba9ff4f1799f7a57",
   "ProofRepair::mayTake": "e90e130a65500f1b889c38eb40c8ff26e5964a1278d6bf09217043c0919d307b",
@@ -2230,6 +2232,22 @@
    "changed": [
     "AiTaskController::context",
     "Procedures::INSTRUCTIONS"
+   ]
+  },
+  {
+   "date": "2026-11-28",
+   "decision": "compatible",
+   "client_version": "1.23.3",
+   "min_version": "1.0.0",
+   "note": "Repair answers gain an optional counterexample outcome; the procedure's schema comes from the server, so every client follows it, and repairs gain a refuted state",
+   "changed": [
+    "Procedures::INSTRUCTIONS",
+    "Procedures::SCHEMAS",
+    "ProofRepair::applyChecks",
+    "ProofRepair::applyRepairs",
+    "ProofRepair::forFact",
+    "+FactController::createForAi",
+    "+ProofRepair::counterexample"
    ]
   }
  ]
