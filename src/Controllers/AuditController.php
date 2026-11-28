@@ -264,7 +264,7 @@ final class AuditController
     public static function signature(string $error): string
     {
         $s = mb_strtolower(mb_substr(trim($error), 0, 400));
-        $s = preg_replace(['#(/[\w.@~-]+)+#', '/"[^"]{0,80}"|\'[^\']{0,80}\'/', '/\b[0-9a-f]{8,}\b/', '/\b(?![45]\d\d\b)\d+\b/', '/\s+/'], ['<path>', '<name>', '<id>', '#', ' '], $s) ?? $s; // an HTTP status stays: 429 and 500 are different findings
+        $s = preg_replace(['#(/[\w.@~-]+)+#', '/"[^"]{0,80}"|\'[^\']{0,80}\'/', '/\b[0-9a-f]{8,}\b/', '/\b(?!(?:400|401|403|404|408|409|413|422|429|500|502|503|504|529)\b)\d+\b/', '/\s+/'], ['<path>', '<name>', '<id>', '#', ' '], $s) ?? $s; // a known HTTP status stays (429 and 500 are different findings); any other number, a count or a size, goes
         return mb_substr(trim($s), 0, 160);
     }
 

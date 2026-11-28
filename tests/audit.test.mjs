@@ -63,7 +63,7 @@ test('the key reads the AI queue with each failure grouped and given a likely ca
   // Three tasks failed with the same error, one with another, one still pending, one from a private conversation.
   const now = new Date().toISOString().slice(0, 19).replace('T', ' ');
   const add = (kind, status, error, conv = 'NULL', created = now) => sql(`INSERT INTO ai_tasks (project_id, kind, status, error_text, attempts, conversation_id, created_at, updated_at, client_name) VALUES (${pid}, '${kind}', '${status}', ${error === null ? 'NULL' : `'${error}'`}, 3, ${conv}, '${created}', '${created}', 'mac (claude)')`);
-  for (const n of [11, 12, 13]) add('review', 'failed', `Claude stopped: API Error: 429 rate_limit_error after ${n} seconds`);
+  for (const n of [11, 463, 514]) add('review', 'failed', `Claude stopped: API Error: 429 rate_limit_error, output_tokens:${n}`);
   add('extract', 'failed', 'Traceback (most recent call last): KeyError: page');
   add('bib', 'pending', null, 'NULL', '2020-01-01 00:00:00');
   const conv = (await app.call(ann, 'GET', `/api/projects/${pid}/conversations`)).data.conversations?.[0]?.id ?? 1;
