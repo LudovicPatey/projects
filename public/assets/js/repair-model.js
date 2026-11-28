@@ -64,6 +64,7 @@ const VARIANT_STATE = {
 export function correctionStep(s, variant = false) {
   const who = s.model || s.person || 'A member';
   const noun = variant ? 'variant' : 'corrected statement';
+  if (s.step === 'request' && s.outcome === 'after_gap') return { icon: 'comment', tone: 'warn', who: 'The platform', what: 'Asked for natural corrections: no AI could fix the proof', text: s.text || '' };
   if (s.step === 'request') return { icon: 'comment', tone: 'warn', who, what: variant ? 'Asked for a variant' : 'Asked for a correction', text: s.text || '' };
   if (s.step === 'revise') return { icon: 'edit', tone: 'ai', who, what: { corrected: `Proposed ${s.count || ''} ${noun}${s.count === 1 ? '' : 's'}`.replace('  ', ' '), keep: 'Answered that the statement is right as it is', impossible: variant ? 'Found no variant it could prove' : 'Found no correct statement' }[s.outcome] || 'Answered', text: s.text || '' };
   if (s.step === 'decide') return { icon: 'check-circle', tone: 'good', who, what: variant ? 'Chose the variants to add' : 'Chose the statements that replace this fact', text: s.text || '' };
@@ -84,7 +85,8 @@ export function correctionView(c) {
     proposals: showProposals ? (c.proposals || []).map((x, i) => ({ index: i, title: x.title || '', statement: x.statement, fromSource: !!x.from_source, why: x.why || '', check: x.check || '', checkedBy: x.checked_by || null,
       verdict: x.verdict ? { label: PROPOSAL_VERDICT[x.verdict][0], tone: PROPOSAL_VERDICT[x.verdict][1] } : null, accepted: x.verdict === 'correct' })) : [],
     applied: c.state === 'applied', steps: (c.steps || []).map((x) => correctionStep(x, variant)), variant,
-    title: variant ? 'Variant of the statement' : 'Correction of the statement',
+    title: variant ? 'Variant of the statement' : c.mode === 'gap' ? 'Natural corrections of the statement, after the repair' : 'Correction of the statement',
+    reason: c.mode === 'gap' ? 'No AI could fix the proof, so an AI proposes statements it can prove: the missing hypothesis, a weaker conclusion, a narrower range. Another company’s AI checks them, and a member chooses. Nothing changes before.' : null,
     decide: variant ? { label: 'Add as variants', hint: 'Each chosen variant becomes a new fact with its proof, marked as a variant of this one. This fact stays as it is. You can undo it.' }
       : { label: 'Replace this fact', hint: 'Each chosen statement becomes a new fact with its proof; this fact is retracted as superseded, and the facts that relied on it are checked again by AIs. You can undo it.' } };
 }

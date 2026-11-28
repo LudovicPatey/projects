@@ -263,6 +263,11 @@ Answer in "corrections", one entry per item, with its "correction_id" and "outco
 - "keep": the statement is right as it stands and the request is mistaken. "proposals": [], and in "explanation" why, quoting the source.
 - "impossible": no correct statement can be written from the source and the dependencies. "proposals": [], and say why.
 A checker of another company reads each proposal against the source: propose nothing the source and the proofs do not support.
+When an item's "mode" is "gap", nobody asked: a repair of its proof ended with both sides agreeing on a gap that no AI could fix (the
+request quotes the review and the repairer's last answer). The statement may be what is wrong. Propose up to three natural corrected
+statements that you can prove completely, closest to the original first, as a mathematician would state them: the statement with the
+hypothesis the proof needs, a weaker conclusion, or a narrower range or setting. Never an unrelated or trivial weakening. "from_source" is
+true only for a statement a source states. "keep" is not an answer here: if no natural correction can be proved, answer "impossible".
 TXT,
         'fix_check' => <<<'TXT'
 TASK: "corrections" in task.json lists corrections of statements, each between a member's request and an AI's "proposals". When an item's
@@ -275,6 +280,9 @@ Answer in "checks", one entry per proposal, with the "correction_id", the "propo
   proof is complete and correct relative to the dependencies, and it changes nothing the request and the source do not call for;
 - "gap" if the statement is right but its proof has a gap;
 - "incorrect" if the statement is not what the source states, changes more than it should, or is false.
+When an item's "mode" is "gap", no member asked: a repair ended on a gap no AI could fix, and the proposals correct the statement. Then
+"correct" means the statement is true, is a natural correction of the fact (as close to it as the proof allows, not an unrelated or
+trivial weakening), and its proof is complete.
 When there are no proposals (the AI answered that the statement is right as it is), give one entry with "proposal": null: "correct" if
 you agree, "incorrect" if the request is right and the statement must be corrected.
 In "explanation", name the exact place of each issue, or what you checked against the source. Do not write a correction yourself.

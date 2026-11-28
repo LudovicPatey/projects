@@ -1,7 +1,7 @@
 {
  "min_version": "1.0.0",
- "client_version": "1.23.3",
- "fingerprint": "fa43cf48e18cb6921b437910360b99edc0ac9afbb498995accfe6e70081318cd",
+ "client_version": "1.23.4",
+ "fingerprint": "e75d0bd8451e5b993dcb86d8508ae1661de7a3642f20615e9209d6e027bdbba7",
  "routes": [
   "GET /api/ai/procedures AiTaskController::procedures",
   "GET /api/bib/{id}/pdf BibController::pdf",
@@ -499,7 +499,7 @@
   "ProofRepair::ROUNDS": "f6cc850e045d52bb02de323c143468561810ec8efd5088c766050b87113f6f87",
   "ProofRepair::addProof": "3ad6accb20a2b197179117c99bdd62ad523d08c5540f21c920a47f8576730862",
   "ProofRepair::applyChecks": "79df2f7bf3ee76d7134d32a2b0eeaf2f43157e4e4b9f753b6387fd34d7ee0592",
-  "ProofRepair::applyRepairs": "4c29a63622f02d2a92530b769bbafbea9a12838b12997e6c4cf2ab18776974d0",
+  "ProofRepair::applyRepairs": "7c90b315b65fa3bb50e27adb046029c69736f85f95908c79ddd306a06216f1a8",
   "ProofRepair::batch": "916171eb0d7743e854aebe226d74e643f249d9bf4b9dc4cc0a06be63029ee651",
   "ProofRepair::context": "90e57345cc192ae1f40c2c1e0f8fd8f9e0810a2ed9b6a21ad024e058a9c44a5e",
   "ProofRepair::counterexample": "c15fa981a7f2f217edeb6563e3107dc9def1053169bdeac7f807cba035aa64dc",
@@ -628,6 +628,7 @@
   "Sanitizer::walk": "d95368ff1c6865bbccc85203a5f43e4a2d753e8c0655fc35d39cb242b4c3ffa2",
   "StatementFix::PROPOSALS": "b662322a33f8fd13b8c9ae07d41630aa034dc84a4135a0fc536c8aef5ac1211f",
   "StatementFix::ROUNDS": "f6cc850e045d52bb02de323c143468561810ec8efd5088c766050b87113f6f87",
+  "StatementFix::afterGap": "6efa7ebe0847cdc4f29bee9f2e0d50c19c38d118558835d4f7beb26796a27e6b",
   "StatementFix::applyChecks": "692c1a1d842a53d527b8813a644c32b9feef2384ada426b0955e8af83d78191f",
   "StatementFix::applyRevisions": "3e98582805d166931d3b82e06dc7d8da67ae1bd49cc394272e860247b78685da",
   "StatementFix::ask": "0ae68f75b10c17076900ad7449e79c7b8537627fe05e4ce2d850960ad8ec7ef1",
@@ -2248,6 +2249,17 @@
     "ProofRepair::forFact",
     "+FactController::createForAi",
     "+ProofRepair::counterexample"
+   ]
+  },
+  {
+   "date": "2026-11-28",
+   "decision": "compatible",
+   "client_version": "1.23.4",
+   "min_version": "1.0.0",
+   "note": "Corrections gain a gap mode started by the platform after a repair ends in a gap; the procedure comes from the server and the context only adds a mode value",
+   "changed": [
+    "ProofRepair::applyRepairs",
+    "+StatementFix::afterGap"
    ]
   }
  ]

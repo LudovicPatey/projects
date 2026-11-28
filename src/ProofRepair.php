@@ -250,6 +250,7 @@ final class ProofRepair
             $steps[] = $step;
             Db::update('proof_repairs', $row + ['steps_json' => json_encode($steps)], 'id = :id', ['id' => $id]);
             if ($row['state'] === 'check') self::queue((int)$r['project_id'], 'check');
+            if ($row['state'] === 'gap') StatementFix::afterGap($id); // nobody can fix the proof: perhaps the statement
             Activity::touch((int)$r['project_id'], 'fact', (int)$r['fact_id'], 'repair', $id);
             $facts[] = (int)$r['fact_id']; $by[$outcome]++;
         }

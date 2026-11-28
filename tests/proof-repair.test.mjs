@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { after, before, test } from 'node:test';
 import { startApp } from './harness.mjs';
-import { repairStep, repairView } from '../public/assets/js/repair-model.js';
+import { correctionView, repairStep, repairView } from '../public/assets/js/repair-model.js';
 
 const ANN = '0000-0002-1825-0097';
 const NOW = { sweeps: { quiet_minutes: 0, check_minutes: 0, rewrite_hours: 0, source_hours: 0, check_hours: 0, second_hours: 0, symbols_hours: 0, review_hours: 0, consolidate_hours: 0, repair_hours: 0, recheck_hours: 0 } };
@@ -64,6 +64,14 @@ test('a gap the other side cannot fix is agreed on; a disagreement ends after th
     { repair_id: by[id.hard], outcome: 'real_gap', proof: null, explanation: 'It needs a result on stable colorings that is not among the dependencies.', counterexample: null },
     { repair_id: by[id.disputed], outcome: 'review_wrong', proof: null, explanation: 'The bound is the induction hypothesis of step 1.', counterexample: null }] });
   assert.equal((await fact(id.hard)).repairs[0].state, 'gap');
+  // Nobody can fix the proof: an AI is asked for natural corrections of the statement, and the fact page says why.
+  const fix = (await fact(id.hard)).corrections[0];
+  assert.equal(fix.mode, 'gap'); assert.equal(fix.state, 'revise'); assert.equal(fix.asked_by, null);
+  assert.match(fix.steps[0].text, /stable colorings/, 'the request quotes the repairer');
+  assert.match(correctionView(fix).title, /Natural corrections/); assert.equal(correctionView(fix).steps[0].who, 'The platform');
+  const ft = (await app.call(key, 'POST', '/api/ai/tasks/claim', { client_name: 'c', ai_model: 'gpt-5.5', project_id: pid, kinds: ['statement_fix'], models: { statement_fix: ['gpt-5.5'] }, features: ['procedures', 'review'], capabilities: ['document'] })).data.task;
+  assert.equal(ft.context.corrections[0].mode, 'gap'); assert.match(ft.recipe.instructions, /"mode" is "gap", nobody asked/);
+  await app.call(key, 'POST', `/api/ai/tasks/${ft.id}/release`, { lease: ft.lease });
   for (let round = 1; round <= 3; round++) {
     t = (await claim(pid, 'repair_check', 'gpt-5.5')).data.task;
     assert.ok(t, `check of round ${round}`);

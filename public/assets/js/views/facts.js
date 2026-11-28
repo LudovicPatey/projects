@@ -463,7 +463,7 @@ export const FactsView = {
         <section v-if="!shownRevision && correction" class="fact-sec repair-sec">
           <h4>{{ correction.title }}<span class="count">{{ correction.round }}</span><span class="grow"></span><span v-if="correction.asked" class="muted small">{{ correction.asked }}</span>
             <button v-if="correction.applied" class="btn xs" :title="correction.variant ? 'Retracts the variants: this fact is not touched, and nothing is deleted' : 'Retracts the new facts and brings this one back: nothing is deleted'" @click="undoCorrection"><icon name="restore" :size="12"/> Undo</button></h4>
-          <p class="repair-state" :class="'t-' + correction.tone"><icon :name="correction.icon" :size="14"/><span><b>{{ correction.head }}.</b> {{ correction.text }}</span></p>
+          <p class="repair-state" :class="'t-' + correction.tone"><icon :name="correction.icon" :size="14"/><span><b>{{ correction.head }}.</b> {{ correction.reason ? correction.reason + ' ' : '' }}{{ correction.text }}</span></p>
           <div v-if="correction.proposals.length" class="proposals">
             <article v-for="x in correction.proposals" :key="x.index" class="proposal" :class="{off: !x.accepted}">
               <header><label v-if="correction.waitsForMember && x.accepted" class="check"><input type="checkbox" :checked="isChosen(x.index)" @change="toggleChosen(x.index)" :aria-label="'Keep proposal ' + (x.index + 1)"></label>

@@ -49,6 +49,45 @@ final class StatementFix
     }
 
     /**
+     * A repair ended with both sides agreeing on a gap no AI could fix: the statement may be what is wrong. An AI proposes up to three
+     * natural corrections it can prove, another company's AI checks them, and a member chooses, as for a member's request. Nobody
+     * asked, so the request quotes the review and the repairer's last answer. Skipped when a correction of this revision exists.
+     * @return ?int the correction
+     */
+    public static function afterGap(int $repairId): ?int
+    {
+        $r = Db::one("SELECT * FROM proof_repairs WHERE id = ? AND kind = 'proof' AND state = 'gap'", [$repairId]);
+        if (!$r) return null;
+        $f = Db::one('SELECT * FROM facts WHERE id = ? AND deleted_at IS NULL AND retracted_at IS NULL', [$r['fact_id']]);
+        if (!$f || (int)$f['current_revision'] !== (int)$r['revision_no']) return null;
+        if (Db::value("SELECT 1 FROM proof_repairs WHERE kind = 'statement' AND fact_id = ? AND revision_no = ?", [$f['id'], $f['current_revision']])) return null;
+        $steps = json_decode((string)$r['steps_json'], true) ?: [];
+        $review = ''; $last = '';
+        foreach ($steps as $s) {
+            if ($s['step'] === 'review' && $review === '') $review = (string)($s['text'] ?? '');
+            if ($s['step'] === 'repair') $last = (string)($s['text'] ?? '');
+        }
+        $request = "No AI could repair the proof of this statement: both sides agree on a gap. The review: " . mb_substr(trim($review), 0, 1500)
+            . "\nThe repairer's last answer: " . mb_substr(trim($last), 0, 1500)
+            . "\nPropose up to three natural corrected statements that a complete proof establishes.";
+        $now = Db::now();
+        $id = Db::insert('proof_repairs', ['kind' => 'statement', 'project_id' => $f['project_id'], 'fact_id' => $f['id'], 'revision_no' => $f['current_revision'], 'review_id' => (int)$r['review_id'],
+            'state' => 'revise', 'round' => 1, 'steps_json' => json_encode([['step' => 'request', 'person' => null, 'model' => null, 'outcome' => 'after_gap', 'text' => $request, 'at' => $now]]),
+            'asked_by' => null, 'created_at' => $now, 'updated_at' => $now, 'proposal_json' => json_encode(['mode' => 'gap', 'proposals' => [], 'repair_id' => (int)$r['id']])]);
+        Activity::touch((int)$f['project_id'], 'fact', (int)$f['id'], 'correction', $id);
+        self::queue((int)$f['project_id'], 'revise');
+        return $id;
+    }
+
+    /** Repairs that ended in a gap before corrections followed them get theirs, once. Idempotent. */
+    public static function afterGaps(): int
+    {
+        $n = 0;
+        foreach (Db::all("SELECT id FROM proof_repairs WHERE kind = 'proof' AND state = 'gap'") as $r) if (self::afterGap((int)$r['id'])) $n++;
+        return $n;
+    }
+
+    /**
      * A variant of the fact a member asked for in an @AI instruction (src/Instructions.php): the instructed AI already proposed it, so
      * it goes straight to the other company's check, then to a member, and becomes a new fact beside this one, which stays.
      * @param list<array{title: string, statement: string, proof: string, why: string}> $proposals @return int the correction
