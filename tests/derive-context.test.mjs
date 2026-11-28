@@ -28,7 +28,7 @@ test('a proof search sees statements, proofs, what it may build on, and the prop
   assert.match(t.context.facts_note, /usable/);
   assert.deepEqual(t.context.question.answers.map((x) => [x.fact_id, x.answer, x.state]), [[made[0].id, 'positive', 'proposed']]);
   assert.match(t.context.question.answers[0].rationale, /ACA_0 only/);
-  assert.match(t.context.question.answers_note, /base system of the question/);
+  assert.match(t.context.question.answers_note, /in the setting the question asks for/);
 });
 
 test('every AI task sees each fact with its statement and its own notation, not only its title', async () => {

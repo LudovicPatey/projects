@@ -1240,8 +1240,8 @@ final class AiTaskController
                     'rationale' => Sanitizer::toText((string)$a['rationale_html']), 'note' => $a['closed_note']],
                     Db::all("SELECT fact_id, answer, state, rationale_html, closed_note FROM question_answers WHERE question_id = ? AND state IN ('proposed', 'ratified', 'rejected') ORDER BY id", [$id]));
                 if ($ctx['question']['answers']) $ctx['question']['answers_note'] = 'Facts already proposed as answers. Read them first: when one almost settles the question but not as it is asked '
-                    . '(a stronger base system than the question names, for example ACA_0 or ZFC where it asks for RCA_0; a special case; an extra hypothesis), '
-                    . 'the most useful new facts close that gap, for example the same result proved over the base system of the question, checking the induction and comprehension each step uses.';
+                    . '(stronger axioms or a stronger base theory than the question allows; a special case; an extra hypothesis), '
+                    . 'the most useful new facts close that gap, for example the same result proved in the setting the question asks for, checking what each step uses.';
             }
         }
         if ($type === 'strategy') {

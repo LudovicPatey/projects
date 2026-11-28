@@ -1,7 +1,7 @@
 {
  "min_version": "1.0.0",
- "client_version": "1.23.2",
- "fingerprint": "7a46066a9c390fbf8cfd9b0c6534c2060ee3fa89b216a0e70486147544354860",
+ "client_version": "1.23.3",
+ "fingerprint": "56685aa222c3eb88220c7068ac86307810cbee0f811c9b861362eb3f389dde2d",
  "routes": [
   "GET /api/ai/procedures AiTaskController::procedures",
   "GET /api/bib/{id}/pdf BibController::pdf",
@@ -113,7 +113,7 @@
   "AiTaskController::complete": "14649896d16f0ea92e077574c6cc23551b603cc748c2c80b72f835af4af99161",
   "AiTaskController::computeSummary": "a8b57a62535a0c6a88dc28ae65cef5b9402f8f9780a255496fd4957e5d637912",
   "AiTaskController::computers": "077278c83c71633481710259b9c80d4b7d24714599d7ab525dd13b4d6c2fc7e5",
-  "AiTaskController::context": "e49c91d715a034ac06f9e5e2dd79cde53d91c375e34936275c91d20738036cda",
+  "AiTaskController::context": "9138c51154e25c80a59d3fc2643a3cf2382eb6a9309a281a825ef726e5867186",
   "AiTaskController::conversationBlocked": "f32758b0c318c285be52be714f866a1368c141c814a73ed17274f29767916a6e",
   "AiTaskController::conversationComments": "5e6966d4aa5a5837698eb6f45632134ce5f7512306728fcf630e3e229a582f33",
   "AiTaskController::conversationHash": "edee696dcf4e3013026a75be4b20f37b502f78bc1eed6128113f66a7d8af0276",
@@ -476,7 +476,7 @@
   "Notify::mentions": "87e12b1918ae6b9f84992280147d662e5dc4a5fff01d5418c4f370b99106da23",
   "Notify::send": "49a37c414cc94840696f77cfb49f21cc9ee4bfed2c9785504b4ab0825b71d7fe",
   "Procedures::CAPABILITIES": "4dce42bbadf21b695afcf974783a43c20da9c3e58306e6347d7f13d1e61f5e30",
-  "Procedures::INSTRUCTIONS": "d29e390dda527d0bf5e4c25739925414fc9c0a0d8b44a16057cbd28003f2c12e",
+  "Procedures::INSTRUCTIONS": "1c21c7498361d739f0deb5b0e7a7e5aef485b77816f68a1bcb2448a5d5a61b83",
   "Procedures::REQUEST_NOTE": "24b0a276d5999286c5ee3500049fb549cab02c47210fcc847ff3fd0c652e1b6a",
   "Procedures::SCHEMAS": "e394d0e9608f882b9832b90c1cdb78386cac3feb870353c45d24d3d4af0c85f1",
   "Procedures::apply": "a054b2c79f791da2513248dc66fcfd5938b976ad624e36daa78b9521aa2fa9bd",
@@ -2219,6 +2219,17 @@
     "ProofRepair::batch",
     "ProofRepair::context",
     "+ProofRepair::sourceKey"
+   ]
+  },
+  {
+   "date": "2026-11-28",
+   "decision": "compatible",
+   "client_version": "1.23.3",
+   "min_version": "1.0.0",
+   "note": "AI instructions reworded for any field of mathematics: examples and base-theory rules no longer name systems of one field; no field or format changed",
+   "changed": [
+    "AiTaskController::context",
+    "Procedures::INSTRUCTIONS"
    ]
   }
  ]

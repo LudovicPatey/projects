@@ -9,20 +9,22 @@ import { startApp } from './harness.mjs';
 
 const CLIENT = path.resolve('client/oq.py');
 
-test('the client extracts and rewrites the base system as the source states it, and the prover source check compares it', () => {
+// Phrased for any mathematics: no rule names the base systems of one field.
+test('the client extracts and rewrites the base theory as the source states it, and the prover source check compares it', () => {
   const out = spawnSync('python3', ['-c', `
 import importlib.util, json, sys
 spec = importlib.util.spec_from_file_location("oq", sys.argv[1]); oq = importlib.util.module_from_spec(spec); spec.loader.exec_module(oq)
 print(json.dumps({k: oq.INSTRUCTIONS[k] for k in ["extract", "extract_conversation", "notation_rephrase"]} | {"prover_source": oq.PROVER_SOURCE_CHECK}))
 `, CLIENT], { encoding: 'utf8' });
   const r = JSON.parse(out.stdout || '{}');
-  assert.match(r.extract, /Copy the base system and every hypothesis of a result exactly as the document states them/, out.stderr);
-  assert.match(r.extract, /\$\\mathsf\{RCA\}\$ is not \$\\mathsf\{RCA\}_0\$/, 'written as LaTeX the model reads');
-  assert.match(r.extract, /belongs to the statement and to its "quote"/); assert.match(r.extract, /When the document\nstates none, write none: never guess one/);
-  assert.match(r.extract_conversation, /Copy the base system and every hypothesis of a result exactly as the message states them/);
-  assert.match(r.extract_conversation, /when it states none, write none rather than guess/);
-  assert.match(r.notation_rephrase, /Keep the base system as the fact writes it/);
-  assert.match(r.prover_source, /with the same hypotheses and base system; "differs"/);
+  assert.match(r.extract, /Copy the base theory or axioms and every hypothesis of a result exactly as the document states them/, out.stderr);
+  assert.match(r.extract, /ZF is not ZFC/);
+  assert.match(r.extract, /belongs to the statement and to\nits "quote"/); assert.match(r.extract, /When the document\nstates none, write none: never guess one/);
+  assert.match(r.extract_conversation, /Copy the base theory or axioms and every hypothesis of a result exactly as the message states them/);
+  assert.match(r.extract_conversation, /when it states\nnone, write none rather than guess/);
+  assert.match(r.notation_rephrase, /Keep the base theory or axioms as the fact writes them/);
+  assert.match(r.prover_source, /with the same hypotheses and base theory; "differs"/);
+  for (const [k, v] of Object.entries(r)) assert.doesNotMatch(v, /RCA|ACA|Hindman|IP set|full-match/, `${k} is for any mathematics`);
 });
 
 test('the platform procedures that rewrite or compare a statement name its base system', () => {
@@ -32,13 +34,14 @@ $out['source_check_batch'] = App\\Procedures::recipe(['kind' => 'source_check', 
 echo json_encode($out);`;
   const out = spawnSync('php', ['-r', php], { encoding: 'utf8' });
   const r = JSON.parse(out.stdout || '{}');
-  assert.match(r.notation ?? '', /The base system belongs to the statement: keep it exactly as the fact writes it/, out.stderr + out.stdout);
+  assert.match(r.notation ?? '', /The base theory or axioms belong to the statement: keep them exactly as the fact writes them/, out.stderr + out.stdout);
   assert.match(r.notation, /add none when the fact has none/);
-  for (const k of ['source_check', 'source_check_batch']) assert.match(r[k], /\$\\mathsf\{RCA\}_0\$ where the work says \$\\mathsf\{RCA\}\$/, k);
-  assert.match(r.source_check, /a base system the statement adds when the work states none/);
-  assert.match(r.rewrite_check, /a base system changed, added or dropped/);
-  assert.match(r.proof_review, /Compare the statement's base system and hypotheses with them/);
-  assert.match(r.proof_review, /a proof that uses more induction or comprehension than the stated base system gives is a gap/);
+  for (const k of ['source_check', 'source_check_batch']) assert.match(r[k], /ZFC where the work says ZF/, k);
+  assert.match(r.source_check, /one\nthe statement adds when the work states none/);
+  assert.match(r.rewrite_check, /a base theory or set of axioms changed, added or dropped/);
+  assert.match(r.proof_review, /Compare the statement's base theory, axioms and hypotheses with them/);
+  assert.match(r.proof_review, /a proof that uses more than the stated theory, axioms or hypotheses provide/);
+  for (const [k, v] of Object.entries(r)) assert.doesNotMatch(v, /RCA|ACA|Hindman|IP set|full-match|comprehension/, `${k} is for any mathematics`);
   assert.match(r.consolidate, /with the same hypotheses, base system and conclusion/);
 });
 

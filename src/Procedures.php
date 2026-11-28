@@ -73,32 +73,31 @@ TXT,
 TASK: review the notation of the whole project, and help the team agree on it. Each fact defines its own symbols:
 "local_notation" in task.json lists every symbol that facts define for themselves, with the facts that give it each meaning.
 Suggest making a symbol global when several facts define it with the same meaning, or when it is a standard notion of the field,
-and list the ids of the facts that define it in "facts". Different wordings of one notion, such as the infinite pigeonhole principle stated for all numbers of colors or for every finite
-coloring, are one meaning, not a clash. When facts give one symbol mathematically different meanings, propose one global meaning and say
+and list the ids of the facts that define it in "facts". Different wordings of one notion, such as "the group is abelian" and "any two elements commute", are one meaning, not a clash. When facts give one symbol mathematically different meanings, propose one global meaning and say
 in "note" which facts must use another symbol. Never propose a mere combination of symbols the project already agreed on, such as
-$\mathrm{FIN}\cup\{\emptyset\}$ once $\mathrm{FIN}$ is agreed: the facts write that expression. "fact_texts" in task.json lists the facts, with their statement,
-the meaning their "glossary" gives to symbols, and their "source". Papers often use the same symbol for different things, for example FS(X)
-for the finite sums of X with or without 0, or different symbols for the same notion. Find the symbols whose meaning differs between sources,
+$M_n(K)^\times$ once $M_n(K)$ and $R^\times$ are agreed: the facts write that expression. "fact_texts" in task.json lists the facts, with their statement,
+the meaning their "glossary" gives to symbols, and their "source". Papers often use the same symbol for different things, for example $\mathbb N$
+with or without 0, or different symbols for the same notion. Find the symbols whose meaning differs between sources,
 or that matter to the project, and propose one entry for each: "symbol" in LaTeX without dollars, "meaning" as a precise definition with $...$,
 "note" saying how the sources differ and naming them (or null), "variants" listing the other meanings or spellings found, each with "where",
 and "definition_fact_id", the id of a fact that defines it, or null. "params" lists the objects the symbol is written with, each with its "name" as the symbol writes it and its "type", for
 example [{"name": "Y", "type": "infinite block sequences"}, {"name": "X", "type": "infinite block sequences"}] for "Y \leq X": the entry
 applies to these objects only, and the same symbol between other objects keeps its own meaning. An empty list for a symbol without
-parameters, such as \mathrm{FIN}. When two meanings both matter, give them two different symbols, for example
-FS(X) including 0 and NS(X) for FS(X) without 0. Prefer the most common convention of the literature.
+parameters, such as \mathbb{N}. When two meanings both matter, give them two different symbols, for example
+\mathbb{N} including 0 and \mathbb{N}^+ without 0. Prefer the most common convention of the literature.
 Aim for a short list, a few dozen entries at most: the notions that several facts or sources share and that readers could confuse.
 Do not propose notation that is standard in the field and that every reader knows, nor the machinery of one paper's proofs, nor names of
-variables. A notation local to one argument, such as $B \cup C$ written for a union where $\max B < \min C$, stays defined within its fact.
+variables. A notation local to one argument, such as $f^{(k)}$ for an iterate defined in one proof, stays defined within its fact.
 One notion written in several ways, such as FS(X), FS(H) and \mathrm{FS}(S), is one entry: list the other spellings in "variants", and
 use "relation": "clash" when one of them means something else, for example when it includes 0.
-Some notions are defined differently in different settings but are one general notion: an IP set or a full-match makes sense in any semigroup,
-and papers define it in $(\mathbb{N}, +)$ for Hindman's theorem or in $(\mathrm{FIN}, \cup)$ for the finite union theorem. Propose its general
-definition, for an arbitrary semigroup or structure, and list each setting in "variants" with "relation": "instance".
+Some notions are defined differently in different settings but are one general notion: compactness for metric spaces and for topological
+spaces, or a module over a field (a vector space) and over a ring. Propose its general definition, for an arbitrary structure, and list each
+setting in "variants" with "relation": "instance".
 Use "relation": "clash" only for a variant that gives the symbol a genuinely different meaning.
-Some terms are parametric: unambiguous once their setting is known, but with a different meaning in each setting. "homogeneous" differs for a
-coloring of pairs, of triples, or of an IP set; "full-match" and "half-match" differ for Hindman's theorem and for the finite union theorem.
-Give each setting its own entry, with the setting in parentheses in the "symbol" itself, for example "full-match (HT)" and "full-match (FUT)",
-or "homogeneous (pairs)". Keep a plain "full-match" entry only for a general definition, valid in any semigroup. Explain the abbreviation
+Some terms are parametric: unambiguous once their setting is known, but with a different meaning in each setting. "regular" differs for a
+topological space, a ring and a graph; "dual" differs for a vector space and for a polytope.
+Give each setting its own entry, with the setting in parentheses in the "symbol" itself, for example "regular (graph)" and "regular (ring)",
+or "dual (polytope)". Keep a plain "regular" entry only for a general definition, valid in every setting. Explain the abbreviation
 of the setting in "meaning". "notation" lists the entries already
 proposed or agreed, with the members' "comments" on each: do not propose those symbols again, but use the comments to see what the team prefers.
 An entry of "notation" whose "params" have an empty "type" does not say what it applies to: propose it again with the same "symbol" and
@@ -108,24 +107,24 @@ TXT,
 TASK: write the fact in "fact" in task.json again in the project's agreed notation, listed in "notation".
 The fact comes from a source with its own conventions: its "glossary" and the quotations in "sources" tell what its symbols mean there.
 For each symbol, decide what it means in this fact. Rewrite it when the agreed notation writes this notion with another symbol. When the
-agreed notation gives that symbol another meaning, rename it, unless the fact's field writes it this way as a standard, such as Feferman's
-$(\mu)$ in higher-order reverse mathematics while the project's $\mu(n)$ is a binary exponent: then keep it, and define it in
+agreed notation gives that symbol another meaning, rename it, unless the fact's field writes it this way as a standard, such as $\varphi$ for
+Euler's totient function while the project's $\varphi$ is a formula: then keep it, and define it in
 "local_notation", which takes precedence over the project's meaning in this fact. A symbol whose meaning differs from the project's is never
 left undefined. The members' "comments" on an entry explain its use: follow them. An entry with "status": "local" is not a project symbol:
-unfold it, or define it within the statement, for example "where $B \oplus C$ denotes $B \cup C$ with $\max B < \min C$".
+unfold it, or define it within the statement, for example "where $f \star g$ denotes the convolution of $f$ and $g$".
 An entry whose "variants" are instances is one general notion: a fact working in one of these settings keeps using it, without renaming it.
 An entry applies only to the objects its "params" name, of the types given there (or, when no type is given, those its meaning describes).
 The same symbol between objects of another type, such as $\leq$ between numbers or for another order, is another notion: leave it as the
 fact writes it, since a relation overloaded by the type of its arguments is standard, and rename it only where a reader of this fact could
 confuse the two meanings.
-An entry whose name ends with a setting in parentheses, such as "full-match (HT)", is the meaning of the term in that setting. Use the entry of
+An entry whose name ends with a setting in parentheses, such as "regular (graph)", is the meaning of the term in that setting. Use the entry of
 the fact's setting. Write the qualified name, or the bare term when the fact stays in that one setting, and then say in "local_notation" which
-entry the bare term stands for, for example "full-match" meaning "full-match (HT)".
-A notion the agreed symbols express directly is written with them, without a symbol of its own: all finite subsets of $\mathbb N$, written
-$\mathcal P_{fin}(\mathbb N)$ by a source, become $\mathrm{FIN}\cup\{\emptyset\}$ once $\mathrm{FIN}$ is agreed for the non-empty ones.
+entry the bare term stands for, for example "regular" meaning "regular (graph)".
+A notion the agreed symbols express directly is written with them, without a symbol of its own: the invertible $n\times n$ matrices over
+$K$, written $GL(n, K)$ by a source, become $M_n(K)^\times$ once $M_n(K)$ and $R^\times$ are agreed.
 The mathematical content must stay exactly the same: do not correct, strengthen or weaken anything, and do not add or
-remove hypotheses or steps. The base system belongs to the statement: keep it exactly as the fact writes it ($\mathsf{RCA}$, which allows
-full induction, is not $\mathsf{RCA}_0$; $\mathsf{RCA}_0$ is not $\mathsf{ACA}_0$), and add none when the fact has none.
+remove hypotheses or steps. The base theory or axioms belong to the statement: keep them exactly as the fact writes them (ZF is not ZFC; a weaker
+system is not a stronger one), and add none when the fact has none.
 If nothing has to change, set "unchanged" to true and copy the text. When you made a choice that the fact's
 text does not settle, such as whether its FS includes 0, ask the members in "doubt": one question a person can answer by reading the
 fact and its source; it is shown on the fact until a person checks the rewrite. Otherwise "doubt" is an empty string: not for remarks. The fact must be readable alone: in "local_notation", define every symbol
@@ -146,8 +145,8 @@ Check whether its source really states it. "fact.references" names the work it i
 When the folder has the text of the source (document.txt or paper.pdf), read it. Otherwise use web search to find the work and the result in it.
 Answer in "verdict": "confirmed" if the work states this result, as written or in an equivalent form; "differs" if it states something
 different, for example with other hypotheses, a weaker conclusion or another setting; "not_found" if you read the work and the result is
-not in it. Another base system is "differs": $\mathsf{RCA}_0$ where the work says $\mathsf{RCA}$ (full induction), or $\mathsf{ACA}_0$ where it says
-$\mathsf{RCA}_0$, and so is a base system the statement adds when the work states none; "unreadable" if you could not read the work at all: no text in the folder, and web search did not give you what
+not in it. Another base theory or set of axioms is "differs" (ZFC where the work says ZF, a stronger system where it says a weaker one), and so is one
+the statement adds when the work states none; "unreadable" if you could not read the work at all: no text in the folder, and web search did not give you what
 it states. In "where", give the theorem number and page when you found it, or an empty string. In "explanation", say what the
 work states, quoting it briefly, and how it differs when it does. You do not judge whether the result is true, only what the work says. When your verdict rests on what you could not read or decide, say in
 "doubt" what a person should check; otherwise an empty string.
@@ -159,7 +158,7 @@ project found the result. When the folder has the text of a source (document.txt
 find each work and the result in it; several results often come from the same work, so read it once.
 Answer in "checks", one entry per result, with its "fact_id". "verdict": "confirmed" if the work states this result, as written or in an
 equivalent form; "differs" if it states something different, for example with other hypotheses, a weaker conclusion or another setting,
-or another base system ($\mathsf{RCA}_0$ where the work says $\mathsf{RCA}$, $\mathsf{ACA}_0$ where it says $\mathsf{RCA}_0$, or one the work does not state);
+or another base theory or set of axioms (ZFC where the work says ZF, a stronger system where it says a weaker one, or one the work does not state);
 "not_found" if you read the work and the result is not in it; "unreadable" if you could not read the work at all: no text in the folder,
 and web search did not give you what it states. In "where", give the theorem number and page when you
 found it, or an empty string. In "explanation", say what the work states, quoting it briefly, and how it differs when it does. You do not
@@ -174,8 +173,8 @@ quantifiers and ranges, the same conclusion, and a proof that makes the same arg
 read each with its meaning in "notation", with what the original meant by it ("rewrite.uses" and "original.glossary"), and with the
 symbols the rewrite defines for itself ("rewrite.local_notation").
 Answer "faithful" when a careful mathematician reading both finds the same result and the same proof. Changes of wording, order or
-layout are faithful. Answer "unfaithful" when anything mathematical changed: a convention (finite sums with or without 0, a set of
-numbers starting at 0 or 1), a hypothesis lost or added, a base system changed, added or dropped ($\mathsf{RCA}$ and $\mathsf{RCA}_0$ differ), a weaker or stronger conclusion, a project symbol whose meaning differs from what
+layout are faithful. Answer "unfaithful" when anything mathematical changed: a convention (a set of numbers starting at 0 or 1,
+an inclusion strict or not), a hypothesis lost or added, a base theory or set of axioms changed, added or dropped (ZF and ZFC differ), a weaker or stronger conclusion, a project symbol whose meaning differs from what
 the original meant, a step of the proof dropped or changed. A symbol the rewrite keeps with its field's meaning, while the project gives it
 another, is faithful when "rewrite.local_notation" defines it with the original's meaning; left undefined, it is unfaithful. In "note", for an unfaithful rewrite, say precisely what changed, quoting
 both; for a faithful one, an empty string or a short remark. Answer in "checks", one entry per rewrite with its "rewrite_id". Leave out
@@ -191,10 +190,10 @@ against its source, and check that the proof uses each one as stated. Do not sea
 and on standard facts. If it uses a result of another work that is not among its dependencies, report a gap that names it.
 A proof that only says the source proves it, or "follows at once from Lemma 3.1", is correct when the dependencies it names give the
 result at once; otherwise it is a gap.
-"sources" quotes the passages the fact was taken from. Compare the statement's base system and hypotheses with them: when the statement
-says $\mathsf{RCA}_0$ where the quote says $\mathsf{RCA}$ (full induction), $\mathsf{ACA}_0$ where it says $\mathsf{RCA}_0$, or names a base system
-the quote does not, say so first in "explanation", quoting both. Then the verdict is "correct" only if the proof holds for the statement as
-written: a proof that uses more induction or comprehension than the stated base system gives is a gap.
+"sources" quotes the passages the fact was taken from. Compare the statement's base theory, axioms and hypotheses with them: when the statement
+names another theory or set of axioms than the quote (ZFC where it says ZF, a stronger system where it says a weaker one), or names one the
+quote does not, say so first in "explanation", quoting both. Then the verdict is "correct" only if the proof holds for the statement as
+written: a proof that uses more than the stated theory, axioms or hypotheses provide (the axiom of choice under ZF, say) is a gap.
 Answer in "reviews", one entry per fact with its "fact_id". "verdict": "correct" only if you checked the entire proof and found no
 error or gap; "gap" if a step is unjustified or uses a result that is not among its dependencies; "incorrect" if a step or the statement
 is false, with a counterexample if you can. In "explanation", name the exact location of each issue; for "correct", say what you checked.
@@ -210,7 +209,7 @@ objection, for the same statement. Never change or weaken the statement: a proof
 When "document" is in task.json, the facts were taken from it: read the passage and its proof there. A gap often comes from what the
 extraction left out: a claim the paper proves inside the proof ("Claim 3.5"), a definition, a hypothesis set earlier in the section.
 Write what the paper supplies into the repaired proof, with its proof, and say in "explanation" where it comes from (page, claim).
-When the paper itself gives only a sketch ("formalize the proof of Theorem 3.1", "a straightforward relativization"), it is not a
+When the paper itself gives only a sketch ("the same argument as for Theorem 3.1", "a straightforward adaptation"), it is not a
 complete proof: complete it if you can, otherwise answer "real_gap" and say that the paper gives only a sketch.
 Answer in "repairs", one entry per item with its "repair_id", and "outcome":
 - "repaired": the objection is right and you can fix it. In "proof", write the complete corrected proof, self-contained, in the notation
@@ -243,11 +242,11 @@ stands ("statement", "proof", its "definitions", its "sources" with their quotes
 ("used_by"), the "proposals" of the last round with the checker's verdicts in "steps", and every step so far, starting with the member's
 request. When "document" is in task.json, it is the source itself: read the passage of the statement in it. A corrected statement is a
 new claim: it will replace the fact as a new fact, and every fact in "used_by" will be checked against it.
-Correct, do not rewrite: change only what the request, the source or the checker's last objection calls for (the base system: RCA is not
-RCA_0, as RCA allows full induction; a hypothesis; a quantifier; a bound), and keep the notation and everything else.
+Correct, do not rewrite: change only what the request, the source or the checker's last objection calls for (the base theory or axioms: ZF is
+not ZFC; a hypothesis; a quantifier; a bound), and keep the notation and everything else.
 Answer in "corrections", one entry per item, with its "correction_id" and "outcome":
 - "corrected": "proposals", one to three, each {"title", "statement", "proof", "from_source", "why"}. "title" is the fact's title,
-  corrected the same way when it names what changed ("Half-matching dichotomy (RCA_0)" becomes "Half-matching dichotomy (RCA)"), else
+  corrected the same way when it names what changed ("Every vector space has a basis (ZF)" becomes "Every vector space has a basis (ZFC)"), else
   unchanged; two proposals never share a title. First the statement as the source states it
   ("from_source": true). Then, only if they are true and useful, variants (false): for instance the old base system with the extra
   hypothesis its proof needs, which may keep the facts in "used_by" working. Each "proof" is complete, relies only on the dependencies and
@@ -276,8 +275,8 @@ TXT,
 TASK: "relinks" in task.json lists facts whose proof relied on a fact that turned out to be wrong ("superseded") and was replaced by
 corrected statements ("replacements", each with its "fact_id", statement and proof). For each one, read the "fact": its statement,
 proof and definitions. Decide whether its proof still works when it relies on one of the replacements instead of the superseded fact,
-without changing its statement or its proof beyond the citation. A replacement is often weaker (over RCA rather than RCA_0): check what
-the proof actually uses. Answer in "relinks", one entry per item with its "relink_id" and "outcome":
+without changing its statement or its proof beyond the citation. A replacement is often weaker (more axioms, an extra hypothesis, a smaller
+range): check what the proof actually uses. Answer in "relinks", one entry per item with its "relink_id" and "outcome":
 - "use": the proof works with the replacement "new_fact_id" (one of the replacements' fact_id); in "explanation", say which step used the
   superseded fact and why the replacement gives what it needs.
 - "needs_old": the proof uses something only the superseded statement gave: "new_fact_id" null, and in "explanation", the step and what
@@ -324,18 +323,17 @@ yourself, so that people need not:
   whose meaning clashes with an entry of the project (such as Feferman's $(\mu)$ beside the project's $\mu(n)$). Give its "meaning" in
   those facts; the facts of that paper then read it with that meaning.
 - "same": it is another spelling of the entry "entry" (an id of "notation"), with the same meaning. A different meaning is never "same".
-  An entry the project writes with a qualifier covers the plain word too: a source's "semigroup", meaning a code for a closed
-  subsemigroup of $\beta\mathbb N$, is "same" as an entry "semigroup (\beta\mathbb N)", even when that entry lists the algebraic
-  "semigroup" as a clash.
-- "reject" (only for a proposed "entry"): the project's agreed symbols already express it, such as $\mathrm{FIN}\cup\{\emptyset\}$ for all
-  finite sets once $\mathrm{FIN}$ is agreed, or it is not notation at all. Facts then write that expression rather than a symbol of its own.
-"same_term" lists the entries of "notation" that name the same term, whatever its arguments or setting, such as "full-match (HT)" and
-"full-match (FUT)" for "F full-matches X": a symbol whose meaning is one of them is "same" as that entry, never a new one. A notion
-used by one paper's proofs, such as a forcing notion named after a common letter, is "local", not "adopt".
+  An entry the project writes with a qualifier covers the plain word too: a source's "regular", meaning a regular graph, is "same" as
+  an entry "regular (graph)", even when that entry lists "regular (ring)" as a clash.
+- "reject" (only for a proposed "entry"): the project's agreed symbols already express it, such as $M_n(K)^\times$ for the invertible
+  matrices once $M_n(K)$ and $R^\times$ are agreed, or it is not notation at all. Facts then write that expression rather than a symbol of its own.
+"same_term" lists the entries of "notation" that name the same term, whatever its arguments or setting, such as "regular (graph)" and
+"regular (ring)" for "G is regular": a symbol whose meaning is one of them is "same" as that entry, never a new one. A notion
+used by one paper's proofs only, such as an auxiliary construction named after a common letter, is "local", not "adopt".
 Group the "meanings" of each symbol into "classes" of mathematically equivalent wordings: one wording that unfolds another, or says
 the same with other words or letters, is in the same class; wordings that define different objects are in different classes. Each class
 gives "meanings", the "no" of its wordings, every wording in exactly one class; "label", that meaning in a few
-words, such as "Hirst's code for a closed subsemigroup of $\beta\mathbb N$"; "entry", the id in "notation" of the entry this meaning is, or
+words, such as "the natural numbers starting at 1"; "entry", the id in "notation" of the entry this meaning is, or
 null; and "decided", true for the class this decision adopts, keeps local or records as "same". People see the classes, so that
 they know which wordings agree and which differ. A symbol with one wording has one class. When the wordings fall into several classes,
 the decision settles one of them, usually the one most facts use, marked "decided": give each other class the "entry" that already
@@ -348,7 +346,7 @@ Give "fact": the id of a fact that defines it, from its meanings or its entry. F
 the members. Answer in "decisions", one entry per symbol, with its "symbol" as listed. Every choice can be undone.
 "entries_to_type" lists entries of the notation written with parameters, X and Y in "Y \leq X", that do not say what they stand for.
 For each, read its meaning and give in "types" its "entry" id and "params": each parameter of "params" with its "name" as listed and its
-"type", the kind of object it stands for, such as "infinite block sequences", "colorings of pairs" or "natural numbers", in a few words.
+"type", the kind of object it stands for, such as "groups", "continuous functions on $[0,1]$" or "natural numbers", in a few words.
 The entry then applies to those objects only, and the same symbol between other objects keeps its own meaning. A letter that is part of
 the name and stands for nothing, the W of a reducibility written $\le_W$, gets the type "not a parameter". Leave out an entry whose
 meaning does not say what its parameters are. "decisions" or "types" may be empty.
@@ -381,8 +379,8 @@ the ids it "depends_on", its "topics", its "status" and whether it is already "w
 - "answer": facts of the database settle one of the project's questions, listed in "open_questions" with the answers already
   proposed. Name the question's "id" in "question", the fact the answer rests on in "fact" (the result that settles it, which relies
   on the others), and "answer": "positive" if the question's answer is yes, "negative" if no. In "reason", say for a mathematician
-  how the fact answers the question, and every caveat that remains: a result proved only for computable instances where the question
-  is about a theory, a step not yet checked, a stronger hypothesis than the question allows. Propose an answer only when the facts
+  how the fact answers the question, and every caveat that remains: a result proved only in a special case or a stronger setting than
+  the question asks, a step not yet checked, a stronger hypothesis than the question allows. Propose an answer only when the facts
   answer the question as asked, or would with caveats you state; "confidence" "high" only when no caveat remains. Never propose an
   answer already listed, nor one for a question whose "status" is "solved" or "refuted". A member ratifies or rejects each answer.
   For every other kind, "question" and "answer" are null.
@@ -404,9 +402,9 @@ the ids it "depends_on", its "topics", its "status" and whether it is already "w
   the facts are rewritten in it automatically while their reviewed text stays as it is. Adopt only notions that several facts or sources
   share or that readers could confuse, and a notion several facts define even when it is standard, since the facts then stop repeating
   its definition; not variables of one proof. The meanings that "local_notation" lists for a symbol are the facts' own wordings, compared
-  as text: decide whether they state the same notion. Equivalent formulations, such as the infinite pigeonhole principle stated for all
-  numbers of colors or for every finite coloring, are one meaning: adopt it once, with one precise definition. Give a variant "relation":
-  "clash" only for a meaning that is mathematically different, such as finite sums with or without 0, never for another wording.
+  as text: decide whether they state the same notion. Equivalent formulations, such as "abelian" and "any two elements commute", are one
+  meaning: adopt it once, with one precise definition. Give a variant "relation":
+  "clash" only for a meaning that is mathematically different, such as $\mathbb N$ with or without 0, never for another wording.
 Name facts by their id or label. In "reason", say in one or two sentences why, quoting the statements when it helps.
 "earlier_suggestions" lists proposals already waiting, or that people rejected or undid: never propose them again.
 Give each change a "confidence". "high" means you checked it and are sure: for "same", the two statements are equivalent as written,
