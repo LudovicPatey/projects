@@ -76,3 +76,8 @@ test('Home shows the task under way and the recent work', () => {
   assert.match(source, /RECENT\.append\(\{\*\*NOW, "outcome": outcome/);
   for (const o of ['done', 'failed', 'released']) assert.match(source.match(/^const OUT=.*$/m)[0], new RegExp(`${o}:\\[`));
 });
+
+// Regression: on a phone, a row with several buttons ("Remove the prover") made the whole window wider than the screen.
+test('rows of the app wrap at phone width', () => {
+  assert.match(source, /@media\(max-width:680px\)\{[^}]*\}?[^@]*\.row\{flex-wrap:wrap\}\.row>\.actions\{width:100%\}/);
+});
