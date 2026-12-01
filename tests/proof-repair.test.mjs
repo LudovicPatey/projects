@@ -208,6 +208,24 @@ test('the repairs of a second paper get their own task after the first paper’s
   assert.deepEqual([first, second].flatMap((t) => t.context.repairs.map((r) => r.fact.fact_id)).sort(), [id.a, id.b].sort());
 });
 
+// Regression: a repaired proof both sides agree on, which no longer uses a retracted dependency, left that dependency in place, so
+// the fact and all that rests on it showed "rests on a disputed fact" for good (fact 1035 on the live project, and 1039 above it).
+test('an agreed repair drops the retracted dependency its proof no longer cites', async () => {
+  const pid = await project('Dropped dependency');
+  const id = await facts(pid, [F('old'), F('good'), F('top', { depends_on: ['old', 'good'] }), F('above', { depends_on: ['top'] })]);
+  assert.equal((await app.call(ann, 'POST', `/api/facts/${id.old}/retract`, { reason: 'Superseded by a corrected statement.' })).status < 300, true);
+  assert.equal((await fact(id.above)).chain, 'broken', 'before: it rests on a retracted fact');
+  await review(id.top, 'gpt-5.5', 'gap');
+  let t = (await claim(pid, 'proof_repair', 'claude-opus-5-5')).data.task;
+  const rid = t.context.repairs.find((r) => r.fact.fact_id === id.top).repair_id;
+  await answer(t, 'claude-opus-5-5', { summary: '', repairs: [{ repair_id: rid, outcome: 'repaired', proof: `By @{fact:${id.good}} alone, without the retracted lemma.`, explanation: 'Uses the good one.', counterexample: null }] });
+  t = (await claim(pid, 'repair_check', 'gpt-5.5')).data.task;
+  await answer(t, 'gpt-5.5', { summary: '', checks: [{ repair_id: rid, verdict: 'correct', explanation: 'Right.' }] });
+  const top = await fact(id.top);
+  assert.deepEqual(top.deps.map((d) => d.id ?? d), [id.good], 'the retracted dependency is gone');
+  assert.notEqual((await fact(id.above)).chain, 'broken', 'and what rests on it is no longer flagged');
+});
+
 // Both sides agree that the statement is false: the counterexample is worth keeping, as a fact of its own.
 test('a counterexample both sides agree on becomes a fact, and the refuted fact says so', async () => {
   const pid = await project('Refuted');
@@ -245,4 +263,15 @@ test('a counterexample both sides agree on becomes a fact, and the refuted fact 
   assert.match(fix.steps[0].text, new RegExp(`statement is false: see the counterexample @\\{fact:${r.counterexample.id}\\}`));
   const actions = (await app.call(ann, 'GET', `/api/projects/${pid}/dashboard`)).data.actions;
   assert.ok(!actions.some((x) => x.kind === 'disputed' && x.link.id === id.claim), 'nor listed as a disputed fact nobody handles');
+});
+
+// A fact whose chain is flagged names the fact that causes it, even several levels down (fact 1039 on the live project).
+test('a flagged chain names its cause, however deep', async () => {
+  const pid = await project('Deep cause');
+  const id = await facts(pid, [F('bad'), F('mid', { depends_on: ['bad'] }), F('top', { depends_on: ['mid'] })]);
+  await app.call(ann, 'POST', `/api/facts/${id.bad}/retract`, { reason: 'Wrong.' });
+  const top = await fact(id.top);
+  assert.equal(top.chain, 'broken');
+  assert.equal(top.chain_cause.id, id.bad); assert.equal(top.chain_cause.retracted, true);
+  assert.equal((await fact(id.mid)).chain_cause.id, id.bad);
 });

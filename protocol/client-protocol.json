@@ -1,7 +1,7 @@
 {
  "min_version": "1.0.0",
- "client_version": "1.24.0",
- "fingerprint": "11fb9462217c994bb1f758fe4d359a18e63562290274780585a33248669dd47e",
+ "client_version": "1.25.0",
+ "fingerprint": "f61a06b0f053297bed6f474cc3379bf1e27182bdc0a310e84b5ac4a2795d7f87",
  "routes": [
   "GET /api/ai/procedures AiTaskController::procedures",
   "GET /api/bib/{id}/pdf BibController::pdf",
@@ -332,10 +332,10 @@
   "FactController::linkComment": "b6f15829a6e4e32d95ff286800199a4b1a494fec49a8d669aafcc6aab4846e94",
   "FactController::list": "01463751e735b16e440b4a10f136f79f057324c8e02eac9f9b77032df2eaa6de",
   "FactController::listVersion": "cc3e23d6677c8edc5d52aabc6d40448904745fa209f776207d7dc3cf4cc7e7b6",
-  "FactController::mark": "6554dddf62eca896dfe6281495800123430af16cfd3f57563cdd3d52afd17c4e",
+  "FactController::mark": "c24694fd1001cbb1e3e8a6eaa171eef7cbbe6d7e0048312d1a618d90611f6ebc",
   "FactController::notifyMentions": "815bedeb8165cf7198bf00f6b60bf31748671febeb28d1442a72e420dbf7567d",
   "FactController::order": "e2261ef07490b848925439c25b3c143f618ab44d84cb5d0c5f75935d1da55acd",
-  "FactController::present": "9eca2677aca42a26acca12fc04ec135775e84f768f830d807114dc1c185b3ff0",
+  "FactController::present": "5012458e277cd4922a9e6292015fac637d1005bed580cca02d36708b53b93fb6",
   "FactController::presentSources": "517d072f6729ce1c3f5b709c4fb3ed3a279781cc921b6c042e633ed5a7af603a",
   "FactController::proof": "d7e3d8c35694e57b80ffe49a074be6df196d3cb67dfbcc5a60f7bc8e212d2f1c",
   "FactController::proposeProof": "5fac4e0914d1988066dda73e48a190264f969627db75b7de0afdbf38ade18953",
@@ -503,11 +503,12 @@
   "ProofRepair::CHARS": "43dd88fbe8c63652398eba7f48aeb0df8d67cd7002bbe42a2ad0ff263b685e8f",
   "ProofRepair::ROUNDS": "f6cc850e045d52bb02de323c143468561810ec8efd5088c766050b87113f6f87",
   "ProofRepair::addProof": "3ad6accb20a2b197179117c99bdd62ad523d08c5540f21c920a47f8576730862",
-  "ProofRepair::applyChecks": "dd17211bba4462a7192281ba56ee32ae615b6922f08eaa36551f69769103fad6",
+  "ProofRepair::applyChecks": "bb3fed11bdbd5c829b27f7fc07e13d46398f9c949adedc39b1c73ef6633f7cda",
   "ProofRepair::applyRepairs": "7c90b315b65fa3bb50e27adb046029c69736f85f95908c79ddd306a06216f1a8",
   "ProofRepair::batch": "916171eb0d7743e854aebe226d74e643f249d9bf4b9dc4cc0a06be63029ee651",
   "ProofRepair::context": "90e57345cc192ae1f40c2c1e0f8fd8f9e0810a2ed9b6a21ad024e058a9c44a5e",
   "ProofRepair::counterexample": "c15fa981a7f2f217edeb6563e3107dc9def1053169bdeac7f807cba035aa64dc",
+  "ProofRepair::dropRetracted": "528ca61bc50e65da5d6dd106c156fc883a3005d30a8d08ca9492e78b495610b7",
   "ProofRepair::due": "69d4b06fc1768b5dc8b9d5c64d8ce60732df0ed6f5b60e077297479dc80d4a70",
   "ProofRepair::ensure": "bea182bbd4ad8c7112b763a6871e23b972f04f7a4829cd2b1ba9ad7a2fbe9136",
   "ProofRepair::forFact": "e8e47ab5266e345c3322048c621744e046a4a2864a6777a08c07892ff9b45d50",
@@ -2381,6 +2382,19 @@
    "note": "The AI page lists every failed task of the last 7 days, besides the last 200 finished ones; same fields",
    "changed": [
     "AiTaskController::overview"
+   ]
+  },
+  {
+   "date": "2026-12-01",
+   "decision": "compatible",
+   "client_version": "1.25.0",
+   "min_version": "1.0.0",
+   "note": "Fact pages name chain_cause; agreed repairs drop retracted dependencies they do not cite; run settings gain finish_round (client side only)",
+   "changed": [
+    "FactController::mark",
+    "FactController::present",
+    "ProofRepair::applyChecks",
+    "+ProofRepair::dropRetracted"
    ]
   }
  ]

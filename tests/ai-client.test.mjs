@@ -515,8 +515,20 @@ test('Danus run: stops at its running time', async () => {
   await drain(annKey); useFake('codex'); const log = fakeMachine('fff6'); const env = { ...danusEnv('duration'), OQ_DANUS_MINUTE: '2' };
   usageCodex(path.join(tmp, 'u-duration')); fs.mkdirSync(env.OQ_CONFIG_DIR, { recursive: true }); fs.writeFileSync(path.join(env.OQ_CONFIG_DIR, 'danus.json'), '{"ready":true}');
   const r = await launch(env, ['--minutes', '1']);
-  assert.equal(r.code, 0, r.out); assert.match(r.out, /the time limit of 1 minutes/);
-  assert.match(fs.readFileSync(log, 'utf8'), /danus stop oq\d+(?:q\d+)? --force/);
+  assert.equal(r.code, 0, r.out); assert.match(r.out, /the time limit of 1 minutes, once the agents finished their round/);
+  const vm = fs.readFileSync(log, 'utf8');
+  // The agents are first asked to finish the round they are in (no --force); the forced stop only cleans up after them.
+  const graceful = vm.search(/&& bin\/danus stop oq\d+(?:q\d+)?\n/); const forced = vm.lastIndexOf('--force');
+  assert.ok(graceful >= 0 && graceful < forced, vm);
+});
+
+test('Danus run: --stop-at-once stops the agents in the middle of their round', async () => {
+  await drain(annKey); useFake('codex'); const log = fakeMachine('fff7'); const env = { ...danusEnv('at-once'), OQ_DANUS_MINUTE: '2' };
+  usageCodex(path.join(tmp, 'u-at-once')); fs.mkdirSync(env.OQ_CONFIG_DIR, { recursive: true }); fs.writeFileSync(path.join(env.OQ_CONFIG_DIR, 'danus.json'), '{"ready":true}');
+  const r = await launch(env, ['--minutes', '1', '--stop-at-once']);
+  assert.equal(r.code, 0, r.out); assert.match(r.out, /the time limit of 1 minutes\./);
+  const vm = fs.readFileSync(log, 'utf8');
+  assert.doesNotMatch(vm, /&& bin\/danus stop oq\d+(?:q\d+)?\n/, 'no graceful stop');
 });
 
 test('Danus safety: the watchdog in the machine stops workers when the client disappears', async () => {

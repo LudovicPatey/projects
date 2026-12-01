@@ -104,3 +104,11 @@ export function bibBadges(e) {
   if (e?.ai_model) out.push({ key: 'model', icon: 'bot', tone: 'muted', label: e.ai_model, title: `Entered by ${e.ai_model}${e.ai_user_name ? ` for ${e.ai_user_name}` : ''}.` });
   return out;
 }
+
+/**
+ * Whether the Unread filter of the facts list shows a fact: unread now, or unread when the filter was turned on (`kept`), so that a fact
+ * the reader opens, and so reads, does not vanish from the list under them.
+ */
+export function listedAsUnread(id, unread, kept = null) {
+  return (unread?.[id] || 0) > 0 || !!kept?.has(id);
+}

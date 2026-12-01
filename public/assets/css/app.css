@@ -2081,3 +2081,5 @@ input:focus-visible, select:focus-visible, textarea:focus-visible { outline: non
 .mp-work > label.btn { flex: none; }
 @media (max-width: 640px) { .mp-work .mp-pick { flex-basis: 100%; } }
 .missing-pdfs.mp-in-list { margin: 12px; }
+.unread-toggle .unread-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #ff3b30; }
+.unread-toggle.on { border-color: var(--accent); background: var(--accent-2); color: var(--accent); }

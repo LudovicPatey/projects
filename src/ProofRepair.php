@@ -287,6 +287,7 @@ final class ProofRepair
             Db::update('proof_repairs', ['state' => $state, 'round' => $state === 'repair' ? (int)$r['round'] + 1 : (int)$r['round'], 'steps_json' => json_encode($steps), 'updated_at' => Db::now()]
                 + ($counter ? ['counterexample_fact_id' => $counter] : []), 'id = :id', ['id' => $id]);
             if ($state === 'repair') self::queue((int)$r['project_id'], 'repair');
+            if ($state === 'proof') self::dropRetracted((int)$r['fact_id'], $r['proof_id'] ? (int)$r['proof_id'] : null);
             if ($counter) { $facts[] = $counter; StatementFix::afterGap($id); } // false as stated: natural corrections, as after a gap
             Activity::touch((int)$r['project_id'], 'fact', (int)$r['fact_id'], 'repair', $id);
             $facts[] = (int)$r['fact_id'];
@@ -294,6 +295,37 @@ final class ProofRepair
         $what = implode(', ', array_filter([!empty($by['refuted']) ? "{$by['refuted']} agreed on a counterexample, now a fact" : '', $by['agreed'] ? "{$by['agreed']} agreed on a proof" : '', $by['again'] ? "{$by['again']} back for another round" : '', $by['left'] ? "{$by['left']} left to people after " . self::ROUNDS . ' rounds' : '']));
         $n = count($facts);
         return ['summary' => "$n repair" . ($n === 1 ? '' : 's') . ' checked' . ($what ? " ($what)" : '') . '.', 'fact_ids' => $facts];
+    }
+
+    /**
+     * Regression: a repaired proof both sides agree on no longer needs what the flawed proof used. A dependency on a retracted fact
+     * (one superseded by a corrected statement, say) that the agreed proof does not cite used to stay, and marked the fact and all
+     * that rests on it as resting on a disputed fact for good. It is dropped; the journal keeps it.
+     */
+    public static function dropRetracted(int $fid, ?int $proofId): int
+    {
+        $html = $proofId ? (string)Db::value('SELECT body_html FROM fact_proofs WHERE id = ?', [$proofId]) : '';
+        if ($proofId && $html === '') return 0;
+        $n = 0;
+        foreach (Db::all('SELECT f.id, f.label FROM fact_deps d JOIN facts f ON f.id = d.depends_on_id WHERE d.fact_id = ? AND f.retracted_at IS NOT NULL', [$fid]) as $d) {
+            // The agreed proof is the original one (the review was wrong): it still uses what it cites.
+            if (!$proofId) continue;
+            $cited = preg_match('/data-type="fact" data-id="' . (int)$d['id'] . '"/', $html) || ($d['label'] !== '' && str_contains($html, (string)$d['label']));
+            if ($cited) continue;
+            Db::run('DELETE FROM fact_deps WHERE fact_id = ? AND depends_on_id = ?', [$fid, $d['id']]);
+            $n++;
+        }
+        return $n;
+    }
+
+    /** Repairs agreed on before dropRetracted existed: their retracted dependencies go, once. Idempotent. */
+    public static function dropRetractedAll(): int
+    {
+        $n = 0;
+        foreach (Db::all("SELECT r.fact_id, r.proof_id FROM proof_repairs r JOIN facts f ON f.id = r.fact_id AND f.current_revision = r.revision_no WHERE r.kind = 'proof' AND r.state = 'proof' AND r.proof_id IS NOT NULL") as $r) {
+            $n += self::dropRetracted((int)$r['fact_id'], (int)$r['proof_id']);
+        }
+        return $n;
     }
 
     private static function taskItems(array $t): array

@@ -136,6 +136,25 @@ assert not out("no axiom line")
 `);
 });
 
+// Regression: after "open Classical", Lean printed the standard axiom as "choice", and a valid proof was refused ("depends on other
+// axioms: choice"; Lean task 666 on the live project). The check asks Lean for full names: a home-made axiom shows as "_root_.choice".
+test('the axioms are read with their full names, so that "open Classical" does not refuse a valid proof', () => {
+  python(`
+code = "open Classical\\ntheorem t (p : Prop) : p \u2228 \u00acp := em p"
+conf = {"lean": "x", "lean_path": "y", "version": "v", "mathlib_rev": "v"}
+seen = {}
+def run(conf, path, tmp, timeout):
+    seen["text"] = path.read_text()
+    return types.SimpleNamespace(returncode=0, stdout=seen["out"], stderr="")
+oq.lean_run = run
+seen["out"] = "'t' depends on axioms: [propext, Classical.choice, Quot.sound]"
+assert oq.lean_check(code, "t", conf)[0]
+assert "set_option pp.fullNames true in\\n#print axioms t" in seen["text"], seen["text"]
+seen["out"] = "'t' depends on axioms: [_root_.choice]"
+assert not oq.lean_check(code, "t", conf)[0], "an axiom the proof declares is still refused"
+`);
+});
+
 test('compilation has no network and cannot read the user files', () => {
   python(`
 t = pathlib.Path(os.environ["HOME"]) / "work"; t.mkdir(exist_ok=True)

@@ -384,15 +384,17 @@ final class FactController
 
     private static function mark(array &$byId, callable $bad, string $state): void
     {
+        // Each fact marked keeps the fact below it that caused the mark: a dependency several levels down is named on its page.
         $stack = [];
-        foreach ($byId as $f) if ($bad($f)) array_push($stack, ...$f['dependents']);
+        foreach ($byId as $f) if ($bad($f)) foreach ($f['dependents'] as $d) $stack[] = [$d, (int)$f['id']];
         $seen = [];
         while ($stack) {
-            $id = array_pop($stack);
+            [$id, $cause] = array_pop($stack);
             if (isset($seen[$id])) continue;
             $seen[$id] = true;
             $byId[$id]['chain'] = $state;
-            array_push($stack, ...$byId[$id]['dependents']);
+            $byId[$id]['chain_cause'] = $cause;
+            foreach ($byId[$id]['dependents'] as $d) $stack[] = [$d, $cause];
         }
     }
 
@@ -1817,6 +1819,9 @@ final class FactController
         $brief = fn($x) => ['id' => $x, 'label' => $byId[$x]['label'], 'title' => $byId[$x]['title'], 'kind' => $byId[$x]['kind'], 'display_kind' => $byId[$x]['display_kind'],
             'status' => $byId[$x]['status'], 'origin' => $byId[$x]['origin'], 'ai_model' => $byId[$x]['ai_model']];
         $out['project_id'] = $pid;
+        // The fact below that makes its chain broken, unproved, incomplete or unchecked: named on the page, even several levels down.
+        $cause = $out['chain_cause'] ?? null;
+        $out['chain_cause'] = $cause && isset($byId[$cause]) ? $brief($cause) + ['retracted' => $byId[$cause]['retracted_at'] !== null] : null;
         // The LaTeX document of this fact: why it cannot be made yet, and the file already made from it.
         $out['latex'] = ['problem' => \App\LatexExport::problem($byId, $id),
             'document' => Db::one('SELECT id, title, updated_at FROM documents WHERE project_id = ? AND exported_fact_id = ? AND deleted_at IS NULL ORDER BY id DESC LIMIT 1', [$pid, $id])];

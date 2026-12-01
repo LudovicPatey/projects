@@ -32,3 +32,12 @@ test('the statement line is left out when it only repeats the title, and kept wh
   assert.equal(statementAddsToTitle('Computable coloring with no c.e. monochromatic IP set', 'There is a computable $c:\\mathcal{P}_{fin}(\\mathbb{N})\\to\\{0,1\\}$ such that if $\\mathcal{S}$ is computably enumerable and generates an IP set, then it is not monochromatic.'), true);
   assert.match(fs.readFileSync('public/assets/js/views/facts.js', 'utf8'), /v-if="search\.trim\(\) \|\| statementAddsToTitle/, 'a search always shows it: it says why the fact matched');
 });
+
+// The Unread filter of the facts list: a fact opened (so read) while it is on stays listed until it is turned off.
+test('the Unread filter keeps the facts it started with', async () => {
+  const { listedAsUnread } = await import('../public/assets/js/fact-badges.js');
+  assert.equal(listedAsUnread(3, { 3: 2 }), true);
+  assert.equal(listedAsUnread(4, { 3: 2 }), false);
+  assert.equal(listedAsUnread(4, {}, new Set([4])), true, 'read since the filter was turned on');
+  assert.equal(listedAsUnread(5, undefined, null), false);
+});

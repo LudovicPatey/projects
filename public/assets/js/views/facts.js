@@ -2,7 +2,7 @@ import { api, expandFacts, getIfChanged } from '../api.js';
 import { store, go, link, attempt, toast, refreshMentionables, refreshProject, unreadCount, markRead, markItemUnread } from '../store.js';
 import { timeAgo, fullDate } from '../util.js';
 import { FactGraph, STATUS, PROOF_LABEL } from '../factgraph.js';
-import { factBadges, quietLabels, statementAddsToTitle } from '../fact-badges.js';
+import { factBadges, quietLabels, statementAddsToTitle, listedAsUnread } from '../fact-badges.js';
 import { correctionView, relinkView, repairView } from '../repair-model.js';
 import { factTitle, formatFactHtml, kindCounts, kindLabel, kindOf, parseExternalRefs, texLine } from '../fact-format.js';
 import { PROOF_STATE, proofTally, resultOnlyBody, stance } from '../fact-proofs.js';
@@ -89,7 +89,7 @@ export const FactsView = {
       fact: null, factError: null, tab: 'content', activeThread: null, backlinks: [],
       readable: readView(), fKind: 'all', outline: [], reviewVerdict: 'correct', checkForm: null, trace: null, retracting: null, revView: null, denying: null,
       reviewStatement: 'true', resultOnly: null, proposing: null, proofCheck: null, projectNotation: notationView(), unfaithful: null,
-      fStar: 'all', fBasis: 'all', refPick: {}, correcting: null, chosen: null, gView: null, gScope: 'all', gDepth: 2, matchIds: new Set(), listTag: null, fTopic: 'all', topicDraft: null, fVerify: 'all',
+      fStar: 'all', fBasis: 'all', fUnread: null, refPick: {}, correcting: null, chosen: null, gView: null, gScope: 'all', gDepth: 2, matchIds: new Set(), listTag: null, fTopic: 'all', topicDraft: null, fVerify: 'all',
     };
   },
   computed: {
@@ -113,6 +113,7 @@ export const FactsView = {
         && (this.fStar === 'all' || (this.fStar === 'mine' ? f.starred : f.stars > 0))
         && (this.fBasis === 'all' || (this.fBasis === 'incomplete' ? f.incomplete : f.basis === this.fBasis))
         && (this.fVerify === 'all' || (f.verify && (this.fVerify === 'todo' || f.verify.waits === this.fVerify)))
+        && (!this.fUnread || listedAsUnread(f.id, this.unreadFacts, this.fUnread))
         && (!q || [f.label, f.title, f.statement_text, f.ai_model, f.author, f.kind, kindOf(f), f.method, f.tool, f.labels.join(' '), (f.topics || []).join(' ')].some((x) => String(x || '').toLowerCase().includes(q)) || this.matchIds.has(f.id)));
       if (this.lineage && this.id) {
         const keep = this.lineageOf(this.id);
@@ -158,6 +159,7 @@ export const FactsView = {
     definitionCount() { return this.facts.length - this.results.length; },
     kinds() { return kindCounts(this.results); },
     unreadFacts() { return store.counters.unread?.fact || {}; },
+    unreadTotal() { return this.results.filter((f) => this.unreadOf(f.id) > 0).length; },
     labelCounts() {
       const c = {};
       for (const f of this.facts) for (const l of f.labels) c[l] = (c[l] || 0) + 1;
@@ -308,6 +310,7 @@ export const FactsView = {
       <div v-if="kinds.length > 1" class="kind-filter" role="group" aria-label="Filter by mathematical type"><button :class="{on: fKind === 'all'}" :aria-pressed="fKind === 'all'" @click="fKind = 'all'">All <b>{{ results.length }}</b></button><button v-for="k in kinds" :key="k.key" :class="['k-' + k.key, {on: fKind === k.key}]" :aria-pressed="fKind === k.key" @click="fKind = k.key">{{ k.label }} <b>{{ k.n }}</b></button></div>
       <div class="filter-bar">
         <button class="btn xs" :class="{on: showFilters}" :aria-expanded="showFilters" @click="showFilters = !showFilters"><icon name="filter" :size="13"/> Filters<b v-if="activeFilters" class="seg-n">{{ activeFilters }}</b></button>
+        <button v-if="unreadTotal || fUnread" class="btn xs unread-toggle" :class="{on: fUnread}" :aria-pressed="!!fUnread" :title="fUnread ? 'Show every fact again' : 'Only the facts you have not read since they changed. One you open stays listed until you turn this off.'" @click="toggleUnread"><i class="unread-dot"></i> Unread <b class="seg-n">{{ unreadTotal }}</b></button>
         <button v-if="activeFilters" class="link-btn" @click="clearFilters">Clear</button>
         <span class="grow"></span>
         <select v-model="sort" aria-label="Sort"><option value="recent">Recent</option><option value="label">Label</option><option value="used">Most used</option><option value="stars">Most starred</option><option value="verify">To verify first</option></select>
@@ -352,7 +355,7 @@ export const FactsView = {
         <h2><math-text :text="headTitle"/></h2>
         <div class="fact-state">
           <fact-badges :f="fact" verbose/>
-          <button v-if="fact.chain !== 'ok' && !fact.retracted_at" class="fb fb-btn" :class="fact.chain === 'broken' ? 't-bad' : 't-warn'" :title="chainLabels[fact.chain] + ' in its dependency chain. Trace lists what it rests on.'" @click="openTab('trace')"><icon name="link" :size="13"/><span class="fb-label">{{ chainShort[fact.chain] }}</span></button>
+          <button v-if="fact.chain !== 'ok' && !fact.retracted_at" class="fb fb-btn" :class="fact.chain === 'broken' ? 't-bad' : 't-warn'" :title="chainLabels[fact.chain] + ' in its dependency chain' + (fact.chain_cause ? ': ' + fact.chain_cause.label + ' (' + (fact.chain_cause.retracted ? 'retracted' : (statuses[fact.chain_cause.status]?.label || fact.chain_cause.status).toLowerCase()) + '), ' + (fact.deps.some((d) => (d.id ?? d) === fact.chain_cause.id) ? 'a direct dependency' : 'further down') : '') + '. Trace lists what it rests on.'" @click="openTab('trace')"><icon name="link" :size="13"/><span class="fb-label">{{ chainShort[fact.chain] }}{{ fact.chain_cause && !fact.deps.some((d) => (d.id ?? d) === fact.chain_cause.id) ? ', further down' : '' }}</span></button>
           <label-chips v-if="quietLabels(fact.labels).length" :labels="quietLabels(fact.labels)"/>
           <span v-if="fact.lean !== 'none'" class="lean-tag" :class="fact.lean">{{ leanLabels[fact.lean] }}</span>
         </div>
@@ -812,6 +815,7 @@ export const FactsView = {
       if (['content', 'reviews', 'lean', 'links', 'trace'].includes(this.query?.tab)) this.tab = this.query.tab;
       // A link may open the list filtered, such as the overview's "disputed facts": ?status=disputed.
       if (!this.id && this.query?.status) { this.clearFilters(); this.fStatus = String(this.query.status); this.showFilters = true; }
+      if (!this.id && this.query?.unread) { this.clearFilters(); this.toggleUnread(); }
       if (this.id) this.loadFact(); else { this.fact = null; this.factError = null; }
     },
     async loadFact() {
@@ -833,7 +837,9 @@ export const FactsView = {
       if (this.query?.proof) { this.tab = 'content'; this.$nextTick(() => this.$el.querySelector?.(`[data-proof="${+this.query.proof}"]`)?.scrollIntoView({ block: 'center' })); }
       if (this.tab === 'trace') this.loadTrace();
     },
-    clearFilters() { this.fStatus = this.fOrigin = this.fLabel = this.fLean = this.fStar = this.fTopic = this.fBasis = this.fVerify = 'all'; },
+    clearFilters() { this.fStatus = this.fOrigin = this.fLabel = this.fLean = this.fStar = this.fTopic = this.fBasis = this.fVerify = 'all'; this.fUnread = null; },
+    // The facts unread when the filter is turned on stay listed while it is on, even once opened (and so read).
+    toggleUnread() { this.fUnread = this.fUnread ? null : new Set(this.results.filter((f) => this.unreadOf(f.id) > 0).map((f) => f.id)); },
     async saveTopics() {
       const topics = parseTopics(this.topicDraft);
       const r = await attempt(() => api.post(`api/facts/${this.fact.id}/topics`, { topics }), 'Tags saved');
