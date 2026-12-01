@@ -78,3 +78,56 @@ test('a cited result the AI could not check waits for its work: people name it, 
   await app.call(ann, 'GET', `/api/projects/${pid}/ai`);
   assert.equal((await claim(pid, 'gpt-5.5')).data.task, null, 'once only');
 });
+
+// Papers often cite a variant of what a work states, or what its proof gives. The check tries to bridge the gap before "not found".
+test('a cited result proved from what its source states: that statement becomes a cited result, and the bridge a proof to review', async () => {
+  const pid = await project('Bridges');
+  const src = await bib(pid, 'Finite sums from sequences', 'Hindman, N.', '1974');
+  const made = (await app.call(key, 'POST', `/api/projects/${pid}/facts/batch`, { format: 'native', ai_model: 'claude-opus-5-5', facts: ['a', 'b', 'c'].map((r) => (
+    { ref: r, title: `Two colors (${r})`, kind: 'lemma', labels: ['conclusion'], method: 'extracted', statement_text: `For every 2-coloring ${r} there is a homogeneous sequence.`, proof_text: '',
+      sources: [{ type: 'bib', id: src, quote: 'Theorem 3.1', covers: 'statement' }] })) })).data.created;
+  const id = Object.fromEntries(made.map((x) => [x.ref, x.id]));
+  await app.call(ann, 'GET', `/api/projects/${pid}/ai`);
+  const t = (await claim(pid, 'gpt-5.5')).data.task;
+  assert.match(t.recipe.instructions, /answer "derived"/);
+  assert.ok(t.recipe.schema.properties.checks.items.required.includes('bridge'));
+  const r = await app.call(key, 'POST', `/api/ai/tasks/${t.id}/answer`, { lease: t.lease, ai_model: 'gpt-5.5', generation_seconds: 30, answer: { summary: 'x', checks: [
+    { fact_id: id.a, verdict: 'derived', where: 'Theorem 3.1, p. 4', explanation: 'The work states it for finitely many colors.', doubt: '',
+      stated: 'For every finite coloring of $\\mathbb N$ there is a sequence whose finite sums have one color.', quote: 'Theorem 3.1. If N is finitely colored', bridge: 'A 2-coloring is a finite coloring: apply the stated result with two colors.' },
+    { fact_id: id.b, verdict: 'derived', where: '', explanation: 'Close.', doubt: '', stated: 'Something close.', quote: '', bridge: '' },
+    // An answer to the instructions of before bridges, from a task claimed then: no closest result.
+    { fact_id: id.c, verdict: 'not_found', where: '', explanation: 'Not there.', doubt: '' }] } });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  assert.match(r.data.summary_text, /1 proved from what the source states/);
+  const a = await fact(id.a);
+  assert.equal(a.basis, 'proved', 'the cited result now has a proof');
+  const bridge = a.proofs.find((p) => /apply the stated result/.test(p.body_html));
+  assert.ok(bridge); assert.equal(bridge.ai_model, 'gpt-5.5');
+  const stated = await fact(a.deps[0]?.id ?? a.deps[0]);
+  assert.equal(stated.basis, 'cited'); assert.match(stated.title, /What its source states, behind Two colors/, 'no title given: named after the result');
+  assert.match(stated.statement_text, /finite coloring/);
+  assert.equal(stated.sources[0].type, 'bib');
+  assert.equal((await fact(id.b)).source_checks.at(-1)?.verdict ?? (await fact(id.b)).source_checks[0].verdict, 'differs', 'no bridge: nothing is made of it');
+  assert.equal((await fact(id.c)).source_checks[0].verdict, 'not_found');
+});
+
+// Regression: in a file, a source needs a page. A bridge whose "where" named none failed the whole batch, the other checks with it.
+test('a bridge from a file takes the page the result was found on, and one that cannot be recorded leaves the others standing', async () => {
+  const pid = await project('Bridges in a file');
+  const f = new FormData(); f.set('title', 'Paper'); f.set('origin', 'human'); f.set('pdf', new Blob([PDF], { type: 'application/pdf' }), 'p.pdf');
+  const doc = (await (await fetch(`${app.base}/api/projects/${pid}/documents`, { method: 'POST', headers: { Cookie: ann.cookie, 'X-CSRF-Token': ann.csrf, Accept: 'application/json' }, body: f })).json()).id;
+  for (const x of (await app.call(ann, 'GET', `/api/projects/${pid}/ai`)).data.tasks.filter((t) => t.kind === 'extract')) await app.call(ann, 'POST', `/api/ai/tasks/${x.id}/cancel`, {});
+  const made = (await app.call(key, 'POST', `/api/projects/${pid}/facts/batch`, { format: 'native', ai_model: 'claude-opus-5-5', facts: ['a', 'b'].map((r) => (
+    { ref: r, title: `Case ${r}`, kind: 'lemma', labels: ['conclusion'], method: 'extracted', statement_text: `Case ${r} holds.`, proof_text: '', sources: [{ type: 'document', id: doc, quote: 'Theorem 1', covers: 'statement', page: 3 }] })) })).data.created;
+  await app.call(ann, 'GET', `/api/projects/${pid}/ai`);
+  const t = (await claim(pid, 'gpt-5.5')).data.task;
+  const r = await app.call(key, 'POST', `/api/ai/tasks/${t.id}/answer`, { lease: t.lease, ai_model: 'gpt-5.5', answer: { summary: 'x', checks: [
+    { fact_id: made[0].id, verdict: 'derived', where: 'Theorem 1', explanation: 'A special case.', doubt: '', stated: 'Every case holds.', quote: 'Theorem 1. Every case holds.', bridge: 'Take the case a.' },
+    { fact_id: made[1].id, verdict: 'confirmed', where: 'Theorem 1, p. 3', explanation: 'Stated.', doubt: '', stated: '', quote: '', bridge: '' }] } });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  const a = await fact(made[0].id);
+  assert.equal(a.basis, 'proved');
+  const stated = await fact(a.deps[0]?.id ?? a.deps[0]);
+  assert.equal(stated.sources[0].page, 3, 'the page the cited result was found on');
+  assert.equal((await fact(made[1].id)).status, 'source_confirmed', 'the other check stands');
+});

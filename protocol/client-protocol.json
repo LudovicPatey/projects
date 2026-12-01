@@ -1,7 +1,7 @@
 {
  "min_version": "1.0.0",
  "client_version": "1.24.0",
- "fingerprint": "94fb91e185e7e14678fd7c32dd45b7c674b029e853ff5da9070c9d9740739bc2",
+ "fingerprint": "b4e06a863a3c96fc9ac96ec945366e56791021f90c9978c320d477036315a836",
  "routes": [
   "GET /api/ai/procedures AiTaskController::procedures",
   "GET /api/bib/{id}/pdf BibController::pdf",
@@ -481,18 +481,19 @@
   "Presence::WINDOW": "5b01acf00046b04504975533a67481e6e6daca4ba18b6d39dba55d1c28f3a877",
   "Presence::since": "113e5df7c63e08cb2cfd9a5148c37716a7e62e9461be41f8b0024bd844a3972b",
   "Procedures::CAPABILITIES": "4dce42bbadf21b695afcf974783a43c20da9c3e58306e6347d7f13d1e61f5e30",
-  "Procedures::INSTRUCTIONS": "b740b5ee19d4b1ea69284b47b3b97ca824635eaed4c71ee429c1bf667b89210f",
+  "Procedures::INSTRUCTIONS": "381b4bb61f691fe925e87123bf27de3b0e79ade670ae611b4e721cee06b1f0ae",
   "Procedures::REQUEST_NOTE": "24b0a276d5999286c5ee3500049fb549cab02c47210fcc847ff3fd0c652e1b6a",
-  "Procedures::SCHEMAS": "bbf73eb43dcac030c63f61e23f9c06bbf897276e511fdecf257a05b0f284c8d6",
-  "Procedures::apply": "a054b2c79f791da2513248dc66fcfd5938b976ad624e36daa78b9521aa2fa9bd",
+  "Procedures::SCHEMAS": "7f1c4e9d7e42347348f326ec8e9cda3a0f2e85b3388dd7c8e929abf579776221",
+  "Procedures::apply": "84d8d2c51b140ba812c2bdcaf00f9843852bb7b4337cb5d763ab23d175b1f0f4",
   "Procedures::capabilities": "0cd0fd2bbacd82074d877b676192b2e11c0b127be10e089ebd2c1de62a47729e",
   "Procedures::defs": "800e4000b5cc4c5be78c1f37fed80242eae7b84bb587631327eb291d7222feb7",
+  "Procedures::derived": "c5ce881403c9553b870575065a4cfd444e258f769660801af738f7e22aa9ced3",
   "Procedures::has": "203dad6c3384cffbdd266434aa8286ddabbcbbed33b7a514a2bd53f87a93ef5d",
   "Procedures::ids": "32ebb86ef9b9aa387c5021d813c1a40a06409b331d8b9c4badeb5ac4115d82b3",
   "Procedures::list": "efac72852dccd84d345784b36a1763d4b83b4ac38e5eddcd1f530b8ff22e68e2",
   "Procedures::mismatch": "7ee1df1a1e0b5e79e6004e4dcd7d604f0a54750de92a8b3acca8577793a54702",
   "Procedures::recipe": "a7ecbb8af9df540fbd2a208040d41871c72db868a04a06a3e386c6ad4e33436c",
-  "Procedures::recordSourceCheck": "212a2d7596849801f459537c56374af0fc884487a35a3c341f933fc26b7f3c30",
+  "Procedures::recordSourceCheck": "bf8b2f6ca1aab40bae67db7533aac7c6258df2f73eb992dc198c5799f191e5b6",
   "Procedures::variant": "63d2b798ce253327a8d0d7472961455fa896e7e93657eeedb2ae6f0adf4e7af0",
   "Procedures::version": "eb27a90773d55526e2d4aa6eb29d06d927ab1bdfb5954c3ef1a40b9a5f626583",
   "ProjectController::canCreate": "99b77ff6a28721afaf239e3383695c8357e9a929c17d2bb66d57386e200d0055",
@@ -2343,6 +2344,33 @@
     "QuestionController::support",
     "Sweeps::sourceCandidates",
     "+AiTaskController::checkSource"
+   ]
+  },
+  {
+   "date": "2026-12-01",
+   "decision": "compatible",
+   "client_version": "1.24.0",
+   "min_version": "1.0.0",
+   "note": "Source checks may answer derived with stated, quote and bridge; the server fills these fields for answers without them, and clients take the schema from the recipe",
+   "changed": [
+    "Procedures::INSTRUCTIONS",
+    "Procedures::SCHEMAS",
+    "Procedures::apply",
+    "Procedures::recordSourceCheck",
+    "+Procedures::derived"
+   ]
+  },
+  {
+   "date": "2026-12-01",
+   "decision": "compatible",
+   "client_version": "1.24.0",
+   "min_version": "1.0.0",
+   "note": "Source checks may answer derived with stated, stated_title, quote and bridge; the server fills these fields for answers without them, and clients take the schema from the recipe",
+   "changed": [
+    "Procedures::INSTRUCTIONS",
+    "Procedures::SCHEMAS",
+    "Procedures::apply",
+    "Procedures::derived"
    ]
   }
  ]

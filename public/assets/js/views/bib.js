@@ -3,6 +3,8 @@ import { store, go, link, attempt, toast, refreshMentionables, unreadCount, mark
 import { timeAgo, fullDate, fileSize } from '../util.js';
 import { EXTRACTION_LABEL, bibProgress } from '../ai-model.js';
 import { bibBadges } from '../fact-badges.js';
+import { BibPicker } from '../bib-picker.js';
+import { entryLine, firstAuthor } from '../bib-picker-model.js';
 
 const TYPES = ['article', 'inproceedings', 'book', 'incollection', 'phdthesis', 'mastersthesis', 'techreport', 'misc', 'unpublished'];
 
@@ -13,21 +15,29 @@ const TYPES = ['article', 'inproceedings', 'book', 'incollection', 'phdthesis', 
 export const MissingPdfs = {
   props: { pid: Number },
   emits: ['changed'],
-  data() { return { d: null, busy: null, entries: [] }; },
+  components: { BibPicker },
+  data() { return { d: null, busy: null, entries: [], over: null }; },
   mounted() { this.load(); },
-  computed: {
-    options() { return [...this.entries].sort((a, b) => String(a.authors).localeCompare(String(b.authors))); },
-  },
   methods: {
     link,
     async load() {
       try { [this.d, this.entries] = await Promise.all([api.get(`api/projects/${this.pid}/missing-sources`), api.get(`api/projects/${this.pid}/bib`).then((r) => r.entries)]); } catch { /* shown empty */ }
     },
     entry(id) { return this.entries.find((e) => e.id === id); },
-    author(e) { return e ? `${String(e.authors || '').split(/,| and /)[0].trim().split(' ').pop()} ${e.year || ''}`.trim() : ''; },
-    short(e) { return e ? `${this.author(e)} · ${e.title}` : ''; },
-    async upload(w, ev) {
-      const file = ev.target.files[0]; ev.target.value = ''; if (!file) return;
+    author(e) { return e ? [firstAuthor(e), e.year].filter(Boolean).join(' ') : ''; },
+    short: entryLine,
+    choose(w, ev) { const file = ev.target.files[0]; ev.target.value = ''; this.upload(w, file); },
+    // A PDF dragged from the computer onto a work's line is its PDF: dropped anywhere else, the browser would open it instead.
+    drag(w, ev) { if ([...(ev.dataTransfer?.types || [])].includes('Files')) { ev.preventDefault(); ev.dataTransfer.dropEffect = 'copy'; this.over = w.bib.id; } },
+    leave(w, ev) { if (!ev.currentTarget.contains(ev.relatedTarget)) this.over = null; },
+    drop(w, ev) {
+      ev.preventDefault(); this.over = null;
+      const file = [...(ev.dataTransfer?.files || [])].find((x) => x.type === 'application/pdf' || /\.pdf$/i.test(x.name));
+      if (!file) { toast('Drop a PDF file: this line takes the PDF of its work.', 'error'); return; }
+      this.upload(w, file);
+    },
+    async upload(w, file) {
+      if (!file || this.busy) return;
       const fd = new FormData(); fd.append('pdf', file);
       this.busy = w.bib.id;
       try {
@@ -45,14 +55,16 @@ export const MissingPdfs = {
   },
   template: `<section v-if="d && d.count" class="panel missing-pdfs">
     <header><h2><icon name="upload" :size="15"/> PDFs the AI checks need</h2><span class="pill t-warn">{{ d.count }}</span></header>
-    <p class="muted small">Cited results whose source check could not read the work they come from, or did not find them in it. Upload the work's PDF: the next AI client checks them again with it. People still accept each one.</p>
-    <article v-for="w in d.works" :key="w.bib.id" class="mp-work">
+    <p class="muted small">Cited results whose source check could not read the work they come from, or did not find them in it. Upload the work's PDF, or drag it onto its line: the next AI client checks them again with it. People still accept each one.</p>
+    <article v-for="w in d.works" :key="w.bib.id" class="mp-work mp-drop" :class="{over: over === w.bib.id, busy: busy === w.bib.id}"
+      @dragenter="drag(w, $event)" @dragover="drag(w, $event)" @dragleave="leave(w, $event)" @drop="drop(w, $event)">
       <div class="mp-main"><a :href="link('bib', w.bib.id)"><b><math-text :text="w.bib.title"/></b></a>
         <small>{{ w.bib.authors }}{{ w.bib.year ? ', ' + w.bib.year : '' }}<template v-if="w.bib.doi"> · <a :href="'https://doi.org/' + w.bib.doi" target="_blank" rel="noopener">find it by its DOI</a></template><template v-else-if="w.bib.url"> · <a :href="w.bib.url" target="_blank" rel="noopener">open its page</a></template></small>
         <details><summary>{{ w.facts.length === 1 ? '1 cited result waits for it' : w.facts.length + ' cited results wait for it' }}</summary>
           <a v-for="f in w.facts" :key="f.id" class="mp-fact" :href="link('facts', f.id)" :title="f.label"><math-text :text="f.title"/></a></details></div>
       <label class="btn sm primary" :class="{disabled: busy === w.bib.id}" :title="'Attach the PDF of this work to its bibliography entry. The cited results that wait for it are checked again with it; nothing else changes.'">
-        <icon name="upload" :size="13"/> {{ busy === w.bib.id ? 'Uploading…' : 'Upload PDF' }}<input type="file" accept="application/pdf,.pdf" hidden :disabled="busy === w.bib.id" @change="upload(w, $event)"></label>
+        <icon name="upload" :size="13"/> {{ busy === w.bib.id ? 'Uploading…' : 'Upload PDF' }}<input type="file" accept="application/pdf,.pdf" hidden :disabled="busy === w.bib.id" @change="choose(w, $event)"></label>
+      <span v-if="over === w.bib.id" class="mp-drop-hint" aria-hidden="true"><icon name="upload" :size="16"/> Drop to attach this PDF to {{ author(w.bib) || 'this work' }}</span>
     </article>
     <template v-if="d.unassigned.length">
       <h3 class="mp-sub">Which work do they come from?</h3>
@@ -61,11 +73,8 @@ export const MissingPdfs = {
         <div class="mp-main"><a :href="link('facts', f.id)" :title="f.label"><b><math-text :text="f.title"/></b></a>
           <small class="mp-check" :title="f.check">{{ f.verdict === 'unreadable' ? 'Its check could not read the cited work' : 'Its check did not find it in its source' }}{{ f.check ? ': ' + f.check : '' }}</small></div>
         <button v-if="f.suggested.length" class="btn sm" :title="'Record that this result comes from ' + short(entry(f.suggested[0])) + '. Its source check will read that work once its PDF is uploaded. You can change it.'" @click="setWork(f, f.suggested[0])">From {{ author(entry(f.suggested[0])) }}</button>
-        <select class="sm" :aria-label="'The work ' + f.label + ' comes from'" @change="setWork(f, $event.target.value)">
-          <option value="">{{ f.suggested.length ? 'Another work…' : 'Choose the work…' }}</option>
-          <optgroup v-if="f.suggested.length" label="Suggested by its authors' names"><option v-for="id in f.suggested" :key="'s' + id" :value="id">{{ short(entry(id)) }}</option></optgroup>
-          <optgroup label="All entries"><option v-for="e in options" :key="e.id" :value="e.id">{{ short(e) }}</option></optgroup>
-        </select>
+        <bib-picker class="mp-pick" sm :entries="entries" :suggested="f.suggested" :label="'The work ' + f.label + ' comes from'"
+          :placeholder="f.suggested.length ? 'Another work: author, title, year' : 'Its work: author, title, year'" @pick="setWork(f, $event)"/>
       </article>
     </template>
   </section>`,
@@ -80,6 +89,8 @@ export const BibView = {
       adding: false, addMode: 'doi', addDoi: '', addBibtex: '', addManual: { entry_type: 'article', title: '', author: '', year: '', journal: '', url: '', doi: '' }, busy: false,
       editBib: null, uploadProgress: null,
       threads: [], pending: null, activeThread: null, allPdfs: false, backlinks: [],
+      // A phone shows the list alone: the PDFs to add then sit above it (app.css, 640px).
+      phone: typeof matchMedia === 'function' && matchMedia('(max-width: 640px)').matches,
     };
   },
   computed: {
@@ -120,6 +131,7 @@ export const BibView = {
       <div class="bib-progress-foot"><small><template v-if="progress.queued">{{ progress.queued }} queued</template><template v-if="progress.queued && progress.failed"> · </template><template v-if="progress.failed">{{ progress.failed }} failed</template><template v-if="progress.new_comments"><template v-if="progress.queued || progress.failed"> · </template>{{ progress.new_comments }} with new comments</template></small>
         <button v-if="progress.toQueue" class="btn sm" :disabled="extractingAll" :title="explain('bib.extract')" @click="extractAll"><icon name="sparkles" :size="13"/> Extract {{ progress.toQueue }} remaining</button></div>
     </section>
+    <missing-pdfs v-if="phone" class="mp-in-list" :pid="pid" @changed="loadList"/>
     <div class="col-tools">
       <div class="search"><icon name="search" :size="15"/><input v-model="search" placeholder="Search key, title, author…"></div>
       <div class="seg small">
@@ -194,7 +206,7 @@ export const BibView = {
       </div>
     </template>
     <div v-else-if="entryError" class="placeholder">{{ entryError }}</div>
-    <template v-else><missing-pdfs :pid="pid" @changed="loadList"/><section-home kind="bib"><button class="btn primary" @click="adding = true"><icon name="plus" :size="15"/> Add references</button></section-home></template>
+    <template v-else><missing-pdfs v-if="!phone" :pid="pid" @changed="loadList"/><section-home kind="bib"><button class="btn primary" @click="adding = true"><icon name="plus" :size="15"/> Add references</button></section-home></template>
   </section>
 
   <section class="col col-comments">

@@ -29,7 +29,7 @@ const CHAIN = {
   incomplete: 'Depends on a proof that still uses an outside result directly',
   conjectural: 'Depends on a conjecture: its proof proves nothing until the conjecture is proved',
 };
-const SOURCE_CHECK = { confirmed: ['The source states it', 'green'], differs: ['The source states something different', 'amber'], not_found: ['Not found in the source', 'amber'], unreadable: ['The source could not be read', ''] };
+const SOURCE_CHECK = { confirmed: ['The source states it', 'green'], derived: ['Proved from what the source states', 'blue'], differs: ['The source states something different', 'amber'], not_found: ['Not found in the source', 'amber'], unreadable: ['The source could not be read', ''] };
 
 const BASIS = {
   message_author: 'author of the message', comment_author: 'author of the comment', bibliography: 'authors in the bibliography',
