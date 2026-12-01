@@ -107,3 +107,11 @@ test('a failure that will be retried does not count its time yet', async () => {
   await asClient(bobKey, `/api/ai/tasks/${t.id}/fail`, { lease: t.lease, error: 'x', final: false, generation_seconds: 50 });
   assert.equal((await app.call(ann, 'GET', `/api/projects/${pid}/dashboard`)).data.ai_time.standard.ms, before_);
 });
+
+test('the name of the computer a client runs on is never shown: only its tool, and a number between a member\'s computers', async () => {
+  await queue(); await queue();
+  for (const name of ['macbook-pro-of-ann-3.home (claude)', 'desk.lan (claude)']) { const t = await claim(annKey, name); if (t) await complete(annKey, t, 5); }
+  const shown = (await computers()).clients.filter((x) => x.user_id && /^Computer/.test(x.name)).map((x) => x.name).sort();
+  assert.deepEqual(shown, ['Computer (claude)', 'Computer 2 (claude)']);
+  assert.ok(!JSON.stringify(await computers()).includes('macbook'), 'nowhere in the page data');
+});

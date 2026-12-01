@@ -410,8 +410,14 @@ final class AiTaskController
             $list[$k]['working'] = ['id' => $hidden ? null : (int)$w['id'], 'kind' => $w['kind'], 'subject' => $hidden ? null : $w['subject'], 'private' => (bool)$hidden, 'started_at' => $w['started_at']];
         }
         $out = [];
+        $seen = [];
         foreach ($list as $c) {
             $c += ['stats' => [], 'working' => null, 'last_done_at' => null];
+            // Never the computer's own name, which the client sends by default: a member's computers are told apart by a number.
+            $c['key'] = substr(sha1($c['user_id'] . "\n" . $c['name']), 0, 12);
+            $label = self::clientLabel($c['name']);
+            $n = $seen[$c['user_id'] . "\n" . $label] = ($seen[$c['user_id'] . "\n" . $label] ?? 0) + 1;
+            $c['name'] = $n > 1 ? preg_replace('/^Computer/', "Computer $n", $label, 1) : $label;
             foreach (array_keys($periods) as $p) $c['stats'][$p] ??= $blank();
             if (!$c['online'] && !$c['stats']['all']['done'] && !$c['stats']['all']['failed'] && !$c['working']) continue; // never worked here
             $c['outdated'] = $c['version'] && $latest ? version_compare($c['version'], $latest, '<') : false;
@@ -419,6 +425,17 @@ final class AiTaskController
         }
         usort($out, fn($a, $b) => [$b['online'], (bool)$b['working'], $b['stats']['all']['ms']] <=> [$a['online'], (bool)$a['working'], $a['stats']['all']['ms']]);
         return ['clients' => $out, 'totals' => $totals, 'latest_version' => $latest];
+    }
+
+    /**
+     * How a client is shown: never the name of the computer it runs on. The client names itself "<computer> (<tool>)" unless its owner
+     * chose a name; then only the tool is kept, as "Computer (<tool>)". A name the owner chose without that form is kept.
+     */
+    public static function clientLabel(?string $name): ?string
+    {
+        if ($name === null || $name === '') return $name;
+        if (preg_match('/^\S+\s*\(([\w .-]{1,40})\)$/u', trim($name), $m)) return 'Computer (' . $m[1] . ')';
+        return preg_match('/^[\w-]+(\.[\w-]+)+$/u', trim($name)) ? 'Computer' : $name; // a bare host name
     }
 
     /** All the computing time of a project, for standard work and for proving new facts, with the facts each produced. */
@@ -1500,6 +1517,7 @@ final class AiTaskController
         foreach (['id', 'project_id', 'source_id', 'version_id', 'conversation_id', 'requested_by', 'claimed_by', 'attempts'] as $k) $t[$k] = $t[$k] === null ? null : (int)$t[$k];
         $out = array_intersect_key($t, array_flip(['id', 'project_id', 'kind', 'status', 'source_type', 'source_id', 'version_id', 'conversation_id', 'prompt_text', 'requested_by', 'requested_by_name',
             'claimed_by', 'claimed_by_name', 'client_name', 'started_at', 'ai_model', 'ai_generation_ms', 'attempts', 'summary_text', 'error_text', 'created_at', 'updated_at', 'finished_at']));
+        if (isset($out['client_name'])) $out['client_name'] = self::clientLabel($out['client_name']);
         $waiting = $t['status'] === 'pending' ? self::extractedBy($t) : [];
         return $out + ['subject' => $subject, 'result' => $result, 'already_done_by' => $waiting, 'priority' => (int)($t['priority'] ?? 50),
             'group' => self::group($t), 'waits_for' => in_array($t['status'], ['pending', 'running'], true) ? self::waitingFor($t) : []];

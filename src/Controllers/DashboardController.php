@@ -142,8 +142,14 @@ final class DashboardController
             if ($q['pending_answers']) $out[] = ['kind' => 'ratify', 'ref' => 'question:' . $q['id'], 'title' => $q['title'], 'link' => ['view' => 'questions', 'id' => $q['id']]];
         }
         // Corrected statements both AIs accept, waiting for a member's choice (src/StatementFix.php).
-        foreach (Db::all("SELECT f.id, f.title, f.label FROM proof_repairs r JOIN facts f ON f.id = r.fact_id AND f.deleted_at IS NULL AND f.retracted_at IS NULL WHERE r.project_id = ? AND r.kind = 'statement' AND r.state = 'decide' ORDER BY r.id LIMIT 3", [$pid]) as $c) {
+        // Three by name, the others as one line: a fact waiting for a choice is never shown as a disputed fact nobody handles.
+        $decide = Db::all("SELECT DISTINCT f.id, f.title, f.label FROM proof_repairs r JOIN facts f ON f.id = r.fact_id AND f.deleted_at IS NULL AND f.retracted_at IS NULL WHERE r.project_id = ? AND r.kind = 'statement' AND r.state = 'decide' ORDER BY f.id", [$pid]);
+        foreach (array_slice($decide, 0, 3) as $c) {
             $out[] = ['kind' => 'decide', 'ref' => 'fact:' . $c['id'], 'title' => $c['title'], 'code' => $c['label'], 'link' => ['view' => 'facts', 'id' => (int)$c['id']]];
+        }
+        if (count($decide) > 3) {
+            $more = count($decide) - 3;
+            $out[] = ['kind' => 'decide_more', 'ref' => 'facts:decide', 'title' => "$more other fact" . ($more === 1 ? '' : 's') . ' with corrected statements to choose', 'link' => ['view' => 'facts', 'query' => ['status' => 'disputed']]];
         }
         // Questions an AI asked people: a choice it could not settle from the text. Two at most, the latest first.
         foreach (array_slice(FactController::aiQuestions($pid), 0, 2) as $q) {
@@ -152,7 +158,7 @@ final class DashboardController
         // Disputed facts that wait for people: not those an AI is repairing or correcting, which say so on their page. Two by name,
         // and the rest as one line that opens the list, so that they never crowd out the other things to do.
         $busy = array_flip(array_map('intval', array_column(Db::all("SELECT r.fact_id FROM proof_repairs r JOIN facts f ON f.id = r.fact_id AND f.current_revision = r.revision_no
-            WHERE r.project_id = ? AND ((r.kind = 'proof' AND r.state IN ('repair', 'check')) OR (r.kind = 'statement' AND r.state IN ('revise', 'verify')))", [$pid]), 'fact_id')));
+            WHERE r.project_id = ? AND ((r.kind = 'proof' AND r.state IN ('repair', 'check')) OR (r.kind = 'statement' AND r.state IN ('revise', 'verify', 'decide')))", [$pid]), 'fact_id')));
         $disputed = array_values(array_filter($facts, fn($f) => $f['status'] === 'disputed' && !isset($busy[(int)$f['id']])));
         foreach (array_slice($disputed, 0, 2) as $f) {
             $out[] = ['kind' => 'disputed', 'ref' => 'fact:' . $f['id'], 'title' => $f['title'], 'code' => $f['label'], 'link' => ['view' => 'facts', 'id' => $f['id']]];

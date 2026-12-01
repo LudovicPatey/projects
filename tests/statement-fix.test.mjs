@@ -136,3 +136,35 @@ test('a fact whose repaired proof was accepted keeps that proof when a correctio
   assert.ok(now.some((x) => /for repaired/.test(x.body_html)), 'the flawed proof stays beside it, for the record');
   assert.ok(!now.some((x) => /Claim 3.6 proved/.test(x.body_html)), 'and the accepted one is not listed twice');
 });
+
+test('a proposal that restates the fact as it is joins it as another checked proof, never as a replacement', async () => {
+  const pid = await project('Same statement');
+  const id = await facts(pid, [F('same'), F('both')]);
+  const run = async (fid, list) => {
+    assert.equal((await app.call(ann, 'POST', `/api/facts/${fid}/correction`, { request_text: 'Check the base theory.' })).status, 201);
+    let t = (await claim(pid, 'statement_fix', 'gpt-5.5')).data.task;
+    const c = t.context.corrections[0];
+    await answer(t, 'gpt-5.5', { summary: '', corrections: [{ correction_id: c.correction_id, outcome: 'corrected', proposals: list, explanation: '.' }] });
+    t = (await claim(pid, 'fix_check', 'claude-sonnet-5-5')).data.task;
+    await answer(t, 'claude-sonnet-5-5', { summary: '', checks: list.map((_, i) => ({ correction_id: c.correction_id, proposal: i, verdict: 'correct', explanation: 'Checked.' })) });
+    return c.correction_id;
+  };
+  const restated = (ref) => ({ title: ref, statement: `( $\\mathsf{RCA}_0$ )  ${ref} holds`, proof: `A new proof of ${ref}, by cases.`, from_source: false, why: 'Same statement.' });
+  await run(id.same, [restated('same')]);
+  let f = await fact(id.same);
+  assert.equal(f.corrections[0].state, 'kept', 'nothing left to choose');
+  assert.equal(f.retracted_at, null);
+  const v = correctionView(f.corrections[0]);
+  assert.match(v.head, /new proof/); assert.ok(v.proposals[0].asProof && !v.proposals[0].accepted);
+  assert.ok(v.steps.some((s) => /another proof/.test(s.what)));
+  const added = f.proofs.find((x) => /by cases/.test(x.body_html));
+  assert.ok(added, 'the proof joins the fact');
+  assert.ok((added.reviews || []).some((r) => r.verdict === 'correct'), 'with the check as its review');
+
+  const cid = await run(id.both, [proposals[0], restated('both')]);
+  f = await fact(id.both);
+  assert.equal(f.corrections[0].state, 'decide');
+  assert.deepEqual(correctionView(f.corrections[0]).proposals.map((x) => [x.accepted, x.asProof]), [[true, false], [false, true]]);
+  assert.equal((await app.call(ann, 'POST', `/api/corrections/${cid}/apply`, { chosen: [1] })).status, 422, 'the restated one cannot replace the fact');
+  assert.equal(correctionView(f.corrections[0]).decide.several(2), 'Replace this fact by these 2 statements');
+});

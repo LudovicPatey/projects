@@ -20,9 +20,10 @@ const ACTIONS = {
   ratify: { icon: 'check-circle', tone: 'warn', label: 'To ratify', text: 'An answer awaits a human decision' },
   disputed: { icon: 'x', tone: 'bad', label: 'Disputed', text: 'No AI is repairing it: settle it' },
   disputed_more: { icon: 'x', tone: 'bad', label: 'Disputed', text: 'Opens the list of disputed facts; those an AI is repairing say so on their page' },
+  decide_more: { icon: 'users', tone: 'warn', label: 'To choose', text: 'Corrected statements both AIs accept wait for your choice on each fact' },
   ai_question: { icon: 'comment', tone: 'warn', label: 'The AI asks', text: 'A choice it could not settle from the text' },
   review: { icon: 'graph', tone: 'info', label: 'To verify', text: 'No check from you yet' },
-  decide: { icon: 'users', tone: 'warn', label: 'To decide', text: 'Both AIs accept corrected statements: choose which replace this fact' },
+  decide: { icon: 'users', tone: 'warn', label: 'To decide', text: 'Both AIs accept corrected statements: choose one or several to replace this fact' },
   strategy: { icon: 'route', tone: 'neutral', label: 'No strategy', text: 'Propose an approach' },
 };
 

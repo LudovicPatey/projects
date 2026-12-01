@@ -114,7 +114,7 @@ export const AiView = {
             <div v-if="totals.ms" class="ai-split" role="img" :aria-label="'Standard tasks ' + share(groups.standard.ms) + '%, proving new facts ' + share(groups.proving.ms) + '%'"><span class="is-standard" :style="{width: share(groups.standard.ms) + '%'}"></span><span class="is-proving" :style="{width: share(groups.proving.ms) + '%'}"></span></div>
             <p v-if="kindTimes.length" class="ai-kind-times"><span v-for="k in kindTimes" :key="k.kind" class="chip">{{ k.label }} · {{ computeTime(k.ms) }} <small>{{ k.share }}%</small></span></p>
             <div class="ai-clients">
-              <article v-for="c in computers" :key="c.user_id + c.name" class="ai-client" :class="'is-' + clientStatus(c).tone">
+              <article v-for="c in computers" :key="c.key" class="ai-client" :class="'is-' + clientStatus(c).tone">
                 <span class="ai-client-dot" :title="clientStatus(c).label" aria-hidden="true"></span>
                 <div class="ai-client-main">
                   <b>{{ c.name }}</b>

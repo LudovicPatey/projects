@@ -56,7 +56,8 @@ final class StatementFix
      */
     public static function afterGap(int $repairId): ?int
     {
-        $r = Db::one("SELECT * FROM proof_repairs WHERE id = ? AND kind = 'proof' AND state = 'gap'", [$repairId]);
+        // A gap no AI could fix, or a statement both AIs showed false: either way the statement is what may need to change.
+        $r = Db::one("SELECT * FROM proof_repairs WHERE id = ? AND kind = 'proof' AND state IN ('gap', 'refuted')", [$repairId]);
         if (!$r) return null;
         $f = Db::one('SELECT * FROM facts WHERE id = ? AND deleted_at IS NULL AND retracted_at IS NULL', [$r['fact_id']]);
         if (!$f || (int)$f['current_revision'] !== (int)$r['revision_no']) return null;
@@ -67,7 +68,9 @@ final class StatementFix
             if ($s['step'] === 'review' && $review === '') $review = (string)($s['text'] ?? '');
             if ($s['step'] === 'repair') $last = (string)($s['text'] ?? '');
         }
-        $request = "No AI could repair the proof of this statement: both sides agree on a gap. The review: " . mb_substr(trim($review), 0, 1500)
+        $request = ($r['state'] === 'refuted'
+                ? "Both AIs agree that this statement is false: see the counterexample @{fact:{$r['counterexample_fact_id']}}. The review: "
+                : "No AI could repair the proof of this statement: both sides agree on a gap. The review: ") . mb_substr(trim($review), 0, 1500)
             . "\nThe repairer's last answer: " . mb_substr(trim($last), 0, 1500)
             . "\nPropose up to three natural corrected statements that a complete proof establishes.";
         $now = Db::now();
@@ -83,7 +86,7 @@ final class StatementFix
     public static function afterGaps(): int
     {
         $n = 0;
-        foreach (Db::all("SELECT id FROM proof_repairs WHERE kind = 'proof' AND state = 'gap'") as $r) if (self::afterGap((int)$r['id'])) $n++;
+        foreach (Db::all("SELECT id FROM proof_repairs WHERE kind = 'proof' AND state IN ('gap', 'refuted')") as $r) if (self::afterGap((int)$r['id'])) $n++;
         return $n;
     }
 
@@ -239,8 +242,12 @@ final class StatementFix
             if (!$verdicts) continue;
             $steps = json_decode((string)$r['steps_json'], true) ?: [];
             $steps[] = ['step' => 'verify', 'model' => $model, 'verdicts' => $verdicts, 'text' => implode("\n\n", array_map(fn($v) => ($v['proposal'] === null ? '' : 'Proposal ' . ($v['proposal'] + 1) . ': ') . $v['verdict'] . '. ' . $v['text'], $verdicts)), 'at' => Db::now()];
-            $accepted = array_filter($p['proposals'], fn($x) => ($x['verdict'] ?? '') === 'correct');
+            // A proposal that states the fact as it is is no correction: accepted, its proof joins the fact as another, checked proof.
+            $proved = self::sameAsProofs($r, $p, $model, Auth::id());
+            if ($proved) $steps[] = ['step' => 'note', 'model' => null, 'outcome' => 'same_statement', 'text' => 'A proposal stated the fact exactly as it is: its proof, accepted by the check, is added to the fact as another proof.', 'at' => Db::now()];
+            $accepted = array_filter($p['proposals'], fn($x) => ($x['verdict'] ?? '') === 'correct' && empty($x['as_proof']));
             if ($accepted) $state = 'decide';
+            elseif ($proved) $state = 'kept';
             elseif (!$p['proposals'] && ($verdicts[0]['verdict'] ?? '') === 'correct') $state = 'kept';
             elseif ((int)$r['round'] >= self::ROUNDS) $state = 'disagree';
             else $state = 'revise';
@@ -254,6 +261,53 @@ final class StatementFix
             $facts[] = (int)$r['fact_id']; $said[] = $state;
         }
         return ['summary' => count($facts) . ' correction' . (count($facts) === 1 ? '' : 's') . ' checked' . ($said ? ' (' . implode(', ', $said) . ')' : '') . '.', 'fact_ids' => $facts];
+    }
+
+    /** Two statements that say the same thing, written the same way up to spaces, dollars and a final period. */
+    public static function sameStatement(string $a, string $b): bool
+    {
+        $n = fn($t) => rtrim(mb_strtolower((string)preg_replace('/[\s$]+/u', '', Sanitizer::toText($t))), '.');
+        return $n($a) !== '' && $n($a) === $n($b);
+    }
+
+    /**
+     * Accepted proposals identical to the fact's statement become other proofs of the fact, with the check as their review; they are
+     * marked "as_proof" in $p. @return int how many
+     */
+    private static function sameAsProofs(array $r, array &$p, ?string $checker, int $by): int
+    {
+        $statement = (string)Db::value('SELECT statement_html FROM fact_revisions WHERE fact_id = ? AND revision_no = ?', [$r['fact_id'], $r['revision_no']]);
+        $n = 0;
+        foreach ($p['proposals'] as $i => $x) {
+            if (!empty($x['as_proof']) || ($x['verdict'] ?? '') !== 'correct' || !self::sameStatement((string)$x['statement'], $statement)) continue;
+            $now = Db::now();
+            $html = Sanitizer::clean(Sanitizer::textToHtml((string)$x['proof'], (int)$r['project_id']))['html'];
+            $proof = Db::insert('fact_proofs', ['fact_id' => $r['fact_id'], 'revision_no' => $r['revision_no'], 'author_id' => (int)($p['user'] ?? $by), 'author_kind' => 'agent',
+                'ai_model' => $p['model'] ?? null, 'body_html' => $html, 'created_at' => $now, 'updated_at' => $now]);
+            Db::insert('fact_proof_reviews', ['proof_id' => $proof, 'reviewer_id' => $by, 'reviewer_kind' => 'agent', 'ai_model' => $x['checked_by'] ?? $checker, 'verdict' => 'correct',
+                'body_html' => Sanitizer::clean(Sanitizer::textToHtml((string)($x['check'] ?? 'Checked as a proof of the statement as it stands.'), (int)$r['project_id']))['html'], 'created_at' => $now, 'updated_at' => $now]);
+            Activity::touch((int)$r['project_id'], 'fact', (int)$r['fact_id'], 'proof', $proof);
+            $p['proposals'][$i]['as_proof'] = $proof;
+            $n++;
+        }
+        return $n;
+    }
+
+    /** Corrections waiting for a member whose accepted proposal only restates the fact: converted once, as a check now would. Idempotent. */
+    public static function sameStatementsAsProofs(): int
+    {
+        $n = 0;
+        foreach (Db::all("SELECT * FROM proof_repairs WHERE kind = 'statement' AND state = 'decide'") as $r) {
+            $p = json_decode((string)$r['proposal_json'], true) ?: ['proposals' => []];
+            $done = self::sameAsProofs($r, $p, null, (int)($p['user'] ?? $r['asked_by'] ?? 0));
+            if (!$done) continue;
+            $left = array_filter($p['proposals'], fn($x) => ($x['verdict'] ?? '') === 'correct' && empty($x['as_proof']));
+            $steps = json_decode((string)$r['steps_json'], true) ?: [];
+            $steps[] = ['step' => 'note', 'model' => null, 'outcome' => 'same_statement', 'text' => 'A proposal stated the fact exactly as it is: its proof, accepted by the check, is added to the fact as another proof.', 'at' => Db::now()];
+            Db::update('proof_repairs', ['state' => $left ? 'decide' : 'kept', 'proposal_json' => json_encode($p), 'steps_json' => json_encode($steps), 'updated_at' => Db::now()], 'id = :id', ['id' => $r['id']]);
+            $n += $done;
+        }
+        return $n;
     }
 
     private static function items(array $t): array
@@ -277,7 +331,7 @@ final class StatementFix
         $variants = [];
         foreach (array_unique(array_map('intval', $chosen)) as $i) {
             $x = $p['proposals'][$i] ?? null;
-            if (!$x || ($x['verdict'] ?? '') !== 'correct') throw new HttpError(422, 'Choose among the proposals both AIs accepted.');
+            if (!$x || ($x['verdict'] ?? '') !== 'correct' || !empty($x['as_proof'])) throw new HttpError(422, 'Choose among the proposals both AIs accepted.');
             $variants[] = ['title' => $x['title'] ?? '', 'statement' => $x['statement'], 'proof' => $x['proof'], 'model' => $p['model'] ?? null, 'user' => $p['user'] ?? null, 'seconds' => $p['seconds'] ?? null, 'from_source' => !empty($x['from_source'])];
         }
         if (!$variants) throw new HttpError(422, 'Choose at least one statement.');
@@ -316,7 +370,7 @@ final class StatementFix
             $p = json_decode((string)$r['proposal_json'], true) ?: [];
             return ['id' => (int)$r['id'], 'state' => $r['state'], 'round' => (int)$r['round'], 'rounds' => self::ROUNDS, 'revision_no' => (int)$r['revision_no'],
                 'asked_by' => $r['asked_by'] ? (string)Db::value('SELECT name FROM users WHERE id = ?', [$r['asked_by']]) : null,
-                'proposals' => array_map(fn($x) => array_intersect_key($x, array_flip(['title', 'statement', 'proof', 'from_source', 'why', 'verdict', 'check', 'checked_by'])), $p['proposals'] ?? []),
+                'proposals' => array_map(fn($x) => array_intersect_key($x, array_flip(['title', 'statement', 'proof', 'from_source', 'why', 'verdict', 'check', 'checked_by', 'as_proof'])), $p['proposals'] ?? []),
                 'mode' => $p['mode'] ?? 'correction', 'by' => $p['model'] ?? null, 'steps' => json_decode((string)$r['steps_json'], true) ?: [], 'updated_at' => $r['updated_at']];
         }, Db::all("SELECT * FROM proof_repairs WHERE kind = 'statement' AND fact_id = ? ORDER BY id DESC LIMIT 5", [$fid]));
     }

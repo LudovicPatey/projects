@@ -67,7 +67,7 @@ final class ProverController
     public static function show(Request $r): never
     {
         $c = self::campaign($r->int('id'));
-        Response::json(self::present($c) + ['recent_rounds' => array_map(fn($x) => self::ints($x, ['id', 'lane', 'seconds', 'facts', 'rejected', 'notes']),
+        Response::json(self::present($c) + ['recent_rounds' => array_map(fn($x) => ['client_name' => AiTaskController::clientLabel($x['client_name'])] + self::ints($x, ['id', 'lane', 'seconds', 'facts', 'rejected', 'notes']),
             Db::all('SELECT id, kind, lane, engine, ai_model, client_name, status, started_at, finished_at, seconds, facts, rejected, notes, summary_text FROM prover_rounds WHERE campaign_id = ? ORDER BY id DESC LIMIT 200', [$c['id']]))]);
     }
 

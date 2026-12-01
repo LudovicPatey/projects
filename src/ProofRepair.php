@@ -287,7 +287,7 @@ final class ProofRepair
             Db::update('proof_repairs', ['state' => $state, 'round' => $state === 'repair' ? (int)$r['round'] + 1 : (int)$r['round'], 'steps_json' => json_encode($steps), 'updated_at' => Db::now()]
                 + ($counter ? ['counterexample_fact_id' => $counter] : []), 'id = :id', ['id' => $id]);
             if ($state === 'repair') self::queue((int)$r['project_id'], 'repair');
-            if ($counter) $facts[] = $counter;
+            if ($counter) { $facts[] = $counter; StatementFix::afterGap($id); } // false as stated: natural corrections, as after a gap
             Activity::touch((int)$r['project_id'], 'fact', (int)$r['fact_id'], 'repair', $id);
             $facts[] = (int)$r['fact_id'];
         }

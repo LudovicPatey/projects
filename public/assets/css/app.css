@@ -1971,6 +1971,7 @@ input:focus-visible, select:focus-visible, textarea:focus-visible { outline: non
 .proposal.off { border-left-color: var(--line); opacity: .8; }
 .proposal header { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 13px; }
 .proposal header .check { margin: 0; }
+.proposal header .check.choose { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
 .proposal-title { display: block; font-weight: 600; font-size: 13.5px; }
 .proposal-statement { display: block; font-size: 14px; line-height: 1.55; }
 

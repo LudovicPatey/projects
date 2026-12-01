@@ -305,6 +305,7 @@ final class Db
         \App\Controllers\NotationController::repairCut();
         \App\Sanitizer::repairMathMarkup();
         \App\ProofRepair::reopenWithPapers();
+        \App\StatementFix::sameStatementsAsProofs();
         \App\StatementFix::afterGaps();
         // Existing AI content is attributed to the owner who issued the agent's token, or to its author.
         foreach (['messages' => 'author_id', 'comments' => 'author_id', 'bib_entries' => 'created_by', 'document_versions' => 'uploaded_by',

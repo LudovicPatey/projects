@@ -178,6 +178,7 @@ export const FactsView = {
     // The latest repair of the proof, as one exchange between the reviewer's side and the repairer's (src/ProofRepair.php).
     repair() { const r = this.fact?.repairs?.[0]; return r ? repairView(r, (id) => { const i = this.proofs.findIndex((p) => p.id === id); return i < 0 ? null : i + 2; }) : null; },
     // The latest correction of the statement a member asked for (src/StatementFix.php).
+    chosenCount() { return this.correction ? this.correction.proposals.filter((x) => x.accepted && this.isChosen(x.index)).length : 0; },
     correction() { const c = this.fact?.corrections?.[0]; return c ? { ...correctionView(c), id: c.id } : null; },
     // This fact relied on one that a correction superseded: the AIs read its proof again (src/Relink.php).
     relink() { const r = this.fact?.relinks?.[0]; return r ? relinkView(r) : null; },
@@ -466,14 +467,14 @@ export const FactsView = {
           <p class="repair-state" :class="'t-' + correction.tone"><icon :name="correction.icon" :size="14"/><span><b>{{ correction.head }}.</b> {{ correction.reason ? correction.reason + ' ' : '' }}{{ correction.text }}</span></p>
           <div v-if="correction.proposals.length" class="proposals">
             <article v-for="x in correction.proposals" :key="x.index" class="proposal" :class="{off: !x.accepted}">
-              <header><label v-if="correction.waitsForMember && x.accepted" class="check"><input type="checkbox" :checked="isChosen(x.index)" @change="toggleChosen(x.index)" :aria-label="'Keep proposal ' + (x.index + 1)"></label>
-                <b>Proposal {{ x.index + 1 }}</b><span class="tag" :title="x.fromSource ? 'The statement its source states' : 'Another statement that also holds, such as the old one with an extra hypothesis'">{{ x.fromSource ? 'as in the source' : 'variant' }}</span>
-                <span class="grow"></span><span v-if="x.verdict" class="tag" :class="x.verdict.tone" :title="x.checkedBy ? 'Checked by ' + x.checkedBy : null">{{ x.verdict.label }}</span></header>
+              <header><label v-if="correction.waitsForMember && x.accepted" class="check choose" :title="correction.variant ? 'Add this variant beside the fact' : 'This statement becomes a new fact; you may tick several'"><input type="checkbox" :checked="isChosen(x.index)" @change="toggleChosen(x.index)"><b>Proposal {{ x.index + 1 }}</b></label>
+                <b v-else>Proposal {{ x.index + 1 }}</b><span v-if="x.asProof" class="tag good" title="It states the fact exactly as it is: its proof was added to the fact, with the check as its review">added as another proof</span><span v-else class="tag" :title="x.fromSource ? 'The statement its source states' : 'Another statement that also holds, such as the old one with an extra hypothesis'">{{ x.fromSource ? 'as in the source' : 'variant' }}</span>
+                <span class="grow"></span><span v-if="x.verdict && !x.asProof" class="tag" :class="x.verdict.tone" :title="x.checkedBy ? 'Checked by ' + x.checkedBy : null">{{ x.verdict.label }}</span></header>
               <math-text v-if="x.title" class="proposal-title" :text="x.title"/>
               <math-text class="proposal-statement" :text="x.statement"/>
               <details v-if="x.why || x.check"><summary>Why</summary><math-text v-if="x.why" class="repair-why" :text="x.why"/><math-text v-if="x.check" class="repair-why" :text="'Check: ' + x.check"/></details>
             </article>
-            <div v-if="correction.waitsForMember" class="row-end"><button class="btn primary sm" :disabled="!correction.proposals.some((x) => x.accepted && isChosen(x.index))" :title="correction.decide.hint" @click="applyCorrection">{{ correction.decide.label }}</button></div>
+            <div v-if="correction.waitsForMember" class="row-end"><button class="btn primary sm" :disabled="!correction.proposals.some((x) => x.accepted && isChosen(x.index))" :title="correction.decide.hint" @click="applyCorrection">{{ chosenCount ? correction.decide.several(chosenCount) : correction.decide.label }}</button></div>
           </div>
           <ol class="repair-steps">
             <li v-for="(x, i) in correction.steps" :key="i" :class="'t-' + x.tone"><icon :name="x.icon" :size="13"/>
