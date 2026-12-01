@@ -162,6 +162,13 @@ final class AiTaskController
         $tasks = array_merge(
             Db::all(self::listSql() . " WHERE t.project_id = ? AND t.status IN ('running', 'pending') AND " . self::visibleSql('t') . " ORDER BY t.status = 'running' DESC, t.priority, t.id LIMIT 300", [$pid, $me]),
             Db::all(self::listSql() . " WHERE t.project_id = ? AND t.status NOT IN ('running', 'pending') AND " . self::visibleSql('t') . ' ORDER BY t.id DESC LIMIT 200', [$pid, $me]));
+        // Regression: a task that failed this week but was queued before the last 200 finished ones was counted in its group ("1 failed")
+        // and could not be opened to read why. Every failure of the last 7 days is listed.
+        $listed = array_flip(array_map(fn($t) => (int)$t['id'], $tasks));
+        $week = gmdate('Y-m-d H:i:s', time() - 7 * 86400);
+        foreach (Db::all(self::listSql() . " WHERE t.project_id = ? AND t.status = 'failed' AND (t.created_at >= ? OR t.finished_at >= ?) AND " . self::visibleSql('t') . ' ORDER BY t.id DESC LIMIT 200', [$pid, $week, $week, $me]) as $t) {
+            if (!isset($listed[(int)$t['id']])) $tasks[] = $t;
+        }
         $counts = ['pending' => 0, 'running' => 0, 'done' => 0, 'failed' => 0, 'cancelled' => 0];
         foreach (Db::all('SELECT t.status, COUNT(*) AS n FROM ai_tasks t WHERE t.project_id = ? AND ' . self::visibleSql('t') . ' GROUP BY t.status', [$pid, $me]) as $c) {
             $counts[$c['status']] = (int)$c['n'];

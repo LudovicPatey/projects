@@ -80,3 +80,18 @@ test('an old extraction nobody takes no longer holds back the other passes', asy
   assert.ok(t, 'an old one nobody takes no longer blocks them');
   assert.deepEqual(t.context.cited_results.map((x) => x.id), [fid]);
 });
+
+// Regression: the AI page lists the last 200 finished tasks. A task queued before them that failed this week was counted in its group
+// ("1 failed") but could not be opened to read why. Every failure of the last 7 days is listed.
+test('a failure of this week is listed even behind 200 newer finished tasks', async () => {
+  const pid = await project('Many tasks');
+  const fid = await cited(pid);
+  const lean = (await app.call(ann, 'POST', `/api/projects/${pid}/ai/tasks`, { kind: 'lean', source_type: 'fact', source_id: fid })).data.id;
+  sql(`UPDATE ai_tasks SET status = 'failed', error_text = 'Lean did not compile: unknown identifier', finished_at = datetime('now') WHERE id = ${lean}`);
+  const rows = Array.from({ length: 210 }, () => `(${pid}, 'bib', 'done', 50, 1, datetime('now'), datetime('now'), datetime('now'))`).join(',');
+  sql(`INSERT INTO ai_tasks (project_id, kind, status, priority, attempts, created_at, updated_at, finished_at) VALUES ${rows}`);
+  const d = (await app.call(ann, 'GET', `/api/projects/${pid}/ai`)).data;
+  const t = d.tasks.find((x) => x.id === lean);
+  assert.ok(t, 'listed');
+  assert.match(t.error_text, /did not compile/);
+});

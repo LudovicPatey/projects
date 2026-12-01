@@ -1,7 +1,7 @@
 {
  "min_version": "1.0.0",
  "client_version": "1.24.0",
- "fingerprint": "b4e06a863a3c96fc9ac96ec945366e56791021f90c9978c320d477036315a836",
+ "fingerprint": "11fb9462217c994bb1f758fe4d359a18e63562290274780585a33248669dd47e",
  "routes": [
   "GET /api/ai/procedures AiTaskController::procedures",
   "GET /api/bib/{id}/pdf BibController::pdf",
@@ -144,7 +144,7 @@
   "AiTaskController::listSql": "6b0e24e4c5b2242aa146df678f7460ac2495279d97db5ac925eb3afadbb51dac",
   "AiTaskController::mayReview": "d3b38a4dc9cfa153838b04bfa863a419cef23ce855beeb9b609591db11df5ac9",
   "AiTaskController::outsideMembers": "cc3591b7eb0175626f375a7097c103fdf6fa0cb20bb44321823ef2b5f5ff8761",
-  "AiTaskController::overview": "3bdd2b78c16a21dc0e2d5d05112e527d96a5c329d48d61e9b7044c270336e721",
+  "AiTaskController::overview": "d63a7874c5c384924c35b5616d3e9ab5228974ecdb3708cb799e53c98f319546",
   "AiTaskController::owned": "eaeaafdd80af0b378ab3fc612d2d975429ff06c90c16db12adaa4fa2f9790d56",
   "AiTaskController::pinRewrite": "b7b396c0a78cd551ed0707e6708900eb4f2173feb05b9755d92ca8e86e080f5a",
   "AiTaskController::postReply": "7e1ded5477bb253e16b5fd57e452eca0a998f6546e0379a857b4e42fa034a347",
@@ -2371,6 +2371,16 @@
     "Procedures::SCHEMAS",
     "Procedures::apply",
     "Procedures::derived"
+   ]
+  },
+  {
+   "date": "2026-12-01",
+   "decision": "compatible",
+   "client_version": "1.24.0",
+   "min_version": "1.0.0",
+   "note": "The AI page lists every failed task of the last 7 days, besides the last 200 finished ones; same fields",
+   "changed": [
+    "AiTaskController::overview"
    ]
   }
  ]
