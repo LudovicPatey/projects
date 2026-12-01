@@ -1902,7 +1902,7 @@ input:focus-visible, select:focus-visible, textarea:focus-visible { outline: non
 .fact-nstate .hover-pop { font-weight: 400; color: var(--text); width: min(460px, 100%); }
 .fact-nstate .notation-uses { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 0; }
 .fact-nstate .notation-uses > b { flex-basis: 100%; font-size: 12px; }
-.fact-sec h4 { display: flex; align-items: center; gap: 8px; }
+.fact-sec h4 { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
 @media (max-width: 640px) {
   .fact-scroll { overflow: visible; }
   .fact-bar { top: 42px; }

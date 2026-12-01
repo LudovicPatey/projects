@@ -67,6 +67,7 @@ export function correctionStep(s, variant = false) {
   if (s.step === 'request' && s.outcome === 'after_gap') return { icon: 'comment', tone: 'warn', who: 'The platform', what: 'Asked for natural corrections: no AI could fix the proof', text: s.text || '' };
   if (s.step === 'request') return { icon: 'comment', tone: 'warn', who, what: variant ? 'Asked for a variant' : 'Asked for a correction', text: s.text || '' };
   if (s.step === 'revise') return { icon: 'edit', tone: 'ai', who, what: { corrected: `Proposed ${s.count || ''} ${noun}${s.count === 1 ? '' : 's'}`.replace('  ', ' '), keep: 'Answered that the statement is right as it is', impossible: variant ? 'Found no variant it could prove' : 'Found no correct statement' }[s.outcome] || 'Answered', text: s.text || '' };
+  if (s.step === 'decide' && s.auto) return { icon: 'check-circle', tone: 'good', who, what: `Applied every accepted statement: ${s.auto} fact${s.auto === 1 ? '' : 's'} waited for this one`, text: s.text || '' };
   if (s.step === 'decide') return { icon: 'check-circle', tone: 'good', who, what: variant ? 'Chose the variants to add' : 'Chose the statements that replace this fact', text: s.text || '' };
   if (s.step === 'note' && s.outcome === 'same_statement') return { icon: 'check-circle', tone: 'good', who: 'The platform', what: 'Added an accepted proof as another proof of this fact', text: s.text || '' };
   if (s.step === 'undo') return { icon: 'restore', tone: 'muted', who, what: variant ? 'Undid the variants' : 'Undid the correction', text: s.text || '' };
@@ -88,7 +89,12 @@ export function correctionView(c) {
   else if (c.state === 'kept' && c.mode === 'gap') st.text = 'Left to people: the reasons are below.';
   const open = c.state === 'revise' || c.state === 'verify';
   const showProposals = ['verify', 'decide', 'disagree'].includes(c.state) || (c.state === 'kept' && asProof);
-  return { ...st, open, waitsForMember: c.state === 'decide', round: open || c.state === 'decide' ? `Round ${c.round} of ${c.rounds}` : `${c.round} round${c.round === 1 ? '' : 's'}`, asked: c.asked_by ? `Asked by ${c.asked_by}` : null,
+  // The facts that rely on this one wait for it: once both AIs accept a statement, the platform applies it (StatementFix::autoDecide).
+  const unblocks = c.unblocks || 0;
+  const waits = unblocks ? { label: `${unblocks} fact${unblocks === 1 ? '' : 's'} wait${unblocks === 1 ? 's' : ''} for it`,
+    hint: `${unblocks} fact${unblocks === 1 ? '' : 's'} rel${unblocks === 1 ? 'ies' : 'y'} on this one, directly or through others. Once both AIs accept a corrected statement, it replaces this fact without waiting for a member, and those facts are checked again against it. A member can undo it.` } : null;
+  if (waits && open) st.text += ` Since ${waits.label.replace(/ for it$/, ' for this one')}, the statements both AIs accept will replace it without waiting for a member.`;
+  return { ...st, open, waits, waitsForMember: c.state === 'decide', round: open || c.state === 'decide' ? `Round ${c.round} of ${c.rounds}` : `${c.round} round${c.round === 1 ? '' : 's'}`, asked: c.asked_by ? `Asked by ${c.asked_by}` : null,
     proposals: showProposals ? (c.proposals || []).map((x, i) => ({ index: i, title: x.title || '', statement: x.statement, fromSource: !!x.from_source, why: x.why || '', check: x.check || '', checkedBy: x.checked_by || null,
       verdict: x.verdict ? { label: PROPOSAL_VERDICT[x.verdict][0], tone: PROPOSAL_VERDICT[x.verdict][1] } : null, accepted: x.verdict === 'correct' && !x.as_proof, asProof: !!x.as_proof })) : [],
     applied: c.state === 'applied', steps: (c.steps || []).map((x) => correctionStep(x, variant)), variant,

@@ -84,7 +84,7 @@ const CorrectionSection = {
   props: { c: Object, chosen: Array },
   emits: ['toggle', 'apply', 'undo'],
   template: `        <section class="fact-sec repair-sec">
-          <h4>{{ c.title }}<span class="count">{{ c.round }}</span><span class="grow"></span><span v-if="c.asked" class="muted small">{{ c.asked }}</span>
+          <h4>{{ c.title }}<span class="count">{{ c.round }}</span><span v-if="c.waits" class="tag amber" :title="c.waits.hint">{{ c.waits.label }}</span><span class="grow"></span><span v-if="c.asked" class="muted small">{{ c.asked }}</span>
             <button v-if="c.applied" class="btn xs" :title="c.variant ? 'Retracts the variants: this fact is not touched, and nothing is deleted' : 'Retracts the new facts and brings this one back: nothing is deleted'" @click="$emit('undo')"><icon name="restore" :size="12"/> Undo</button></h4>
           <p class="repair-state" :class="'t-' + c.tone"><icon :name="c.icon" :size="14"/><span><b>{{ c.head }}.</b> {{ c.reason ? c.reason + ' ' : '' }}{{ c.text }}</span></p>
           <div v-if="c.proposals.length" class="proposals">

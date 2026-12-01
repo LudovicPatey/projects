@@ -1,7 +1,7 @@
 {
  "min_version": "1.0.0",
  "client_version": "1.25.2",
- "fingerprint": "5a482360ec299a77cc1a480d24d9c5a2b826af0157e6aa32b48c255095528e21",
+ "fingerprint": "edd168c56cae32cc8f1b55ef305243aab05b22ed1c69f9b3e86c2dc49223624d",
  "routes": [
   "GET /api/ai/procedures AiTaskController::procedures",
   "GET /api/bib/{id}/pdf BibController::pdf",
@@ -345,6 +345,7 @@
   "FactController::recordReview": "5461fda5a3175a31c33af767d985b501810d82a3c4ee9031287a5cfeccc90933",
   "FactController::replaceDependency": "aa6d45a4bc4c2cb3636e0844800577349360a6a11a416e648ab8fa78cba10dc6",
   "FactController::requireAi": "93402e521b4ce6bcc9fe56d4629494537eef316f6651ed64125cbbf5b6f8217b",
+  "FactController::retractFact": "d61626263e2e7e1c0fb6ab1790882b57518ed9fb278cc7ff974c182c7688ecfd",
   "FactController::review": "f84443351d586a79574ba2f9c7f243081561b2299740b462b2c018b78f48eb64",
   "FactController::reviewProof": "aa15af7bd28e1291d76a15e3e5108446b95d8e974848ba21e9e633f7d41dbbfc",
   "FactController::s": "68061f9d99edae799f19bcd25646539c03f43b5fb6fabb6611cb205203d53c2c",
@@ -355,6 +356,7 @@
   "FactController::sources": "4aa28609590d7e55383c5f8a6aa974c451fca969364011e56c215ed79bb66401",
   "FactController::statedAuthors": "b62474cff190937964c093db9942d8bb3e469f6d37e88951dd1a220d26afab6e",
   "FactController::status": "e2a9f79a8e9d7ec32f1e4e2437490edfeaffdd15bb8283b1def7ab88dfe46da3",
+  "FactController::supersede": "6d32565ba56517a5cac44f75b7de35d7d9412101eeb6392e1c13c1cb382d2604",
   "FactController::supersessions": "cc0eb5d5bd0ddfb2c17a0d06cf4aa364c08f510ccca2b9fba9892604ed07ae88",
   "FactController::update": "9db8280ee0577cca34c3a7cedbc433cb5c5c19a66cde11a30bc48e78313fd7a9",
   "FactController::updateProof": "3e794773da06d349871e3ac7d3e61abb9b284cfd5bd7f0e355c886ab04e1146d",
@@ -624,6 +626,7 @@
   "Relink::mayTake": "66b8552174f59b27417d1fd91f16fbea22e55318d5ae34e70cfd987570bd7581",
   "Relink::needsOld": "68f05c9c84710e08a0eb2d3f15bfc064721c187463e0dfc9fede97752ee31249",
   "Relink::pendingStep": "e6c3109c277451b4a8eda94e89d0eab9d1a4c74ad74936e27781c4032025638a",
+  "Relink::start": "61e2aa6dcce7301ceba28be0c3012c49e236875199373442953dd1088ce8cc23",
   "Sanitizer::MATH": "35bb8463141e35c9b953cff95a90c69c0462b3645a43ab91b159d614d0da1398",
   "Sanitizer::TAGS": "a7026b0f47af6ac00b3bebbd9c1b37faee104cf911e0321ab3cbb69a5e149d91",
   "Sanitizer::clean": "0dc9143af4bbd6abf5b92fcd7e9c24b8004d9ffb928684cd1df11f5bba6ffcb6",
@@ -636,14 +639,17 @@
   "StatementFix::PROPOSALS": "b662322a33f8fd13b8c9ae07d41630aa034dc84a4135a0fc536c8aef5ac1211f",
   "StatementFix::ROUNDS": "f6cc850e045d52bb02de323c143468561810ec8efd5088c766050b87113f6f87",
   "StatementFix::afterGap": "5b0ec107cde6633e0aa9eddee18bfaf202842de447a87c431a981f45f0de11d5",
-  "StatementFix::applyChecks": "94d30899ebae9ac69f03cb54e67c664765f6b2d5a330347dfd91b178f54a4e99",
+  "StatementFix::apply": "addd86bf5c88c2f67f5fd939751d3563a1361cd2fd9b133f3ef95176e153993e",
+  "StatementFix::applyChecks": "20681f6f59168ae31cd7d68283e4f339cbee8b8617e6e83f12db31f3b955938e",
   "StatementFix::applyRevisions": "3e98582805d166931d3b82e06dc7d8da67ae1bd49cc394272e860247b78685da",
   "StatementFix::ask": "0ae68f75b10c17076900ad7449e79c7b8537627fe05e4ce2d850960ad8ec7ef1",
+  "StatementFix::autoDecide": "5ea2682e81d5bac94b61eb6f3414045dc7924dcc9751b7aafe289386c8ea484a",
   "StatementFix::batch": "e17704e8920e0ddf851d7216aced65daaa1f6271654e284282560e0a727fd061",
   "StatementFix::beside": "7da6f7a3275ef57cc88a3f4ecf1db598d701e7c14c9a03d29d24f3f4295ef2fc",
   "StatementFix::context": "7d37614c3e4831a71aacd130f3647024147aace5da535f62b7caed2887bbe44c",
+  "StatementFix::dependents": "3070a3727b759d473e6e06444d869147610126a2b5d21d95b92076c6d07fdc1f",
   "StatementFix::due": "a7cf040d90a24cb03cbd9ff78e736512a21d10e56381bd2985947d9f979e189c",
-  "StatementFix::forFact": "a47f1945c38be4e571a03bbf52dcf1f2419a58d835ccd45b721d8c2685dd4966",
+  "StatementFix::forFact": "209c7842c7e9c92f20e0a5c66542aaf7e11f8310a73fb4420e18646d10b0315d",
   "StatementFix::items": "893d484024003fbc96f79780a71e0e94b1e38b00f0fff5c0fdf7896cf354fcbb",
   "StatementFix::mayTake": "33c294f4c9c6861b7431dafc9c3bef5265cff4be6583c082f0c7e4a24d6a4834",
   "StatementFix::pendingStep": "76a522caf9ff9ca1bc3c55c8d69e03615dfacd8ebab405909fe552a68a050196",
@@ -652,6 +658,7 @@
   "StatementFix::sameAsProofs": "8586b26c5a4bba9d760b7da66fee9c5c3070bbcb92074895a3ae3863498cb7b8",
   "StatementFix::sameStatement": "4f08876f3c6d00b4a0d278e2ced8068baa9caa552f98e7e18448b57791815b8f",
   "StatementFix::startVariant": "93251415143e4e64c0c975fdd2b553fbbff211c7fed5996505e1aec8640a31a5",
+  "StatementFix::unblocks": "8c7392f4908c8d3b46c0895122410d1dadb5b72fc1213c7911abfd5009aed93d",
   "Storage::blob": "cc6d1d260aac49de32e8555af4ac405e514ae954013aeacdf1c0c9f05ec7a183",
   "Storage::pathFor": "acbc7c4f25343e696657ead548c940e801e20b7db92a9799504ee3307f76923e",
   "Storage::root": "5512238a7e4a7be58d28fbf60558d47831693d331151517575643813ff345c45",
@@ -2434,6 +2441,24 @@
     "StatementFix::forFact",
     "+StatementFix::beside",
     "+StatementFix::proved"
+   ]
+  },
+  {
+   "date": "2026-12-01",
+   "decision": "compatible",
+   "client_version": "1.25.2",
+   "min_version": "1.0.0",
+   "note": "Corrections gain an unblocks count read by the web page; accepted corrections that facts wait for are applied by the server; no client request or answer changes",
+   "changed": [
+    "StatementFix::applyChecks",
+    "StatementFix::forFact",
+    "+FactController::retractFact",
+    "+FactController::supersede",
+    "+Relink::start",
+    "+StatementFix::apply",
+    "+StatementFix::autoDecide",
+    "+StatementFix::dependents",
+    "+StatementFix::unblocks"
    ]
   }
  ]

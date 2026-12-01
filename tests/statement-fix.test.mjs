@@ -43,15 +43,14 @@ test('accepted proposals replace the fact as new facts; the old one is supersede
   await answer(t, 'claude-sonnet-5-5', { summary: '', checks: [
     { correction_id: c.correction_id, proposal: 0, verdict: 'correct', explanation: 'As in the source.' },
     { correction_id: c.correction_id, proposal: 1, verdict: 'correct', explanation: 'The proof only uses Sigma^0_2 induction.' }] });
+  // Two facts rely on the lemma and wait for it: no member needs to choose. Every accepted statement replaces it (StatementFix::autoDecide).
   let f = await fact(id.lemma);
-  assert.equal(f.corrections[0].state, 'decide'); assert.equal(f.retracted_at, null, 'nothing changes before a member decides');
-  const view = correctionView(f.corrections[0]);
-  assert.ok(view.waitsForMember); assert.deepEqual(view.proposals.map((x) => [x.fromSource, x.accepted]), [[true, true], [false, true]]);
-  const d = (await app.call(ann, 'GET', `/api/projects/${pid}/dashboard`)).data;
-  assert.ok(d.actions.some((a) => a.kind === 'decide' && a.link.id === id.lemma), 'the overview asks for the decision');
-  assert.equal((await app.call(key, 'POST', `/api/corrections/${c.correction_id}/apply`, { chosen: [0] })).status, 403, 'a person decides');
-  const r = await app.call(ann, 'POST', `/api/corrections/${c.correction_id}/apply`, { chosen: [0, 1] });
-  assert.equal(r.status, 201, JSON.stringify(r.data)); assert.equal(r.data.new_facts.length, 2);
+  assert.equal(f.corrections[0].state, 'applied', 'facts wait for it: applied without a member');
+  const step = f.corrections[0].steps.at(-1);
+  assert.equal(step.person, 'The platform'); assert.equal(step.auto, 2); assert.match(step.text, /2 facts relied on this one/);
+  assert.match(correctionView(f.corrections[0]).steps.at(-1).what, /Applied every accepted statement: 2 facts waited/);
+  assert.equal((await app.call(ann, 'POST', `/api/corrections/${c.correction_id}/apply`, { chosen: [0] })).status, 422, 'nothing left to choose');
+  const r = { data: { new_facts: step.facts } }; assert.equal(r.data.new_facts.length, 2);
   f = await fact(id.lemma);
   assert.ok(f.retracted_at); assert.match(f.retract_reason, /^Superseded by/);
   assert.equal(f.superseded_by.length, 2); assert.equal(f.superseded_by[0].from_source, true);
@@ -80,6 +79,39 @@ test('accepted proposals replace the fact as new facts; the old one is supersede
   const u = await app.call(ann, 'POST', `/api/corrections/${c.correction_id}/undo`, {});
   assert.equal(u.status, 200); assert.equal(u.data.retracted_at, null); assert.equal(u.data.superseded_by.length, 0);
   assert.ok((await fact(src)).retracted_at);
+});
+
+// What a correction unblocks: the facts that rely on its fact, directly or through others. With none, a member still chooses.
+test('a correction nothing waits for is a member’s choice; one that facts wait for says how many', async () => {
+  const pid = await project('Unblocks');
+  const id = await facts(pid, [F('alone'), F('base'), F('mid', ['base']), F('top', ['mid'])]);
+  const settle = async (fid) => {
+    let t = (await claim(pid, 'statement_fix', 'gpt-5.5')).data.task;
+    const cid = t.context.corrections.find((c) => c.fact.fact_id === fid || c.fact_id === fid)?.correction_id ?? t.context.corrections[0].correction_id;
+    await answer(t, 'gpt-5.5', { summary: '', corrections: [{ correction_id: cid, outcome: 'corrected', proposals: [proposals[0]], explanation: 'RCA.' }] });
+    t = (await claim(pid, 'fix_check', 'claude-sonnet-5-5')).data.task;
+    await answer(t, 'claude-sonnet-5-5', { summary: '', checks: [{ correction_id: cid, proposal: 0, verdict: 'correct', explanation: 'Yes.' }] });
+    return cid;
+  };
+  await ask(id.alone);
+  assert.equal((await fact(id.alone)).corrections[0].unblocks, 0); assert.equal(correctionView((await fact(id.alone)).corrections[0]).waits, null);
+  const alone = await settle(id.alone);
+  let f = await fact(id.alone);
+  assert.equal(f.corrections[0].state, 'decide'); assert.equal(f.retracted_at, null, 'nothing waits for it: a member decides');
+  assert.equal((await app.call(key, 'POST', `/api/corrections/${alone}/apply`, { chosen: [0] })).status, 403, 'a person decides');
+  await ask(id.base);
+  f = await fact(id.base);
+  assert.equal(f.corrections[0].unblocks, 2, 'mid directly, top through mid');
+  const v = correctionView(f.corrections[0]);
+  assert.equal(v.waits.label, '2 facts wait for it'); assert.match(v.text, /will replace it without waiting for a member/);
+  await settle(id.base);
+  f = await fact(id.base);
+  assert.equal(f.corrections[0].state, 'applied'); assert.ok(f.retracted_at);
+  const d = (await app.call(ann, 'GET', `/api/projects/${pid}/dashboard`)).data;
+  assert.ok(d.actions.some((a) => a.kind === 'decide' && a.link.id === id.alone), 'the overview asks for the decision');
+  assert.ok(!d.actions.some((a) => a.kind === 'decide' && a.link.id === id.base), 'not for the one applied');
+  const n = (await app.call(ann, 'GET', '/api/notifications')).data;
+  assert.ok(JSON.stringify(n).includes('Your correction was applied'), 'the member who asked is told');
 });
 
 test('the AIs may keep the statement, or disagree until the rounds run out; nothing changes the fact', async () => {
@@ -121,8 +153,7 @@ test('a fact whose repaired proof was accepted keeps that proof when a correctio
   await answer(t, 'gpt-5.5', { summary: '', corrections: [{ correction_id: c.correction_id, outcome: 'corrected', proposals: [proposals[0]], explanation: 'RCA.' }] });
   t = (await claim(pid, 'fix_check', 'claude-sonnet-5-5')).data.task;
   await answer(t, 'claude-sonnet-5-5', { summary: '', checks: [{ correction_id: c.correction_id, proposal: 0, verdict: 'correct', explanation: 'Yes.' }] });
-  const r = await app.call(ann, 'POST', `/api/corrections/${c.correction_id}/apply`, { chosen: [0] });
-  const nf = r.data.new_facts[0];
+  const nf = (await fact(id.base)).corrections[0].steps.at(-1).facts[0]; // applied without a member: a fact waits for it
   t = (await claim(pid, 'relink', 'gpt-5.5')).data.task;
   assert.match(t.context.relinks[0].fact.proof, /Claim 3.6 proved/, 'the reader reads the proof that holds');
   const rid = t.context.relinks[0].relink_id;
@@ -201,7 +232,7 @@ test('a relink that needed the old statement starts a repair even when its check
   await answer(t, 'gpt-5.5', { summary: '', corrections: [{ correction_id: c.correction_id, outcome: 'corrected', proposals: [proposals[0]], explanation: '.' }] });
   t = (await claim(pid, 'fix_check', 'claude-sonnet-5-5')).data.task;
   await answer(t, 'claude-sonnet-5-5', { summary: '', checks: [{ correction_id: c.correction_id, proposal: 0, verdict: 'correct', explanation: 'Yes.' }] });
-  assert.equal((await app.call(ann, 'POST', `/api/corrections/${c.correction_id}/apply`, { chosen: [0] })).status, 201);
+  assert.equal((await fact(id.lemma)).corrections[0].state, 'applied', 'a fact waits for it: applied without a member');
   t = (await claim(pid, 'relink', 'gpt-5.5')).data.task;
   await answer(t, 'gpt-5.5', { summary: '', relinks: [{ relink_id: t.context.relinks[0].relink_id, outcome: 'needs_old', new_fact_id: null, explanation: 'Step 3 uses the old base system.' }] });
   t = (await claim(pid, 'relink_check', 'claude-opus-5-5')).data.task;

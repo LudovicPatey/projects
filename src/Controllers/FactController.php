@@ -753,7 +753,7 @@ final class FactController
      * @param list<array{title: string, statement: string, proof: string, model: ?string, user: ?int, seconds: mixed, from_source: bool}> $variants
      * @return list<int> the new facts
      */
-    public static function supersede(int $oldId, array $variants, ?int $correctionId, string $why, bool $retire = true): array
+    public static function supersede(int $oldId, array $variants, ?int $correctionId, string $why, bool $retire = true, ?int $by = null): array
     {
         $f = Db::one('SELECT * FROM facts WHERE id = ? AND deleted_at IS NULL', [$oldId]);
         if (!$f || $f['retracted_at'] !== null) throw new HttpError(422, 'This fact is retracted already.');
@@ -782,13 +782,13 @@ final class FactController
                 $now = Db::now();
                 $id = Db::insert('facts', ['project_id' => $pid, 'label' => self::label($pid, '', $f['kind'], $title, null), 'kind' => $f['kind'], 'title' => $title,
                     'origin' => $prov['origin'], 'proof_origin' => $prov['proof_origin'], 'labels_json' => $f['labels_json'], 'method' => $method, 'tool' => $f['tool'],
-                    'ai_model' => $v['model'], 'topics_json' => $f['topics_json'], 'created_by' => Auth::id(), 'created_at' => $now, 'updated_at' => $now]);
+                    'ai_model' => $v['model'], 'topics_json' => $f['topics_json'], 'created_by' => $by ?? Auth::id(), 'created_at' => $now, 'updated_at' => $now]);
                 self::insertRevision($id, 1, $content, $deps, $prov, ($relation === 'variant' ? "A variant of {$f['label']}, asked by a member: " : "Supersedes {$f['label']}, whose statement was wrong: ") . mb_substr($why, 0, 1000), $extra, $srcs);
                 self::setDeps($id, $deps);
                 self::notifyMentions($pid, $id, $content);
                 Activity::touch($pid, 'fact', $id, 'created');
                 Db::insert('fact_supersessions', ['project_id' => $pid, 'old_fact_id' => $oldId, 'new_fact_id' => $id, 'correction_id' => $correctionId,
-                    'from_source' => $v['from_source'] ? 1 : 0, 'relation' => $relation, 'created_by' => Auth::id(), 'created_at' => $now]);
+                    'from_source' => $v['from_source'] ? 1 : 0, 'relation' => $relation, 'created_by' => $by ?? Auth::id(), 'created_at' => $now]);
                 $ids[] = $id;
             }
         });

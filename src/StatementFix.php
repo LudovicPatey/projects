@@ -255,7 +255,8 @@ final class StatementFix
                 'steps_json' => json_encode($steps), 'updated_at' => Db::now()], 'id = :id', ['id' => $id]);
             Activity::touch((int)$r['project_id'], 'fact', (int)$r['fact_id'], 'correction', $id);
             if ($state === 'revise') self::queue((int)$r['project_id'], 'revise');
-            if ($state === 'decide' && $r['asked_by'] && Access::isMember((int)$r['project_id'], (int)$r['asked_by'])) {
+            if ($state === 'decide' && self::autoDecide((int)$id)) $state = 'applied';
+            elseif ($state === 'decide' && $r['asked_by'] && Access::isMember((int)$r['project_id'], (int)$r['asked_by'])) {
                 Notify::send((int)$r['asked_by'], (int)$r['project_id'], 'fact_correction', ['link' => ['view' => 'facts', 'id' => (int)$r['fact_id']], 'excerpt' => count($accepted) . ' corrected statement' . (count($accepted) === 1 ? '' : 's') . ' accepted by both AIs: choose which replace the fact']);
             }
             $facts[] = (int)$r['fact_id']; $said[] = $state;
@@ -328,6 +329,17 @@ final class StatementFix
         Access::member((int)$r['project_id']);
         if ($r['state'] !== 'decide') throw new HttpError(422, 'This correction is not waiting for a decision.');
         $p = json_decode((string)$r['proposal_json'], true) ?: ['proposals' => []];
+        return self::apply($r, $p, $chosen, (string)Db::value('SELECT name FROM users WHERE id = ?', [$by]), $by);
+    }
+
+    /**
+     * Applies the chosen proposals: added beside the fact (a variant, or a correction made unnecessary by a fixed proof), or replacing
+     * it, with each fact that rested on it checked again (Relink). `$auto`: how many facts relied on it, when the platform chose.
+     * @return list<int> the new facts
+     */
+    private static function apply(array $r, array $p, array $chosen, string $who, int $by, int $auto = 0): array
+    {
+        $id = (int)$r['id'];
         $variants = [];
         foreach (array_unique(array_map('intval', $chosen)) as $i) {
             $x = $p['proposals'][$i] ?? null;
@@ -339,13 +351,69 @@ final class StatementFix
         $request = json_decode((string)$r['steps_json'], true)[0]['text'] ?? '';
         $variant = self::beside($r, $p);
         if ($variant) { $p['beside'] = true; Db::update('proof_repairs', ['proposal_json' => json_encode($p)], 'id = :id', ['id' => $id]); }
-        $ids = FactController::supersede((int)$r['fact_id'], $variants, $id, $request, !$variant);
-        $who = (string)Db::value('SELECT name FROM users WHERE id = ?', [$by]);
+        $ids = FactController::supersede((int)$r['fact_id'], $variants, $id, $request, !$variant, $by);
         $steps = json_decode((string)$r['steps_json'], true) ?: [];
-        $steps[] = ['step' => 'decide', 'person' => $who, 'text' => $variant ? count($ids) . ' variant' . (count($ids) === 1 ? '' : 's') . ' added beside this fact.' : count($ids) . ' new fact' . (count($ids) === 1 ? '' : 's') . ' replace this one.', 'facts' => $ids, 'at' => Db::now()];
+        $n = count($ids) . ($variant ? ' variant' . (count($ids) === 1 ? '' : 's') . ' added beside this fact.' : ' new fact' . (count($ids) === 1 ? '' : 's') . ' replace this one.');
+        if ($auto) $n .= " Chosen by the platform: every statement both AIs accepted, since $auto fact" . ($auto === 1 ? '' : 's') . ' relied on this one and waited for it. A member can undo it.';
+        $steps[] = ['step' => 'decide', 'person' => $who, 'auto' => $auto ?: null, 'text' => $n, 'facts' => $ids, 'at' => Db::now()];
         Db::update('proof_repairs', ['state' => 'applied', 'steps_json' => json_encode($steps), 'updated_at' => Db::now()], 'id = :id', ['id' => $id]);
         if (!$variant) Relink::start((int)$r['fact_id'], $ids); // a variant leaves this fact, and what relies on it, as they are
         return $ids;
+    }
+
+    /**
+     * The facts that rely on this one, directly or through others, and are current. While its statement is wrong, or its proof has a
+     * gap nobody could fix, they wait for it: a correction that replaces it lets each of them be checked again.
+     * @return list<int>
+     */
+    public static function dependents(int $fid): array
+    {
+        $seen = []; $front = [$fid];
+        while ($front && count($seen) < 5000) {
+            $in = implode(',', array_map('intval', $front));
+            $next = array_map(fn($x) => (int)$x['fact_id'], Db::all("SELECT DISTINCT d.fact_id FROM fact_deps d JOIN facts f ON f.id = d.fact_id AND f.deleted_at IS NULL AND f.retracted_at IS NULL WHERE d.depends_on_id IN ($in)"));
+            $front = array_values(array_filter(array_unique($next), fn($x) => $x !== $fid && !isset($seen[$x])));
+            foreach ($front as $x) $seen[$x] = true;
+        }
+        return array_keys($seen);
+    }
+
+    /** How many facts a correction lets go on: those that rely on the fact it replaces. A variant replaces nothing. */
+    public static function unblocks(array $r, array $p): int
+    {
+        return self::beside($r, $p) ? 0 : count(self::dependents((int)$r['fact_id']));
+    }
+
+    /**
+     * A correction both AIs agree on, that facts wait for, needs no member: the platform applies every accepted statement, and the
+     * facts that relied on the old one are checked again against them. A member can undo it. Corrections that nothing waits for, and
+     * variants, are still a member's choice. @return bool whether it was applied
+     */
+    public static function autoDecide(int $id): bool
+    {
+        $r = Db::one("SELECT * FROM proof_repairs WHERE id = ? AND kind = 'statement' AND state = 'decide'", [$id]);
+        if (!$r) return false;
+        $f = Db::one('SELECT current_revision FROM facts WHERE id = ? AND deleted_at IS NULL AND retracted_at IS NULL', [$r['fact_id']]);
+        if (!$f || (int)$f['current_revision'] !== (int)$r['revision_no']) return false;
+        $p = json_decode((string)$r['proposal_json'], true) ?: ['proposals' => []];
+        $waiting = self::unblocks($r, $p);
+        if (!$waiting) return false;
+        $chosen = array_keys(array_filter($p['proposals'] ?? [], fn($x) => ($x['verdict'] ?? '') === 'correct' && empty($x['as_proof'])));
+        if (!$chosen) return false;
+        $by = (int)($p['user'] ?? 0) ?: (int)($r['asked_by'] ?? 0) ?: (int)Db::value('SELECT created_by FROM projects WHERE id = ?', [$r['project_id']]);
+        self::apply($r, $p, $chosen, 'The platform', $by, $waiting);
+        if ($r['asked_by'] && Access::isMember((int)$r['project_id'], (int)$r['asked_by'])) {
+            Notify::send((int)$r['asked_by'], (int)$r['project_id'], 'fact_correction', ['link' => ['view' => 'facts', 'id' => (int)$r['fact_id']], 'excerpt' => "Your correction was applied: both AIs accepted it and $waiting fact" . ($waiting === 1 ? '' : 's') . ' relied on this one. You can undo it.']);
+        }
+        return true;
+    }
+
+    /** Corrections waiting for a member that facts wait for are applied, once. Idempotent. */
+    public static function autoDecideAll(): int
+    {
+        $n = 0;
+        foreach (Db::all("SELECT id FROM proof_repairs WHERE kind = 'statement' AND state = 'decide'") as $r) if (self::autoDecide((int)$r['id'])) $n++;
+        return $n;
     }
 
     /** A member undoes an applied correction: the new facts are retracted and the old one comes back. Nothing is deleted. */
@@ -397,7 +465,7 @@ final class StatementFix
             return ['id' => (int)$r['id'], 'state' => $r['state'], 'round' => (int)$r['round'], 'rounds' => self::ROUNDS, 'revision_no' => (int)$r['revision_no'],
                 'asked_by' => $r['asked_by'] ? (string)Db::value('SELECT name FROM users WHERE id = ?', [$r['asked_by']]) : null,
                 'proposals' => array_map(fn($x) => array_intersect_key($x, array_flip(['title', 'statement', 'proof', 'from_source', 'why', 'verdict', 'check', 'checked_by', 'as_proof'])), $p['proposals'] ?? []),
-                'mode' => $p['mode'] ?? 'correction', 'beside' => self::beside($r, $p), 'by' => $p['model'] ?? null, 'steps' => json_decode((string)$r['steps_json'], true) ?: [], 'updated_at' => $r['updated_at']];
+                'mode' => $p['mode'] ?? 'correction', 'beside' => self::beside($r, $p), 'unblocks' => in_array($r['state'], ['applied', 'undone', 'closed'], true) ? 0 : self::unblocks($r, $p), 'by' => $p['model'] ?? null, 'steps' => json_decode((string)$r['steps_json'], true) ?: [], 'updated_at' => $r['updated_at']];
         }, Db::all("SELECT * FROM proof_repairs WHERE kind = 'statement' AND fact_id = ? ORDER BY id DESC LIMIT 5", [$fid]));
     }
 

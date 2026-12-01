@@ -313,6 +313,7 @@ final class Db
         \App\Relink::counterexampleDeps();
         \App\Relink::needsOldRepairs();
         \App\StatementFix::afterGaps();
+        \App\StatementFix::autoDecideAll(); // corrections that facts wait for no longer wait for a member
         // Existing AI content is attributed to the owner who issued the agent's token, or to its author.
         foreach (['messages' => 'author_id', 'comments' => 'author_id', 'bib_entries' => 'created_by', 'document_versions' => 'uploaded_by',
                   'fact_revisions' => 'author_id', 'fact_reviews' => 'reviewer_id', 'fact_lean' => 'created_by'] as $t => $col) {
