@@ -8,7 +8,7 @@ import { REF_TYPES, activityVerb, refHref, statusInfo } from './references.js';
 // Fixed colors per status, so that a state looks the same on every page. Each is always labelled.
 export const QUESTION_SEGMENTS = [['solved', 'Solved', '#0d9488'], ['refuted', 'Refuted', '#b42318'], ['partial', 'Partial', '#d97706'], ['active', 'In progress', '#4f46e5'], ['open', 'Open', '#98a2b3'], ['abandoned', 'Abandoned', '#d0d5dd']];
 export const STRATEGY_SEGMENTS = [['succeeded', 'Succeeded', '#0d9488'], ['failed', 'Failed', '#b42318'], ['blocked', 'Blocked', '#d97706'], ['active', 'Being tried', '#4f46e5'], ['idea', 'Idea', '#98a2b3'], ['abandoned', 'Abandoned', '#d0d5dd']];
-export const FACT_SEGMENTS = [['double_checked', 'Human + AI', '#0d9488'], ['human_checked', 'Human-checked', '#2dd4bf'], ['accepted', 'Citation accepted', '#5eead4'], ['ai_checked', 'AI-checked', '#4f46e5'], ['source_confirmed', 'Source confirmed', '#a5b4fc'], ['unchecked', 'Unchecked', '#98a2b3'], ['proof_disputed', 'Proof disputed', '#d97706'], ['disputed', 'Disputed', '#b42318'], ['retracted', 'Retracted', '#d0d5dd']];
+export const FACT_SEGMENTS = [['double_checked', 'Human + AI', '#0d9488'], ['human_checked', 'Human-checked', '#2dd4bf'], ['accepted', 'Citation accepted', '#5eead4'], ['ai_checked', 'AI-checked', '#4f46e5'], ['source_confirmed', 'Source confirmed', '#a5b4fc'], ['unchecked', 'Unchecked', '#98a2b3'], ['conjecture', 'Conjecture', '#c4b5fd'], ['proof_disputed', 'Proof disputed', '#d97706'], ['disputed', 'Disputed', '#b42318'], ['retracted', 'Retracted', '#d0d5dd']];
 export const PROOF_SEGMENTS = [['human', 'Human proof', '#0d9488'], ['mixed', 'Human + AI', '#2dd4bf'], ['ai', 'AI proof', '#4f46e5'], ['none', 'No proof', '#98a2b3']];
 
 /** How an item is named in a list: a fact by its title, its key on hover; anything else by its usual name. */
@@ -20,6 +20,7 @@ const ACTIONS = {
   ratify: { icon: 'check-circle', tone: 'warn', label: 'To ratify', text: 'An answer awaits a human decision' },
   disputed: { icon: 'x', tone: 'bad', label: 'Disputed', text: 'No AI is repairing it: settle it' },
   disputed_more: { icon: 'x', tone: 'bad', label: 'Disputed', text: 'Opens the list of disputed facts; those an AI is repairing say so on their page' },
+  missing_pdfs: { icon: 'upload', tone: 'warn', label: 'PDFs to add', text: 'An AI could not read the works these cited results come from: upload their PDFs on the Bibliography page, and they are checked again' },
   decide_more: { icon: 'users', tone: 'warn', label: 'To choose', text: 'Corrected statements both AIs accept wait for your choice on each fact' },
   ai_question: { icon: 'comment', tone: 'warn', label: 'The AI asks', text: 'A choice it could not settle from the text' },
   review: { icon: 'graph', tone: 'info', label: 'To verify', text: 'No check from you yet' },

@@ -230,6 +230,8 @@ final class FactController
             if ($f['basis'] === 'cited') $f['status'] = FactBasis::citedStatus($f['retracted_at'], $reviews[$id] ?? [], $checks[$id] ?? [], $f['ai_model']);
             $f['source_verdict'] = $f['basis'] === 'cited' ? FactBasis::sourceVerdict($checks[$id] ?? [], $f['ai_model']) : null;
             if ($f['display_kind'] === 'definition' && !in_array($f['status'], ['retracted', 'disputed'], true)) $f['status'] = 'definition';
+            // A conjecture is open by definition: it is shown as one, never as a result waiting for a check, and nothing builds on it.
+            if ($f['display_kind'] === 'conjecture' && !in_array($f['status'], ['retracted', 'disputed'], true)) $f['status'] = 'conjecture';
             $f['outside_refs'] = $f['basis'] === 'proved' ? FactBasis::outsideRefs($f['proof_html'], $f['external_refs_json']) : [];
             unset($f['statement_html'], $f['proof_html'], $f['external_refs_json']);
             $f['deps'] = [];
@@ -247,6 +249,7 @@ final class FactController
         // Propagate along dependents, weakest first, so that 'broken' takes precedence. A cited result nobody accepted is unchecked.
         // A proof that uses an outside result directly makes what relies on it incomplete: no review of the chain can settle it.
         self::mark($byId, fn($f) => in_array($f['status'], ['unchecked', 'source_confirmed'], true), 'unchecked');
+        self::mark($byId, fn($f) => $f['status'] === 'conjecture', 'conjectural'); // a proof that uses a conjecture proves nothing yet
         self::mark($byId, fn($f) => $f['incomplete'], 'incomplete');
         self::mark($byId, fn($f) => $f['status'] === 'proof_disputed', 'unproved');
         self::mark($byId, fn($f) => in_array($f['status'], ['disputed', 'retracted'], true), 'broken');
@@ -290,7 +293,8 @@ final class FactController
             if (isset($usable[$id])) return $usable[$id];
             if (isset($seen[$id]) || !isset($byId[$id])) return false;
             $f = $byId[$id];
-            if ($f['basis'] === 'cited') $good = FactBasis::citedUsable($f['status'], $f['source_verdict'] ?? null);
+            if ($f['status'] === 'conjecture') $good = false; // a proof search may try to prove it, never build on it
+            elseif ($f['basis'] === 'cited') $good = FactBasis::citedUsable($f['status'], $f['source_verdict'] ?? null);
             else {
                 $checked = ($f['review_counts']['correct'] ?? 0) > 0 && !in_array($f['status'], ['disputed', 'proof_disputed', 'retracted'], true);
                 $good = (in_array($f['status'], self::ESTABLISHED, true) || $checked) && !$f['incomplete'];

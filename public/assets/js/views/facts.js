@@ -27,6 +27,7 @@ const CHAIN = {
   unproved: 'Depends on a result whose proof is disputed',
   unchecked: 'Depends on an unchecked fact or a citation nobody accepted',
   incomplete: 'Depends on a proof that still uses an outside result directly',
+  conjectural: 'Depends on a conjecture: its proof proves nothing until the conjecture is proved',
 };
 const SOURCE_CHECK = { confirmed: ['The source states it', 'green'], differs: ['The source states something different', 'amber'], not_found: ['Not found in the source', 'amber'], unreadable: ['The source could not be read', ''] };
 
@@ -367,6 +368,7 @@ export const FactsView = {
         <p v-if="fact.supersedes?.length" class="fact-note"><icon name="link" :size="13"/><span>Corrects <template v-for="(x, i) in fact.supersedes" :key="x.id"><a :href="factLink(x.id)" :title="x.label"><math-text :text="x.title"/></a><template v-if="i < fact.supersedes.length - 1">, </template></template>, whose statement was wrong.</span></p>
         <p v-if="fact.merged_from" class="fact-note"><icon name="layers" :size="13"/><span>{{ fact.merged_from }} was merged into this fact, as the same result.</span></p>
         <p v-else-if="mergedHere.length" class="fact-note"><icon name="layers" :size="13"/><span>{{ mergedHere.map((h) => h.other_label).join(', ') }} {{ mergedHere.length > 1 ? 'were' : 'was' }} merged into this fact, as the same result. <button class="link-btn" @click="openTab('trace')">History</button></span></p>
+        <p v-if="fact.status === 'conjecture'" class="fact-note t-info"><icon name="lightbulb" :size="13"/><span>A conjecture: an open statement, not a result. It is not checked like one, and no proof search builds on it; a proof search may try to prove it. Once proved, record it as a theorem or lemma.</span></p>
         <p v-if="fact.status === 'definition'" class="fact-note t-info"><icon name="book" :size="13"/><span>A definition: it belongs to the project notation, and it is not checked like a result. <button class="link-btn" @click="setMode('notation')">Open the notation</button></span></p>
         <ai-pending compact :items="fact.ai_pending" :questions="fact.ai_questions"/>
         <div class="fact-topics"><icon name="tag" :size="13"/>
@@ -731,7 +733,7 @@ export const FactsView = {
     </form>
   </modal>
 </div>`,
-  created() { this.graphViews = GRAPH_VIEWS; this.proofStates = PROOF_STATE; this.basis = BASIS; this.covers = COVERS; this.statuses = STATUS; this.verdicts = VERDICTS; this.leanLabels = LEAN; this.chainLabels = CHAIN; this.chainShort = { broken: 'Rests on a disputed fact', unproved: 'Rests on a disputed proof', unchecked: 'Rests on unchecked facts', incomplete: 'Rests on an outside result' }; this.sourceChecks = SOURCE_CHECK; this.confidenceLabels = CONFIDENCE; this.citedVerdicts = { correct: 'Source states it', gap: 'Not as written', incorrect: 'Result is false' }; },
+  created() { this.graphViews = GRAPH_VIEWS; this.proofStates = PROOF_STATE; this.basis = BASIS; this.covers = COVERS; this.statuses = STATUS; this.verdicts = VERDICTS; this.leanLabels = LEAN; this.chainLabels = CHAIN; this.chainShort = { broken: 'Rests on a disputed fact', unproved: 'Rests on a disputed proof', unchecked: 'Rests on unchecked facts', incomplete: 'Rests on an outside result', conjectural: 'Rests on a conjecture' }; this.sourceChecks = SOURCE_CHECK; this.confidenceLabels = CONFIDENCE; this.citedVerdicts = { correct: 'Source states it', gap: 'Not as written', incorrect: 'Result is false' }; },
   methods: {
     factTitle, texLine, kindOf, kindLabel, stance, asMath, checkedByAi,
     jumpProof(id) { this.$el.querySelector?.(`[data-proof="${id}"]`)?.scrollIntoView({ block: 'start', behavior: 'smooth' }); },

@@ -151,6 +151,12 @@ final class DashboardController
             $more = count($decide) - 3;
             $out[] = ['kind' => 'decide_more', 'ref' => 'facts:decide', 'title' => "$more other fact" . ($more === 1 ? '' : 's') . ' with corrected statements to choose', 'link' => ['view' => 'facts', 'query' => ['status' => 'disputed']]];
         }
+        // PDFs that cited results wait for: an AI could not read the work they come from (SourcesController).
+        $missing = SourcesController::list($pid);
+        if ($missing['count']) {
+            $n = count($missing['works']); $u = count($missing['unassigned']);
+            $out[] = ['kind' => 'missing_pdfs', 'ref' => 'bib:missing', 'title' => implode('; ', array_filter([$n ? "$n work" . ($n === 1 ? '' : 's') . ' to upload as PDF' : '', $u ? "$u cited result" . ($u === 1 ? '' : 's') . ' whose work to name' : ''])), 'link' => ['view' => 'bib']];
+        }
         // Questions an AI asked people: a choice it could not settle from the text. Two at most, the latest first.
         foreach (array_slice(FactController::aiQuestions($pid), 0, 2) as $q) {
             $out[] = ['kind' => 'ai_question', 'ref' => 'fact:' . $q['fact_id'], 'title' => $q['title'], 'code' => $q['label'], 'link' => ['view' => 'facts', 'id' => $q['fact_id']]];

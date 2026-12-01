@@ -4,7 +4,7 @@ declare(strict_types=1);
 require __DIR__ . '/../src/bootstrap.php';
 
 use App\{Auth, Config, HttpError, Request, Response};
-use App\Controllers\{AgentController, AiTaskController, AuthController, BibController, ChatController, CommentController, ConsolidationController, ConversationController, DashboardController,
+use App\Controllers\{AgentController, AiTaskController, AuthController, BibController, ChatController, CommentController, SourcesController, ConsolidationController, ConversationController, DashboardController,
     DocumentController, ExportController, FactController, FeedbackController, HelpController, KeyController, AdminController, AuditController, JoinController, NotationController, NotificationController, ProjectController, ProverController, QuestionController, ReferenceController, SearchController};
 
 $routes = [
@@ -79,6 +79,8 @@ $routes = [
     ['PATCH',  '/api/bib/{id}',                           [BibController::class, 'update']],
     ['DELETE', '/api/bib/{id}',                           [BibController::class, 'delete']],
     ['POST',   '/api/bib/{id}/pdf',                       [BibController::class, 'uploadPdf']],
+    ['GET',    '/api/projects/{id}/missing-sources',      [SourcesController::class, 'missing']],
+    ['POST',   '/api/facts/{id}/cited-work',              [SourcesController::class, 'setWork']],
     ['DELETE', '/api/bib/{id}/pdf',                       [BibController::class, 'removePdf']],
     ['GET',    '/api/bib/{id}/pdf',                       [BibController::class, 'pdf']],
     // documents (files)
@@ -177,6 +179,8 @@ $routes = [
     ['GET',    '/api/audit/questions',                    [AuditController::class, 'questions'], false],
     ['GET',    '/api/audit/decisions',                    [AuditController::class, 'decisions'], false],
     ['GET',    '/api/audit/sources',                      [AuditController::class, 'sources'], false],
+    ['GET',    '/api/audit/health',                       [AuditController::class, 'health'], false],
+    ['GET',    '/api/projects/{id}/health',               [ProjectController::class, 'health']],
     ['GET',    '/api/audit/prover',                       [AuditController::class, 'prover'], false],
     ['GET',    '/api/audit/journal',                      [AuditController::class, 'journal'], false],
     ['GET',    '/api/projects/{id}/admin/preview',        [AdminController::class, 'preview']],

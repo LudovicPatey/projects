@@ -89,6 +89,14 @@ final class ProjectController
              WHERE pm.project_id = ? ORDER BY u.name', [\App\Presence::since(), $projectId]);
     }
 
+    /** For the owners: work that waits for a step that will never come, and what waits for people or a client (src/Health.php). */
+    public static function health(Request $r): never
+    {
+        $id = $r->int('id');
+        Access::owner($id);
+        Response::json(\App\Health::report($id));
+    }
+
     public static function update(Request $r): never
     {
         $id = $r->int('id');

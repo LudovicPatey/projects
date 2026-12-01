@@ -43,6 +43,7 @@ return [
     'feedback_admins' => [],
 
     // Optional: maintenance sweeps (src/Sweeps.php). Upkeep starts once a project has had no new fact for quiet_minutes,
-    // and each kind runs at most every so many hours. consolidate_hours = 0: consolidate only after extractions.
+    // and each kind runs at most every so many hours. consolidate_hours = 0: consolidate only after extractions. A waiting extraction
+    // holds them back only for extract_wait_hours (6): one no client takes does not stop them for good.
     // 'sweeps' => ['quiet_minutes' => 30, 'check_minutes' => 5, 'rewrite_hours' => 1, 'source_hours' => 1, 'consolidate_hours' => 24],
 ];

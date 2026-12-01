@@ -595,6 +595,16 @@ CREATE TABLE IF NOT EXISTS fact_ref_links (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- An AI reads the source of a cited result and says whether it states it. This is evidence, never an acceptance.
+-- The work a cited result comes from, when it was found quoted in another paper: its source check reads that work's PDF first.
+CREATE TABLE IF NOT EXISTS fact_cited_works (
+  fact_id INT UNSIGNED NOT NULL PRIMARY KEY,
+  bib_id INT UNSIGNED NOT NULL,
+  set_by INT UNSIGNED NOT NULL,
+  created_at DATETIME NOT NULL,
+  FOREIGN KEY (fact_id) REFERENCES facts(id) ON DELETE CASCADE,
+  FOREIGN KEY (bib_id) REFERENCES bib_entries(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 CREATE TABLE IF NOT EXISTS fact_source_checks (
   id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
   fact_id INT UNSIGNED NOT NULL,
@@ -602,6 +612,7 @@ CREATE TABLE IF NOT EXISTS fact_source_checks (
   verdict VARCHAR(10) NOT NULL,           -- 'confirmed' | 'differs' | 'not_found' | 'unreadable' (the AI could not read the source)
   body_html MEDIUMTEXT NULL,
   had_source TINYINT(1) NULL,             -- the AI had the text of the source (a project file or the PDF of the reference); null: not recorded
+  read_source VARCHAR(30) NULL,           -- what it read: 'document:ID' or 'bib:ID' (src/Controllers/SourcesController.php)
   doubt_text TEXT NULL,                   -- what a person should check, when the verdict rests on what the AI could not read or decide
   ai_model VARCHAR(120) NULL,
   ai_user_id INT UNSIGNED NULL,

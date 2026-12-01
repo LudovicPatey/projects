@@ -11,6 +11,7 @@ export const STATUS_BADGE = {
   accepted: { icon: 'check-circle', tone: 'good', label: 'Citation accepted', title: 'Cited result accepted: a person read the source.' },
   source_confirmed: { icon: 'book', tone: 'ai', label: 'Source confirmed by AI', title: 'An AI found it stated in its source; no person has checked it yet.' },
   definition: { icon: 'book', tone: 'muted', label: 'Definition', title: 'A definition: part of the notation, not checked like a result.' },
+  conjecture: { icon: 'lightbulb', tone: 'info', label: 'Conjecture', title: 'A conjecture: open, not a result. Nothing may build on it until it is proved; a proof search may try to prove it.' },
   proof_disputed: { icon: 'x', tone: 'warn', label: 'Proof disputed', title: 'Proof disputed: the result is accepted, but its proof has a gap or an error.' },
   disputed: { icon: 'x', tone: 'bad', label: 'Disputed', title: 'Disputed: someone found it wrong. Settle it before relying on it.' },
   retracted: { icon: 'trash', tone: 'bad', label: 'Retracted', title: 'Retracted: withdrawn; what relies on it is flagged.' },

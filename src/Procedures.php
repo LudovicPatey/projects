@@ -760,7 +760,8 @@ TXT,
             'body_html' => $text !== '' ? Sanitizer::clean(Sanitizer::textToHtml($text, (int)$f['project_id']))['html'] : null, 'ai_model' => $model,
             'checked_by' => Auth::id(), 'task_id' => (int)$t['id'], 'created_at' => Db::now(), 'doubt_text' => mb_substr(trim((string)($answer['doubt'] ?? '')), 0, 2000) ?: null,
             // Whether the AI had the text of the source: a check made blind is made again once the source can be read.
-            'had_source' => $t['had_source'] ?? (isset($t['kind']) && AiTaskController::sourceCheckDocument($t) ? 1 : 0)]);
+            'had_source' => $t['had_source'] ?? (isset($t['kind']) && AiTaskController::sourceCheckDocument($t) ? 1 : 0),
+            'read_source' => ($s = AiTaskController::checkSource($fid)) && ($t['had_source'] ?? 1) ? $s[0] . ':' . $s[1] : null]);
         Activity::touch((int)$f['project_id'], 'fact', $fid, 'updated');
         $said = ['confirmed' => 'The source states it', 'differs' => 'The source states something different', 'not_found' => 'The result was not found in the source', 'unreadable' => 'The source could not be read'][$answer['verdict']];
         return ['summary' => trim("$said. " . trim((string)$answer['summary'])), 'fact_ids' => [$fid]];

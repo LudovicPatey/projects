@@ -6,6 +6,71 @@ import { bibBadges } from '../fact-badges.js';
 
 const TYPES = ['article', 'inproceedings', 'book', 'incollection', 'phdthesis', 'mastersthesis', 'techreport', 'misc', 'unpublished'];
 
+/**
+ * The PDFs cited results wait for (src/Controllers/SourcesController.php): the works whose PDF would let an AI check them, with an
+ * upload button each, and the results whose work nobody named yet, with the entries their authors' names suggest.
+ */
+export const MissingPdfs = {
+  props: { pid: Number },
+  emits: ['changed'],
+  data() { return { d: null, busy: null, entries: [] }; },
+  mounted() { this.load(); },
+  computed: {
+    options() { return [...this.entries].sort((a, b) => String(a.authors).localeCompare(String(b.authors))); },
+  },
+  methods: {
+    link,
+    async load() {
+      try { [this.d, this.entries] = await Promise.all([api.get(`api/projects/${this.pid}/missing-sources`), api.get(`api/projects/${this.pid}/bib`).then((r) => r.entries)]); } catch { /* shown empty */ }
+    },
+    entry(id) { return this.entries.find((e) => e.id === id); },
+    author(e) { return e ? `${String(e.authors || '').split(/,| and /)[0].trim().split(' ').pop()} ${e.year || ''}`.trim() : ''; },
+    short(e) { return e ? `${this.author(e)} · ${e.title}` : ''; },
+    async upload(w, ev) {
+      const file = ev.target.files[0]; ev.target.value = ''; if (!file) return;
+      const fd = new FormData(); fd.append('pdf', file);
+      this.busy = w.bib.id;
+      try {
+        await api.upload(`api/bib/${w.bib.id}/pdf`, fd);
+        toast(`PDF attached: the next AI client checks the ${w.facts.length === 1 ? 'cited result' : w.facts.length + ' cited results'} again with it`, 'success');
+        await this.load(); this.$emit('changed');
+      } catch (e) { toast(e.message, 'error'); }
+      this.busy = null;
+    },
+    async setWork(f, bib) {
+      if (!bib) return;
+      const r = await attempt(() => api.post(`api/facts/${f.id}/cited-work`, { bib_id: +bib }), 'Recorded: its source check will read that work once its PDF is here');
+      if (r) this.d = r;
+    },
+  },
+  template: `<section v-if="d && d.count" class="panel missing-pdfs">
+    <header><h2><icon name="upload" :size="15"/> PDFs the AI checks need</h2><span class="pill t-warn">{{ d.count }}</span></header>
+    <p class="muted small">Cited results whose source check could not read the work they come from, or did not find them in it. Upload the work's PDF: the next AI client checks them again with it. People still accept each one.</p>
+    <article v-for="w in d.works" :key="w.bib.id" class="mp-work">
+      <div class="mp-main"><a :href="link('bib', w.bib.id)"><b><math-text :text="w.bib.title"/></b></a>
+        <small>{{ w.bib.authors }}{{ w.bib.year ? ', ' + w.bib.year : '' }}<template v-if="w.bib.doi"> · <a :href="'https://doi.org/' + w.bib.doi" target="_blank" rel="noopener">find it by its DOI</a></template><template v-else-if="w.bib.url"> · <a :href="w.bib.url" target="_blank" rel="noopener">open its page</a></template></small>
+        <details><summary>{{ w.facts.length === 1 ? '1 cited result waits for it' : w.facts.length + ' cited results wait for it' }}</summary>
+          <a v-for="f in w.facts" :key="f.id" class="mp-fact" :href="link('facts', f.id)" :title="f.label"><math-text :text="f.title"/></a></details></div>
+      <label class="btn sm primary" :class="{disabled: busy === w.bib.id}" :title="'Attach the PDF of this work to its bibliography entry. The cited results that wait for it are checked again with it; nothing else changes.'">
+        <icon name="upload" :size="13"/> {{ busy === w.bib.id ? 'Uploading…' : 'Upload PDF' }}<input type="file" accept="application/pdf,.pdf" hidden :disabled="busy === w.bib.id" @change="upload(w, $event)"></label>
+    </article>
+    <template v-if="d.unassigned.length">
+      <h3 class="mp-sub">Which work do they come from?</h3>
+      <p class="muted small">These were found quoted in another paper. Choose the bibliography entry of the work they come from; it then appears above, ready for its PDF. Add the entry first if it is missing.</p>
+      <article v-for="f in d.unassigned" :key="f.id" class="mp-work">
+        <div class="mp-main"><a :href="link('facts', f.id)" :title="f.label"><b><math-text :text="f.title"/></b></a>
+          <small class="mp-check" :title="f.check">{{ f.verdict === 'unreadable' ? 'Its check could not read the cited work' : 'Its check did not find it in its source' }}{{ f.check ? ': ' + f.check : '' }}</small></div>
+        <button v-if="f.suggested.length" class="btn sm" :title="'Record that this result comes from ' + short(entry(f.suggested[0])) + '. Its source check will read that work once its PDF is uploaded. You can change it.'" @click="setWork(f, f.suggested[0])">From {{ author(entry(f.suggested[0])) }}</button>
+        <select class="sm" :aria-label="'The work ' + f.label + ' comes from'" @change="setWork(f, $event.target.value)">
+          <option value="">{{ f.suggested.length ? 'Another work…' : 'Choose the work…' }}</option>
+          <optgroup v-if="f.suggested.length" label="Suggested by its authors' names"><option v-for="id in f.suggested" :key="'s' + id" :value="id">{{ short(entry(id)) }}</option></optgroup>
+          <optgroup label="All entries"><option v-for="e in options" :key="e.id" :value="e.id">{{ short(e) }}</option></optgroup>
+        </select>
+      </article>
+    </template>
+  </section>`,
+};
+
 export const BibView = {
   props: { pid: Number, id: Number, query: Object },
   data() {
@@ -129,7 +194,7 @@ export const BibView = {
       </div>
     </template>
     <div v-else-if="entryError" class="placeholder">{{ entryError }}</div>
-    <section-home v-else kind="bib"><button class="btn primary" @click="adding = true"><icon name="plus" :size="15"/> Add references</button></section-home>
+    <template v-else><missing-pdfs :pid="pid" @changed="loadList"/><section-home kind="bib"><button class="btn primary" @click="adding = true"><icon name="plus" :size="15"/> Add references</button></section-home></template>
   </section>
 
   <section class="col col-comments">
@@ -170,6 +235,7 @@ export const BibView = {
   </modal>
 </div>`,
   created() { this.types = TYPES; this.extractionLabel = EXTRACTION_LABEL; },
+  components: { MissingPdfs },
   methods: {
     bibBadges,
     timeAgo, fullDate, fileSize, link, markItemUnread,

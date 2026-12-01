@@ -24,6 +24,8 @@ final class QuestionController
         'chain_broken' => 'This fact relies on a denied, disputed or retracted fact.',
         'proof_disputed' => 'The result is accepted but no proof of it is. Fix the proof, or propose and check another one.',
         'chain_unproved' => 'This fact relies on a result whose proof is disputed.',
+        'conjecture' => 'This fact is a conjecture: it answers nothing until it is proved.',
+        'chain_conjectural' => 'This fact relies on a conjecture: its proof proves nothing until the conjecture is proved.',
         'unvalidated' => 'A human must endorse the current revision of this fact first.',
     ];
     private const HUMAN_ONLY = ['solved', 'refuted'];
@@ -436,6 +438,8 @@ final class QuestionController
         if ($f['status'] === 'proof_disputed') return 'proof_disputed';
         if ($f['chain'] === 'broken') return 'chain_broken';
         if ($f['chain'] === 'unproved') return 'chain_unproved';
+        if ($f['status'] === 'conjecture') return 'conjecture';
+        if ($f['chain'] === 'conjectural') return 'chain_conjectural';
         if ($f['incomplete'] || $f['chain'] === 'incomplete') return 'incomplete';
         return $f['endorsed_by'] ? 'validated' : 'unvalidated';
     }

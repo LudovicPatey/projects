@@ -754,7 +754,7 @@ final class AiTaskController
                     if ($used === null) continue; // left for a model independent of its author
                 }
                 // A client that can review with several models, another company's first, takes the proofs the first one may review.
-                if (in_array($c['kind'], ['proof_review', 'proof_repair', 'repair_check', 'statement_fix', 'fix_check', 'relink', 'relink_check'], true) && count($choices) > 1) $used = \App\Sweeps::modelFor($c['kind'], (int)$c['project_id'], $choices) ?? $used;
+                if (in_array($c['kind'], ['proof_review', 'proof_repair', 'repair_check', 'statement_fix', 'fix_check', 'relink', 'relink_check', 'source_check'], true) && count($choices) > 1) $used = \App\Sweeps::modelFor($c['kind'], (int)$c['project_id'], $choices) ?? $used;
                 if (ModelOrder::covered(self::extractedBy($c), $used)) continue;
                 $lease = bin2hex(random_bytes(24));
                 $won = Db::run(
@@ -1370,7 +1370,7 @@ final class AiTaskController
         $facts = $t['source_type'] === 'fact' ? [(int)$t['source_id']] : self::batchFacts($t);
         $found = [];
         foreach ($facts as $fid) {
-            $s = self::readableSource($fid);
+            $s = self::checkSource($fid);
             $found[$s ? $s[0] . ':' . $s[1] : ''] = $s;
         }
         if (count($found) !== 1 || !($s = reset($found))) return null;
@@ -1383,6 +1383,16 @@ final class AiTaskController
         $s = self::readableSource($fid);
         if (!$s) return null;
         return $s[0] === 'document' ? self::documentContext($s[1], null) : self::referenceDocument($s[1]);
+    }
+
+    /**
+     * What a source check of a cited result reads: the PDF of the work it comes from, when a person said which one and uploaded it
+     * (SourcesController), else where it was found. @return ?array{0: string, 1: int}
+     */
+    public static function checkSource(int $fid): ?array
+    {
+        $bib = Db::value('SELECT c.bib_id FROM fact_cited_works c JOIN bib_entries b ON b.id = c.bib_id AND b.pdf_blob_id IS NOT NULL WHERE c.fact_id = ?', [$fid]);
+        return $bib ? ['bib', (int)$bib] : self::readableSource($fid);
     }
 
     /** Where a cited result can be read: the project file it was found in, else its reference when that has a PDF. @return ?array{0: string, 1: int} */

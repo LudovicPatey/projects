@@ -200,6 +200,12 @@ final class AuditController
                 Db::all('SELECT * FROM bib_entries WHERE project_id = ? ORDER BY id', [$pid]))]);
     }
 
+    /** Work that waits for a step that will never come, and what is left to people or to a client (src/Health.php). */
+    public static function health(Request $r): never
+    {
+        Response::json(\App\Health::report(self::key()));
+    }
+
     /** Proof-search campaigns: guidance and route board, every round, and the checkpoints. */
     public static function prover(Request $r): never
     {

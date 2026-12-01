@@ -65,7 +65,10 @@ final class Sweeps
         // Quiet: no fact for a while, and no extraction adding some. A large extraction then makes one sweep, not ten.
         $last = Db::value('SELECT MAX(created_at) FROM facts WHERE project_id = ?', [$pid]);
         if ($last && strtotime((string)$last . ' UTC') > $now - 60 * self::setting('quiet_minutes', 30)) return [];
-        if (Db::value("SELECT 1 FROM ai_tasks WHERE project_id = ? AND kind = 'extract' AND status IN ('pending', 'running')", [$pid])) return [];
+        // Regression: an extraction no client takes (its file unreadable, no client able) used to hold back every sweep for good. Only one
+        // under way, or queued in the last hours, makes them wait.
+        if (Db::value("SELECT 1 FROM ai_tasks WHERE project_id = ? AND kind = 'extract' AND (status = 'running' OR (status = 'pending' AND created_at >= ?))",
+            [$pid, gmdate('Y-m-d H:i:s', (int)($now - 3600 * self::setting('extract_wait_hours', 6)))])) return [];
         $out = [];
         foreach (array_keys(self::KINDS) as $s) {
             if (self::open($pid, $s) || !self::rested($pid, $s) || !self::stale($pid, $s)) continue;
@@ -102,6 +105,12 @@ final class Sweeps
         $did = max(count($result['fact_ids'] ?? []), count($result['suggestion_ids'] ?? []), count($snap['symbols'] ?? []), count($snap['types'] ?? []));
         if ($did >= self::BATCH[$sweep]) return true;
         return strtotime((string)$last['finished_at'] . ' UTC') <= time() - 3600 * self::setting($sweep . '_hours', 1);
+    }
+
+    /** Whether a sweep of this kind has something to do now (src/Health.php compares it with what is queued). */
+    public static function hasWork(int $pid, string $sweep): bool
+    {
+        return self::stale($pid, $sweep);
     }
 
     private static function stale(int $pid, string $sweep): bool
@@ -295,6 +304,10 @@ final class Sweeps
             foreach ($models as $m) if (is_string($m) && $m !== '' && StatementFix::batch($pid, $kind === 'statement_fix' ? 'revise' : 'verify', $m)[0]) return $m;
             return null;
         }
+        if ($kind === 'source_check') {
+            foreach ($models as $m) if (is_string($m) && $m !== '' && self::sourceCandidates($pid, null, $m)) return $m;
+            return null;
+        }
         $step = ['proof_repair' => 'repair', 'repair_check' => 'check'][$kind] ?? null;
         if ($step === null) return null;
         foreach ($models as $m) if (is_string($m) && $m !== '' && ProofRepair::batch($pid, $step, $m)[0]) return $m;
@@ -366,25 +379,40 @@ final class Sweeps
      * last check had no text of its source and could not find or read it is checked once more, when its source can now be read.
      * @return array<string, list<array{0: int, 1: int}>>
      */
-    public static function sourceCandidates(int $pid, ?array $graph = null): array
+    public static function sourceCandidates(int $pid, ?array $graph = null, ?string $model = null): array
     {
         $tried = self::tried($pid, 'source_check', null);
         $blind = [];
-        foreach (Db::all('SELECT c.fact_id, c.revision_no, c.verdict, c.had_source FROM fact_source_checks c JOIN facts f ON f.id = c.fact_id WHERE f.project_id = ? ORDER BY c.id', [$pid]) as $c) {
+        $lastRead = [];
+        foreach (Db::all('SELECT c.fact_id, c.revision_no, c.verdict, c.had_source, c.ai_model, c.read_source FROM fact_source_checks c JOIN facts f ON f.id = c.fact_id WHERE f.project_id = ? ORDER BY c.id', [$pid]) as $c) {
             $k = $c['fact_id'] . ':' . $c['revision_no'];
-            $tried[$k] = true;
+            $lastRead[$k] = in_array($c['verdict'], ['not_found', 'unreadable'], true) ? (string)$c['read_source'] : null;
+            $tried[$k][] = mb_strtolower(trim((string)$c['ai_model']));
             // The last check decides: one made with the source, or one that found the result, needs no other.
             $blind[$k] = in_array($c['verdict'], ['not_found', 'unreadable'], true) && !(int)$c['had_source'] ? ($blind[$k] ?? 0) + 1 : -1;
         }
         foreach ($blind as $k => $n) {
             if ($n === 1 && AiTaskController::readableSource((int)explode(':', $k)[0])) unset($tried[$k]); // once only
         }
+        // A person uploaded the PDF of the work a cited result comes from, after a check that could not read it or find it: checked
+        // again with that work, once (the new check records that it read it).
+        $works = array_column(Db::all('SELECT c.fact_id, c.bib_id FROM fact_cited_works c JOIN facts f ON f.id = c.fact_id JOIN bib_entries b ON b.id = c.bib_id AND b.pdf_blob_id IS NOT NULL WHERE f.project_id = ?', [$pid]), 'bib_id', 'fact_id');
+        foreach ($lastRead as $k => $read) {
+            $fid = (int)explode(':', $k)[0];
+            if ($read !== null && isset($works[$fid]) && $read !== 'bib:' . $works[$fid]) unset($tried[$k]);
+        }
         $groups = [];
         foreach (($graph ?? FactController::graph($pid))['facts'] as $f) {
             if ($f['basis'] !== 'cited' || $f['status'] !== 'unchecked' || $f['retracted_at'] !== null) continue;
             $rev = (int)$f['current_revision'];
-            if (isset($tried[$f['id'] . ':' . $rev])) continue;
-            $src = Db::one("SELECT source_type, source_id FROM fact_sources WHERE fact_id = ? AND revision_no = ? AND covers <> 'context' ORDER BY source_type = 'document' DESC, id LIMIT 1", [$f['id'], $rev]);
+            // Regression: a check by the model that wrote the fact does not count, yet it used to mark the fact as checked for good.
+            // It is checked again, by another model; the model that wrote it never takes it.
+            $author = mb_strtolower(trim((string)$f['ai_model']));
+            if (array_filter((array)($tried[$f['id'] . ':' . $rev] ?? []), fn($m) => $author === '' || $m !== $author)) continue;
+            if ($model !== null && $author !== '' && mb_strtolower(trim($model)) === $author) continue;
+            // Grouped by what the check reads, so that one task reads one text: the cited work when it has its PDF, else the source.
+            $src = isset($works[(int)$f['id']]) ? ['source_type' => 'bib', 'source_id' => $works[(int)$f['id']]]
+                : Db::one("SELECT source_type, source_id FROM fact_sources WHERE fact_id = ? AND revision_no = ? AND covers <> 'context' ORDER BY source_type = 'document' DESC, id LIMIT 1", [$f['id'], $rev]);
             $groups[$src ? $src['source_type'] . ':' . $src['source_id'] : ''][] = [(int)$f['id'], $rev];
         }
         uasort($groups, fn($a, $b) => count($b) <=> count($a));
@@ -423,8 +451,10 @@ final class Sweeps
                 }
                 continue;
             }
-            if ($t['source_type'] !== 'fact') foreach ($snap['facts'] ?? [] as [$f, $rev]) $done["$f:$rev"] = true;
-            elseif (preg_match('/^srcchk:(\d+):(\d+)$/', (string)$t['dedupe_key'], $m)) $done["$m[1]:$m[2]"] = true;
+            // A source check: the models that made it, since one by the model that wrote the fact does not count (FactBasis::sourceVerdict).
+            $by = mb_strtolower(trim((string)$t['ai_model']));
+            if ($t['source_type'] !== 'fact') foreach ($snap['facts'] ?? [] as [$f, $rev]) $done["$f:$rev"][] = $by;
+            elseif (preg_match('/^srcchk:(\d+):(\d+)$/', (string)$t['dedupe_key'], $m)) $done["$m[1]:$m[2]"][] = $by;
         }
         return $done;
     }
@@ -510,9 +540,14 @@ final class Sweeps
             $snap = ['items' => $batch, 'full' => count($all) > self::SECOND_BATCH];
         } else {
             // One source at a time, so that the client reads it once. Other sources, or more of this one, carry on at once.
-            $groups = self::sourceCandidates($pid);
+            $groups = self::sourceCandidates($pid, null, (string)($t['ai_model'] ?? ''));
             $batch = array_slice((array)(reset($groups) ?: []), 0, self::SOURCE_BATCH);
             $snap = ['facts' => $batch, 'full' => array_sum(array_map('count', $groups)) > count($batch)];
+            // Only facts this model wrote are left: the task waits for another model instead of ending with nothing done.
+            if (!$batch && self::sourceCandidates($pid)) {
+                Db::run("UPDATE ai_tasks SET status = 'pending', lease_hash = NULL, lease_until = NULL, claimed_by = NULL, client_name = NULL, ai_model = NULL, started_at = NULL, attempts = attempts - 1, updated_at = ? WHERE id = ?", [Db::now(), $t['id']]);
+                return null;
+            }
         }
         if (!$batch) {
             $now = Db::now();

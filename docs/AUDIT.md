@@ -40,6 +40,9 @@ matters, and propose a fix. Separate what is wrong from what could be better.
 
 The data is consistent and up to date.
 
+- Start with `GET /api/audit/health`. Every item in `stuck` is a bug: something the platform says an AI will do and that no pass will
+  ever take. Find the cause in the code, fix it with a regression test, and say so in the report. `waiting` lists what waits by design
+  for people or for a client: check that the reasons it gives are true.
 - Counts that should be small: facts not in the current notation, cited results never checked, rewrites never checked, proposals
   waiting for people, isolated facts (no dependency, used by nothing), facts without topics, unresolved outside references.
 - Broken links: dependencies on deleted or merged facts, sources pointing at missing files, notation entries naming missing facts.

@@ -93,3 +93,24 @@ test('with the usual settings, nothing is queued while facts arrive; a member as
   assert.equal((await quiet.call(a, 'POST', `/api/projects/${p}/notation/rephrase-all`, {})).data.queued, 2, 'asking again joins the same sweep');
   assert.equal((await tasks(quiet, a, p)).length, 1);
 });
+
+// Regression: a source check by the model that wrote the fact does not count, yet it marked the fact as checked for good, so no
+// other model was ever asked (seven facts on the live project). Such a fact is checked again, and never by the model that wrote it.
+test('a cited result is checked by another model than the one that wrote it, even after its own model checked it', async () => {
+  const p = (await app.call(ann, 'POST', '/api/projects', { title: 'Own checks', question_html: '<p>Q</p>' })).data.id;
+  const b = (await app.call(ann, 'POST', `/api/projects/${p}/bib`, { fields: { title: 'Source', author: 'Poe, E.', year: '2019' }, cite_key: 'poe19' })).data.created[0];
+  const fid = (await app.call(key, 'POST', `/api/projects/${p}/facts/batch`, { format: 'native', ai_model: 'claude-opus-5-5',
+    facts: [F('own', { sources: [{ type: 'bib', id: b, quote: 'Theorem 3', covers: 'statement' }] })] })).data.created[0].id;
+  // Its own model checks it, at a person's request: evidence that does not count.
+  const tid = (await app.call(ann, 'POST', `/api/projects/${p}/ai/tasks`, { kind: 'source_check', source_type: 'fact', source_id: fid })).data.id;
+  let t = (await claim(['source_check'], { task_id: tid }, app, key, p)).data.task;
+  assert.equal((await app.call(key, 'POST', `/api/ai/tasks/${t.id}/answer`, { lease: t.lease, ai_model: 'claude-opus-5-5', answer: { summary: 'ok', verdict: 'confirmed', where: 'p. 3', explanation: 'Read it.' } })).status, 200);
+  assert.equal((await app.call(ann, 'GET', `/api/facts/${fid}`)).data.status, 'unchecked');
+  await app.call(ann, 'GET', `/api/projects/${p}/ai`); // the sweeps are looked at
+  assert.equal((await claim(['source_check'], {}, app, key, p)).data.task, null, 'the model that wrote it does not take it');
+  t = (await claim(['source_check'], { ai_model: 'gpt-5.5', models: { source_check: ['gpt-5.5'] } }, app, key, p)).data.task;
+  assert.ok(t, 'another model does');
+  assert.deepEqual(t.context.cited_results.map((x) => x.id), [fid]);
+  assert.equal((await app.call(key, 'POST', `/api/ai/tasks/${t.id}/answer`, { lease: t.lease, ai_model: 'gpt-5.5', generation_seconds: 9, answer: { summary: 'Read.', checks: [{ fact_id: fid, verdict: 'confirmed', where: 'p. 3', explanation: 'Stated there.', doubt: '' }] } })).status, 200);
+  assert.equal((await app.call(ann, 'GET', `/api/facts/${fid}`)).data.status, 'source_confirmed');
+});

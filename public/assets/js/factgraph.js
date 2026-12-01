@@ -12,6 +12,7 @@ export const STATUS = {
   accepted: { label: 'Citation accepted', color: '#0f766e', bg: '#e6f6f3' },
   source_confirmed: { label: 'Source confirmed by AI', color: '#7c3aed', bg: '#f3edff' },
   definition: { label: 'Definition', color: '#475467', bg: '#eef0f3' },
+  conjecture: { label: 'Conjecture', color: '#9333ea', bg: '#faf5ff' },
   proof_disputed: { label: 'Proof disputed', color: '#a16207', bg: '#fef9c3' },
   disputed: { label: 'Disputed', color: '#b45309', bg: '#fff6e6' },
   retracted: { label: 'Retracted', color: '#b42318', bg: '#fdecea' },
