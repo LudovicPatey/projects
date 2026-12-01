@@ -92,7 +92,7 @@ test('the front page and dashboards present the client and the architecture', ()
 
 test('the interface says Prove new facts, and explains Danus only where it helps', () => {
   const client = fs.readFileSync('client/oq.py', 'utf8'); const ui = client.split("UI_HTML = r'''")[1];
-  assert.ok(ui.includes('<button data-v="danus">Prove new facts</button>'));
+  assert.match(ui, /<button data-v="danus"><svg[^>]*aria-hidden="true">.*?<\/svg><span>Prove new facts<\/span><\/button>/);
   assert.ok(ui.includes('▶ Start proving'));
   assert.equal((ui.match(/Danus/g) || []).length, 1, 'the client names Danus once, in its explanation');
   assert.ok(ui.includes('using the open-source system Danus'));

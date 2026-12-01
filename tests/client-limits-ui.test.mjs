@@ -62,3 +62,17 @@ test('Stop shows "Stopping" until the task under way is done', () => {
   assert.match(source, /if\(x==='stop'\)\{S\.stopping=true;render\(\);call\('\/api\/stop'\)\}/, 'the click shows it before the client answers');
   assert.match(source, /"stopping": self\.running\(\) and self\.stop_flag\.is_set\(\)/);
 });
+
+// Home says what the computer does now: the task under way, with its project and time, and the tasks it finished, with their outcome.
+test('Home shows the task under way and the recent work', () => {
+  const hero = source.match(/^const hero=\(\)=>\{[\s\S]*?^ return`<section class="panel hero"><span class=dot><\/span><div><b>Not running[^\n]*$/m)[0];
+  const draw = (S) => new Function('S', 'e', 'toolName', 'when', `${hero}\nreturn hero();`)(S, (x) => String(x), (x) => x, (x) => x);
+  const base = { connected: true, running: true, allowed: true, stopping: false, provider: 'claude', projects: [{ id: 4, title: 'Graphs' }] };
+  const busy = draw({ ...base, current: { kind: 'Extract facts', subject: 'A paper', project_id: 4, model: 'opus', started: Date.now() / 1000 - 300 } });
+  assert.match(busy, /<small>Now<\/small><b[^>]*>Extract facts: A paper<\/b><span>Graphs · for 5 min · opus<\/span>/);
+  assert.doesNotMatch(draw({ ...base, current: null }), /class=now/);
+  assert.match(draw({ ...base, current: null }), /Between tasks/);
+  assert.match(source, /"current": dict\(NOW\) if NOW and self\.running\(\) else None, "recent": list\(RECENT\)\[-12:\]\[::-1\]/);
+  assert.match(source, /RECENT\.append\(\{\*\*NOW, "outcome": outcome/);
+  for (const o of ['done', 'failed', 'released']) assert.match(source.match(/^const OUT=.*$/m)[0], new RegExp(`${o}:\\[`));
+});
