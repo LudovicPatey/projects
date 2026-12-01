@@ -49,14 +49,14 @@ final class ProofRepair
      * A member's objection, written in an @AI instruction rather than in a review (src/Instructions.php), starts a repair as a review
      * would: its text is the objection the repairing AI answers. @return int the repair, new or already running
      */
-    public static function fromObjection(int $fid, int $by, string $text): int
+    public static function fromObjection(int $fid, int $by, string $text, ?string $model = null): int
     {
         $f = Db::one('SELECT id, project_id, current_revision FROM facts WHERE id = ? AND deleted_at IS NULL AND retracted_at IS NULL', [$fid]);
         if (!$f) throw new HttpError(422, 'This fact is retracted.');
         $open = Db::value("SELECT id FROM proof_repairs WHERE kind = 'proof' AND fact_id = ? AND revision_no = ? AND state IN ('repair', 'check')", [$fid, $f['current_revision']]);
         if ($open) return (int)$open;
         $now = Db::now();
-        $first = ['step' => 'review', 'model' => null, 'person' => (string)Db::value('SELECT name FROM users WHERE id = ?', [$by]), 'verdict' => 'gap', 'text' => mb_substr(trim($text), 0, 4000), 'at' => $now];
+        $first = ['step' => 'review', 'model' => $model, 'person' => $model ? null : (string)Db::value('SELECT name FROM users WHERE id = ?', [$by]), 'verdict' => 'gap', 'text' => mb_substr(trim($text), 0, 4000), 'at' => $now];
         $id = Db::insert('proof_repairs', ['project_id' => $f['project_id'], 'fact_id' => $fid, 'revision_no' => $f['current_revision'], 'review_id' => 0,
             'state' => 'repair', 'round' => 1, 'steps_json' => json_encode([$first]), 'asked_by' => $by, 'created_at' => $now, 'updated_at' => $now]);
         self::queue((int)$f['project_id'], 'repair');
@@ -358,6 +358,9 @@ final class ProofRepair
         $id = FactController::createForAi($pid, ['title' => $c['title'], 'kind' => 'counterexample', 'labels' => ['counterexample'], 'method' => 'deduced',
             'statement_text' => $c['statement'], 'proof_text' => $c['proof'] . "\n\nThis shows that the statement of @{fact:{$r['fact_id']}} fails.",
             'ai_model' => $step['model'] ?? null, 'tool' => 'repair', 'notes' => "Counterexample to $label, agreed on in its repair"]);
+        // Regression: citing the refuted fact made it a dependency of its counterexample (fact 1776 on 1421), which then "needed the old
+        // statement" when that fact was superseded. A counterexample refutes the fact it names: it does not rest on it.
+        Db::run('DELETE FROM fact_deps WHERE fact_id = ? AND depends_on_id = ?', [$id, $r['fact_id']]);
         $review = fn(int $fid, array $body) => (function () use ($fid, $body) {
             try { FactController::recordReview(Request::internal($body, ['id' => $fid])); }
             catch (HttpError $e) { if ($e->status !== 403) throw $e; } // the model that wrote it cannot review it: the agreement stays in the repair
@@ -410,6 +413,9 @@ final class ProofRepair
     /** The reviews a repair settled, by id: both sides agreed on a proof, or the reviewer's side was convinced. */
     public static function resolvedReviews(int $pid): array
     {
-        return array_fill_keys(array_map('intval', array_column(Db::all("SELECT review_id FROM proof_repairs WHERE project_id = ? AND kind = 'proof' AND state = 'proof'", [$pid]), 'review_id')), true);
+        // Regression: after a gap, a correction that found the statement right and proved it anew (its proof added to the fact, with the
+        // check as its review: StatementFix::sameAsProofs) settles the review too, as an agreed repair does. It used to stay disputed (1374).
+        return array_fill_keys(array_map('intval', array_column(Db::all("SELECT review_id FROM proof_repairs WHERE project_id = ? AND ((kind = 'proof' AND state = 'proof')
+            OR (kind = 'statement' AND state = 'kept' AND proposal_json LIKE '%\"as_proof\":%'))", [$pid]), 'review_id')), true);
     }
 }

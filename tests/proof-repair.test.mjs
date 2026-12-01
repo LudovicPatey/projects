@@ -251,6 +251,8 @@ test('a counterexample both sides agree on becomes a fact, and the refuted fact 
   assert.equal(repairView(r).head, 'Both AIs agree the statement is false');
   const c = await fact(r.counterexample.id);
   assert.equal(c.kind, 'counterexample'); assert.ok(c.labels.includes('counterexample'));
+  // Regression: the counterexample cites the fact it refutes, which made that fact its dependency (fact 1776 on 1421).
+  assert.deepEqual(c.deps, [], 'a counterexample does not rest on the fact it refutes');
   assert.equal(c.ai_model, 'claude-opus-5-5', 'written by the repairer');
   assert.equal(c.status, 'ai_checked', 'the check of the other side is its independent review');
   assert.match(c.proof_html, /statement of/);
@@ -274,4 +276,45 @@ test('a flagged chain names its cause, however deep', async () => {
   assert.equal(top.chain, 'broken');
   assert.equal(top.chain_cause.id, id.bad); assert.equal(top.chain_cause.retracted, true);
   assert.equal((await fact(id.mid)).chain_cause.id, id.bad);
+});
+
+// Regression: the check of another proof was compared with the fact's author, not with that proof's. Claude's check of the repair GPT
+// wrote for a fact Claude wrote counted as its own company's (fact 1035): the fact was reviewed again, on the proof the repair replaced.
+test('a repair written by another company and checked by the fact’s company counts as an independent check', async () => {
+  const pid = await project('Repair by another company');
+  const id = await facts(pid, [F('own')]); // written by claude-opus-5-5
+  await app.call(ann, 'POST', `/api/facts/${id.own}/reviews`, { verdict: 'gap', statement: 'true', body_text: 'The last step needs compactness.' });
+  await app.call(ann, 'POST', `/api/facts/${id.own}/repair`, {});
+  let t = (await claim(pid, 'proof_repair', 'gpt-5.5')).data.task;
+  const rid = t.context.repairs[0].repair_id;
+  await answer(t, 'gpt-5.5', { summary: '', repairs: [{ repair_id: rid, outcome: 'repaired', proof: 'Add the compactness argument: every open cover has a finite subcover.', explanation: 'Compactness added.', counterexample: null }] });
+  t = (await claim(pid, 'repair_check', 'claude-sonnet-5-5')).data.task;
+  assert.ok(t, 'Claude checks GPT’s repair');
+  await answer(t, 'claude-sonnet-5-5', { summary: '', checks: [{ repair_id: rid, verdict: 'correct', explanation: 'Right.' }] });
+  const f = await fact(id.own);
+  assert.equal(f.check_level, 'other_ai', 'checked by another company than the author of the proof it checked');
+  await app.call(ann, 'GET', `/api/projects/${pid}/ai`);
+  assert.equal((await claim(pid, 'proof_review', 'gpt-5.5')).data.task, null, 'no review of the replaced proof is queued');
+});
+
+// Regression: after a gap nobody could fix, a correction that found the statement right and proved it anew added that proof to the
+// fact, yet the review still disputed it (fact 1374 on the live project). Such a correction settles the review, as an agreed repair does.
+test('a gap settled by a new proof of the same statement no longer disputes the fact', async () => {
+  const pid = await project('Settled by a new proof');
+  const id = await facts(pid, [F('kept')]);
+  await review(id.kept, 'gpt-5.5', 'incorrect', 'Step 2 does not follow.');
+  let t = (await claim(pid, 'proof_repair', 'claude-opus-5-5')).data.task;
+  await answer(t, 'claude-opus-5-5', { summary: '', repairs: [{ repair_id: t.context.repairs[0].repair_id, outcome: 'real_gap', proof: null, explanation: 'Step 2 needs more.', counterexample: null }] });
+  assert.equal((await fact(id.kept)).status, 'disputed');
+  const statement = (await fact(id.kept)).statement_text;
+  const cl = (kind, model) => app.call(key, 'POST', '/api/ai/tasks/claim', { client_name: 'c', ai_model: model, project_id: pid, kinds: [kind], models: { [kind]: [model] }, features: ['procedures', 'review'], capabilities: ['document'] });
+  t = (await cl('statement_fix', 'gpt-5.5')).data.task;
+  const cid = t.context.corrections[0].correction_id;
+  await answer(t, 'gpt-5.5', { summary: '', corrections: [{ correction_id: cid, outcome: 'corrected', explanation: 'The statement is right.',
+    proposals: [{ title: 'kept', statement: statement, proof: 'Another argument: by induction on n, with the bound proved first.', from_source: false, why: 'Same statement.' }] }] });
+  t = (await cl('fix_check', 'claude-sonnet-5-5')).data.task;
+  await answer(t, 'claude-sonnet-5-5', { summary: '', checks: [{ correction_id: cid, proposal: 0, verdict: 'correct', explanation: 'The new proof is complete.' }] });
+  const f = await fact(id.kept);
+  assert.equal(f.corrections[0].state, 'kept');
+  assert.notEqual(f.status, 'disputed', 'the review is settled by the new proof');
 });

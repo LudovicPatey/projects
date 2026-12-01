@@ -135,10 +135,7 @@ final class Relink
                 $state = 'relinked';
             } elseif ($a['verdict'] === 'correct') {
                 // Both sides agree the proof needed the old, stronger statement: a review finds the gap, and a repair of the proof starts.
-                $label = (string)Db::value('SELECT label FROM facts WHERE id = ?', [$p['old']]);
-                try {
-                    FactController::recordReview(Request::internal(['verdict' => 'gap', 'body_text' => "The proof relies on $label, whose statement was wrong and was superseded; the corrected statements do not give what it uses. $text", 'ai_model' => $model, 'generation_seconds' => $seconds], ['id' => (int)$r['fact_id']]));
-                } catch (HttpError $e) { if ($e->status !== 403) throw $e; }
+                self::needsOld($r, $p, $text, $model, $seconds);
                 $state = 'needs_old';
             } elseif ((int)$r['round'] >= self::ROUNDS) {
                 $state = 'disagree';
@@ -150,6 +147,58 @@ final class Relink
             $facts[] = (int)$r['fact_id']; $said[] = $state;
         }
         return ['summary' => count($facts) . ' dependent fact' . (count($facts) === 1 ? '' : 's') . ' checked' . ($said ? ' (' . implode(', ', $said) . ')' : '') . '.', 'fact_ids' => $facts];
+    }
+
+    /**
+     * Regression: the gap was recorded as a review by the checking model, and a model may not review a fact it wrote: the refusal was
+     * swallowed, and no repair ever started (facts 1035, 1424 and 1776 on the live project). When the review is refused, the repair
+     * starts from the same objection instead.
+     */
+    private static function needsOld(array $r, array $p, string $text, ?string $model, mixed $seconds): void
+    {
+        $label = (string)Db::value('SELECT label FROM facts WHERE id = ?', [$p['old']]);
+        $body = "The proof relies on $label, whose statement was wrong and was superseded; the corrected statements do not give what it uses. $text";
+        try {
+            FactController::recordReview(Request::internal(['verdict' => 'gap', 'body_text' => $body, 'ai_model' => $model, 'generation_seconds' => $seconds], ['id' => (int)$r['fact_id']]));
+        } catch (HttpError $e) {
+            if ($e->status !== 403) throw $e;
+            ProofRepair::fromObjection((int)$r['fact_id'], Auth::id(), $body, $model);
+        }
+    }
+
+    /**
+     * Counterexamples that rest on the fact they refute (made before the fix in ProofRepair::counterexample): that dependency goes, and
+     * so does a relink of the counterexample to the corrected statements. Idempotent.
+     */
+    public static function counterexampleDeps(): int
+    {
+        $n = 0;
+        foreach (Db::all("SELECT fact_id, counterexample_fact_id FROM proof_repairs WHERE kind = 'proof' AND counterexample_fact_id IS NOT NULL") as $r) {
+            if (!Db::value('SELECT 1 FROM fact_deps WHERE fact_id = ? AND depends_on_id = ?', [$r['counterexample_fact_id'], $r['fact_id']])) continue;
+            Db::run('DELETE FROM fact_deps WHERE fact_id = ? AND depends_on_id = ?', [$r['counterexample_fact_id'], $r['fact_id']]);
+            Db::run("UPDATE proof_repairs SET state = 'closed', updated_at = ? WHERE kind = 'relink' AND fact_id = ? AND state IN ('relink', 'relcheck', 'needs_old', 'disagree')", [Db::now(), $r['counterexample_fact_id']]);
+            $n++;
+        }
+        return $n;
+    }
+
+    /** Facts left at "needed the old statement" with no repair of their proof: their repair starts, once. Idempotent. */
+    public static function needsOldRepairs(): int
+    {
+        $n = 0;
+        foreach (Db::all("SELECT r.* FROM proof_repairs r JOIN facts f ON f.id = r.fact_id AND f.current_revision = r.revision_no AND f.deleted_at IS NULL AND f.retracted_at IS NULL
+                          WHERE r.kind = 'relink' AND r.state = 'needs_old'
+                            AND NOT EXISTS (SELECT 1 FROM proof_repairs x WHERE x.kind = 'proof' AND x.fact_id = r.fact_id AND x.revision_no = r.revision_no)") as $r) {
+            $p = json_decode((string)$r['proposal_json'], true) ?: [];
+            $steps = json_decode((string)$r['steps_json'], true) ?: [];
+            $text = trim((string)(array_values(array_filter($steps, fn($s) => ($s['step'] ?? '') === 'relink'))[0]['text'] ?? ''));
+            $label = (string)Db::value('SELECT label FROM facts WHERE id = ?', [$p['old'] ?? 0]);
+            ProofRepair::fromObjection((int)$r['fact_id'], (int)($r['asked_by'] ?: Db::value('SELECT created_by FROM facts WHERE id = ?', [$r['fact_id']])),
+                "The proof relies on $label, whose statement was wrong and was superseded; the corrected statements do not give what it uses. $text",
+                (string)(array_values(array_filter($steps, fn($s) => ($s['step'] ?? '') === 'relcheck'))[0]['model'] ?? '') ?: null);
+            $n++;
+        }
+        return $n;
     }
 
     private static function items(array $t): array

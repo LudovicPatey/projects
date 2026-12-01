@@ -1,7 +1,7 @@
 {
  "min_version": "1.0.0",
  "client_version": "1.25.0",
- "fingerprint": "f61a06b0f053297bed6f474cc3379bf1e27182bdc0a310e84b5ac4a2795d7f87",
+ "fingerprint": "9921fefe3d0864960ee37a14c059eae0d113f75f133b1540c2dee6778c638d23",
  "routes": [
   "GET /api/ai/procedures AiTaskController::procedures",
   "GET /api/bib/{id}/pdf BibController::pdf",
@@ -317,7 +317,7 @@
   "FactController::doubtsStatement": "8905f899253ae7fc0fba941e9c66749cd7cb699edb5d13437a38df2f123e6f84",
   "FactController::excerpt": "5760882b2c592efb91724e6c0a45555ecbe16dd44cec4768fb3c030b1051b7fe",
   "FactController::fromDanus": "db2168a954fe33348139699071eff83059e44ad510715b6555be38262039e9b4",
-  "FactController::graph": "46d45750eec5ac3eda31f98b81da90214638392ba4daf9a90854a11099fe6f2b",
+  "FactController::graph": "65262f72f692d496f14d98ef53c1befeae1e704e76b0e7e7def497b1756874ec",
   "FactController::graphFact": "901ba9d2fca8dddd22883cec08918fefa5abc57f926d1c4a932d2770ce813027",
   "FactController::ingest": "268a96c4f79d7663ec862e57fc97f3050dfad203c876dc3e64989e81658495da",
   "FactController::insertRevision": "5a17583632810f08f01acc16fcedb0e07ff6ac22be57ce35af3c2fd5fbafcf16",
@@ -507,18 +507,18 @@
   "ProofRepair::applyRepairs": "7c90b315b65fa3bb50e27adb046029c69736f85f95908c79ddd306a06216f1a8",
   "ProofRepair::batch": "916171eb0d7743e854aebe226d74e643f249d9bf4b9dc4cc0a06be63029ee651",
   "ProofRepair::context": "90e57345cc192ae1f40c2c1e0f8fd8f9e0810a2ed9b6a21ad024e058a9c44a5e",
-  "ProofRepair::counterexample": "c15fa981a7f2f217edeb6563e3107dc9def1053169bdeac7f807cba035aa64dc",
+  "ProofRepair::counterexample": "8dcde482c0df05482e05adc6a5c4b09b11a109e0b3c7e6bc7654b08a568e30c2",
   "ProofRepair::dropRetracted": "528ca61bc50e65da5d6dd106c156fc883a3005d30a8d08ca9492e78b495610b7",
   "ProofRepair::due": "69d4b06fc1768b5dc8b9d5c64d8ce60732df0ed6f5b60e077297479dc80d4a70",
   "ProofRepair::ensure": "bea182bbd4ad8c7112b763a6871e23b972f04f7a4829cd2b1ba9ad7a2fbe9136",
   "ProofRepair::forFact": "e8e47ab5266e345c3322048c621744e046a4a2864a6777a08c07892ff9b45d50",
-  "ProofRepair::fromObjection": "03e977443a459706929e002369961c27cabb38621ee41fdcc65bb3050edae147",
+  "ProofRepair::fromObjection": "a2cf461957c4e6679d41b8e20631a53d974df32e44e3a967f36a6e1b9ae29f75",
   "ProofRepair::lastBy": "e7b8f5a199af5075ffd25d9d4ceef805dda4d9f10b9bae9bba9ff4f1799f7a57",
   "ProofRepair::mayTake": "e90e130a65500f1b889c38eb40c8ff26e5964a1278d6bf09217043c0919d307b",
   "ProofRepair::onReview": "829f3c4b14897915874498586251d37eeeaccbadbed809a27ed8e4907e293d2c",
   "ProofRepair::pendingStep": "5f88e0654301a868e5093b490069eb9514bce9796b88a73aee8cda8e38244eb0",
   "ProofRepair::queue": "93ae9917924821cca6903dbf98b4dab57ed42eacb0b2712672807f57ffb383b4",
-  "ProofRepair::resolvedReviews": "92cae83fb8b9d7252841254eaf3e2ea88fa71ee3f0c91bbe2eb1806195399846",
+  "ProofRepair::resolvedReviews": "78f46f98ea54f06e80e9fd747be22a808ccefa81f4c116edf02c89ed7db07b4e",
   "ProofRepair::reviewOriginal": "2689325ffbf2dd9f977a2ea65984b8f4c592d7ebb5d216353b846b70e9dc4f83",
   "ProofRepair::reviewProof": "56233f4535a641c36cb4d57dfac98d16e6b2bef9b5aed39ab9087671ad8e1855",
   "ProofRepair::sourceKey": "8dcafd2f5f2286b5ddf4a8db6092b8d11b3b0cc6837fbb19a9e32282489593a0",
@@ -614,7 +614,7 @@
   "References::shorten": "14e97d356298ad4b49868fcd073e873fa86eae5d22b1e9b478447ce88f5f9c99",
   "References::unavailable": "8ab78b9201c34a0fe7e9c74a12071e4a23b8c2b51a6e78a68f567f240a615050",
   "Relink::ROUNDS": "897f3f8a2673690f038887bbcf1aa018f8da32a2ed42c0669c0be481286dedd6",
-  "Relink::applyChecks": "9a5ef066fedf3d4e5e551a40c0e5354995126092a79d739df868f183ac17fa2e",
+  "Relink::applyChecks": "4004a0f662367b7fdc7208df31219503edf7588bddba4f8b00b5f2d41e57201d",
   "Relink::applyReadings": "3692ec0f62ea952136f461b40cf9d49e7e07661f7c795996ed944089e4be29e6",
   "Relink::batch": "2f077dda7f6fd330fac4d5e5b3541d9d2f24103dc836b4d936da91a980816b49",
   "Relink::context": "b9374349ee9dbdff9ae03718574aea2046caece96b379225b3819ba9bb876787",
@@ -622,6 +622,7 @@
   "Relink::forFact": "a5f303d2d579dd94938340e7ce81bb8faecd50ce2babad9d62e831b347952fe4",
   "Relink::items": "893d484024003fbc96f79780a71e0e94b1e38b00f0fff5c0fdf7896cf354fcbb",
   "Relink::mayTake": "66b8552174f59b27417d1fd91f16fbea22e55318d5ae34e70cfd987570bd7581",
+  "Relink::needsOld": "68f05c9c84710e08a0eb2d3f15bfc064721c187463e0dfc9fede97752ee31249",
   "Relink::pendingStep": "e6c3109c277451b4a8eda94e89d0eab9d1a4c74ad74936e27781c4032025638a",
   "Sanitizer::MATH": "35bb8463141e35c9b953cff95a90c69c0462b3645a43ab91b159d614d0da1398",
   "Sanitizer::TAGS": "a7026b0f47af6ac00b3bebbd9c1b37faee104cf911e0321ab3cbb69a5e149d91",
@@ -2395,6 +2396,30 @@
     "FactController::present",
     "ProofRepair::applyChecks",
     "+ProofRepair::dropRetracted"
+   ]
+  },
+  {
+   "date": "2026-12-01",
+   "decision": "compatible",
+   "client_version": "1.25.0",
+   "min_version": "1.0.0",
+   "note": "check_level counts each proof's reviews against that proof's author; same fields",
+   "changed": [
+    "FactController::graph"
+   ]
+  },
+  {
+   "date": "2026-12-01",
+   "decision": "compatible",
+   "client_version": "1.25.0",
+   "min_version": "1.0.0",
+   "note": "Relinks that needed the old statement start their repair even when the checker wrote the fact; counterexamples no longer depend on what they refute; a restated-and-proved correction settles its review; health reports needs_old without repair. Same task shapes",
+   "changed": [
+    "ProofRepair::counterexample",
+    "ProofRepair::fromObjection",
+    "ProofRepair::resolvedReviews",
+    "Relink::applyChecks",
+    "+Relink::needsOld"
    ]
   }
  ]

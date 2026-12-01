@@ -222,7 +222,12 @@ final class FactController
             $f['result_endorsed_by'] = array_values(array_filter($people(array_filter($reviews[$id] ?? [], fn($v) => $v['statement_verdict'] === 'true' && $v['verdict'] !== 'correct')), fn($p) => !in_array($p['id'], $endorsers, true)));
             $f['denied_by'] = $people(array_filter($reviews[$id] ?? [], [self::class, 'doubtsStatement']));
             // How independently its proof is checked: by a person, an AI of another company than its author, or only one of its own.
-            [$f['check_level'], $f['checked_by']] = \App\Verification::level($f['ai_model'], array_merge($reviews[$id] ?? [], $altReviews));
+            // Regression: the reviews of another proof were compared with the fact's author, not with that proof's: Claude's check of a
+            // repair GPT wrote (fact 1035) counted as its own company's, the fact was reviewed again, on the proof the repair replaced.
+            $levels = [\App\Verification::level($f['ai_model'], $reviews[$id] ?? [])];
+            foreach ($proofs[$id] ?? [] as $p) $levels[] = \App\Verification::level($p['ai_model'] ?? null, $p['reviews']);
+            usort($levels, fn($a, $b) => array_search($b[0], \App\Verification::LEVELS, true) <=> array_search($a[0], \App\Verification::LEVELS, true));
+            [$f['check_level'], $f['checked_by']] = [$levels[0][0], array_values(array_unique(array_merge(...array_map(fn($l) => $l[1], $levels))))];
             $f['statement_text'] = Sanitizer::toText($f['statement_html']);
             $f['display_kind'] = FactKind::of((string)$f['kind'], $f['tool'], $f['statement_text']);
             // A definition is a convention, not a claim: it belongs to the project notation, and nothing in it needs a check.

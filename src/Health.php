@@ -72,6 +72,13 @@ final class Health
             if ($nobody) $waiting[] = ['kind' => $kind, 'who' => 'client', 'count' => count($nobody), 'ids' => $nobody, 'why' => 'No model seen in this project in the last 30 days may take them: they wait for a client of another company.'];
         }
 
+        // A fact whose proof needed a superseded statement must have a repair of its proof: without one, nothing will ever settle it.
+        foreach (Db::all("SELECT r.fact_id, f.label FROM proof_repairs r JOIN facts f ON f.id = r.fact_id AND f.current_revision = r.revision_no AND f.deleted_at IS NULL AND f.retracted_at IS NULL
+                          WHERE r.project_id = ? AND r.kind = 'relink' AND r.state = 'needs_old'
+                            AND NOT EXISTS (SELECT 1 FROM proof_repairs x WHERE x.kind = 'proof' AND x.fact_id = r.fact_id AND x.revision_no = r.revision_no)", [$pid]) as $x) {
+            $stuck[] = ['kind' => 'relink', 'fact_id' => (int)$x['fact_id'], 'label' => $x['label'], 'why' => 'Its proof needed a superseded statement, and no repair of it started.'];
+        }
+
         // Sweeps with work and no task queued for long: the scheduler does not reach them.
         foreach (array_keys(Sweeps::KINDS) as $sweep) {
             if (Sweeps::open($pid, $sweep) !== null || !Sweeps::hasWork($pid, $sweep)) continue;

@@ -189,3 +189,28 @@ test('every fact waiting for a choice is on the overview, and none as a disputed
   assert.equal(actions.find((x) => x.kind === 'decide_more')?.title, '2 other facts with corrected statements to choose');
   assert.deepEqual(actions.filter((x) => x.kind === 'disputed' || x.kind === 'disputed_more'), [], 'none of them as disputed');
 });
+
+// Regression: when the model that checks a relink wrote the fact, the gap could not be recorded as its review (a model may not review
+// its own fact), the refusal was swallowed, and no repair started (facts 1035, 1424 and 1776 on the live project).
+test('a relink that needed the old statement starts a repair even when its checker wrote the fact', async () => {
+  const pid = await project('Own checker');
+  const id = await facts(pid, [F('lemma'), F('needs', ['lemma'])]); // written by claude-opus-5-5
+  await ask(id.lemma);
+  let t = (await claim(pid, 'statement_fix', 'gpt-5.5')).data.task;
+  const c = t.context.corrections[0];
+  await answer(t, 'gpt-5.5', { summary: '', corrections: [{ correction_id: c.correction_id, outcome: 'corrected', proposals: [proposals[0]], explanation: '.' }] });
+  t = (await claim(pid, 'fix_check', 'claude-sonnet-5-5')).data.task;
+  await answer(t, 'claude-sonnet-5-5', { summary: '', checks: [{ correction_id: c.correction_id, proposal: 0, verdict: 'correct', explanation: 'Yes.' }] });
+  assert.equal((await app.call(ann, 'POST', `/api/corrections/${c.correction_id}/apply`, { chosen: [0] })).status, 201);
+  t = (await claim(pid, 'relink', 'gpt-5.5')).data.task;
+  await answer(t, 'gpt-5.5', { summary: '', relinks: [{ relink_id: t.context.relinks[0].relink_id, outcome: 'needs_old', new_fact_id: null, explanation: 'Step 3 uses the old base system.' }] });
+  t = (await claim(pid, 'relink_check', 'claude-opus-5-5')).data.task;
+  assert.ok(t, 'the model that wrote the fact may check the relink');
+  await answer(t, 'claude-opus-5-5', { summary: '', checks: [{ relink_id: t.context.relinks[0].relink_id, verdict: 'correct', explanation: 'Agreed.' }] });
+  const needs = await fact(id.needs);
+  assert.equal(needs.relinks[0].state, 'needs_old');
+  assert.equal(needs.repairs[0]?.state, 'repair', 'its repair starts all the same');
+  assert.equal(needs.repairs[0].steps[0].model, 'claude-opus-5-5', 'credited to the model that found the gap');
+  assert.match(needs.repairs[0].steps[0].text, /superseded/);
+  assert.deepEqual((await app.call(ann, 'GET', `/api/projects/${pid}/health`)).data.stuck.filter((x) => x.kind === 'relink'), []);
+});
