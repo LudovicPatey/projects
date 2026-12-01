@@ -12,6 +12,7 @@ import { FactsView } from './views/facts.js';
 import { QuestionsView } from './views/questions.js';
 import { LandingPage } from './views/landing.js';
 import { GlobalSearch } from './search.js';
+import { ChatDock } from './chat.js';
 import { HelpView } from './views/help.js';
 import { TourGuide } from './tour.js';
 import { FeedbackDialog, FeedbackView, openFeedback } from './views/feedback.js';
@@ -100,6 +101,7 @@ const App = {
       setCsrf(me.csrf);
       store.user = me.user;
       store.toursSeen = me.tours_seen || [];
+      store.showOnline = me.show_online !== false;
       store.dev = me.dev;
       if (me.user && store.route.pid) {
         try { await loadProject(store.route.pid); } catch (e) { this.projectError = e.message; }
@@ -109,6 +111,7 @@ const App = {
     if (store.user) {
       refreshCounters();
       setInterval(refreshCounters, 15000);
+      document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshCounters(); }); // back in front: online at once
     }
   },
   template: `
@@ -165,6 +168,7 @@ const App = {
     <notifications-drawer v-if="showNotifs" @close="showNotifs = false"/>
     <tour-guide/>
     <feedback-dialog/>
+    <chat-dock v-if="store.project && route.name === 'project'"/>
     <ref-preview/>
   </div>
   <div class="toasts"><div v-for="t in store.toasts" :key="t.id" class="toast" :class="t.type">{{ t.message }}</div></div>`,
@@ -206,6 +210,7 @@ app.component('help-view', HelpView);
 app.component('tour-guide', TourGuide);
 app.component('feedback-view', FeedbackView);
 app.component('feedback-dialog', FeedbackDialog);
+app.component('chat-dock', ChatDock);
 app.component('ref-preview', RefPreview);
 app.component('section-home', SectionHome);
 app.component('section-activity', SectionActivity);

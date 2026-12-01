@@ -1,6 +1,6 @@
 import { api } from '../api.js';
 import { explain } from '../action-help.js';
-import { store, go, link, attempt, toast, refreshProject, refreshMentionables, refreshCounters, markRead, markAllRead } from '../store.js';
+import { store, go, link, attempt, toast, refreshProject, refreshMentionables, refreshCounters, markRead, markAllRead, isOnline } from '../store.js';
 import { timeAgo, fullDate, memberSince } from '../util.js';
 import { QUESTION_STATUS } from '../questions-model.js';
 import { aiTimeSummary, computeTime } from '../ai-model.js';
@@ -126,7 +126,9 @@ export const OverviewView = {
     p() { return store.project; },
     isOwner() { return this.p.my_role === 'owner'; },
     questionUnread() { return store.counters.unread?.question?.[this.p.id] || 0; },
-    people() { return this.p.members.map((m) => ({ ...m, c: this.d?.people?.[m.id] || {} })); },
+    // Online first, then as listed: the team panel is where one sees who is here now.
+    people() { return this.p.members.map((m) => ({ ...m, c: this.d?.people?.[m.id] || {}, on: isOnline(m) })).sort((a, b) => b.on - a.on); },
+    onlineCount() { return this.p.members.filter(isOnline).length; },
   },
   created() { this.seg = { QUESTION_SEGMENTS, STRATEGY_SEGMENTS, FACT_SEGMENTS, PROOF_SEGMENTS }; this.qStatus = QUESTION_STATUS; },
   mounted() { this.load(); },
@@ -193,8 +195,8 @@ export const OverviewView = {
       </div>
       <div class="dash-col">
         <section class="panel"><header><h2><icon name="history" :size="15"/> Recent activity</h2></header><activity-feed :items="d.activity"/></section>
-        <section class="panel"><header><h2><icon name="users" :size="15"/> Team</h2><a :href="link('members')">People ›</a></header>
-          <a v-for="m in people" :key="m.id" class="team-row" :href="link('members', null, {user: m.id})"><avatar :name="m.name" :id="m.id" :kind="m.kind" :size="32"/><span><b>{{ m.name }}</b><small>{{ m.kind === 'agent' ? (m.ai_model || 'AI agent') : (m.role === 'owner' ? 'Owner' : 'Member') }}</small></span>
+        <section class="panel"><header><h2><icon name="users" :size="15"/> Team</h2><span v-if="onlineCount" class="online-now" title="Members with the site open in front of them in the last two minutes. Each member can hide it on their profile.">{{ onlineCount }} online</span><span class="grow"></span><a :href="link('members')">People ›</a></header>
+          <a v-for="m in people" :key="m.id" class="team-row" :href="link('members', null, {user: m.id})"><avatar :name="m.name" :id="m.id" :kind="m.kind" :size="32" :online="m.on"/><span><b>{{ m.name }}</b><small>{{ m.kind === 'agent' ? (m.ai_model || 'AI agent') : (m.role === 'owner' ? 'Owner' : 'Member') + (m.on ? ' · online now' : '') }}</small></span>
             <span v-if="m.c.ai_online" class="team-ai" title="Their AI client is running"><icon name="sparkles" :size="11"/> AI on</span>
             <span class="team-n" title="Facts entered and reviews"><icon name="graph" :size="12"/> {{ (m.c.facts || 0) + (m.c.reviews || 0) }}</span></a></section>
         <section class="panel"><header><h2><icon name="files" :size="15"/> Recent files</h2><a :href="link('files')">All files ›</a></header>
@@ -233,6 +235,7 @@ export const MembersView = {
     me() { return store.user.id; },
     highlight() { return this.query?.user ? +this.query.user : null; },
     humans() { return this.p.members.filter((m) => m.kind !== 'agent'); },
+    onlineCount() { return this.humans.filter(isOnline).length; },
     baseUrl() { return (location.origin + location.pathname).replace(/\/$/, ''); },
     newMembers() { return store.counters.totals?.member || 0; },
     waiting() { return store.counters.join_requests || 0; },
@@ -243,7 +246,7 @@ export const MembersView = {
   mounted() { this.loadAgents(); this.loadContrib(); this.loadRequests(); },
   template: `<div class="page wide">
     <header class="page-title"><span class="sh-icon"><icon name="users" :size="22"/></span><div><h1>People</h1><p>Everyone here can see the files, facts, questions and bibliography, and the conversations they take part in.</p></div>
-      <div class="title-kpis"><div><b>{{ humans.length }}</b><span>researchers</span></div><div><b>{{ agents.length }}</b><span>AI agents</span></div></div></header>
+      <div class="title-kpis"><div><b>{{ humans.length }}</b><span>researchers</span></div><div title="With the site open in front of them in the last two minutes. Each member can hide it on their profile."><b>{{ onlineCount }}</b><span>online now</span></div><div><b>{{ agents.length }}</b><span>AI agents</span></div></div></header>
     <section v-if="isOwner" class="panel join-panel" data-tour="who-can-join">
       <header><h2><icon name="user-plus" :size="15"/> Who can join</h2>
         <span v-if="requests.length" class="pill t-warn" :title="requests.length + ' researcher' + (requests.length === 1 ? ' waits' : 's wait') + ' for an owner’s answer'"><icon name="clock" :size="11"/> {{ requests.length }} waiting</span></header>
@@ -281,7 +284,7 @@ export const MembersView = {
     <h2 class="group-title">Researchers <span>{{ humans.length }}</span></h2>
     <div class="people-grid">
       <article v-for="m in humans" :key="m.id" class="person" :class="{hl: m.id === highlight}">
-        <header><avatar :name="m.name" :id="m.id" :size="46"/><div><h3>{{ m.name }}<small v-if="m.id === me"> you</small></h3><p>{{ m.affiliation || 'No affiliation given' }}</p>
+        <header><avatar :name="m.name" :id="m.id" :size="46" :online="isOnline(m)"/><div><h3>{{ m.name }}<small v-if="m.id === me"> you</small><span v-if="isOnline(m)" class="online-now" title="The site is open in front of them">online now</span></h3><p>{{ m.affiliation || 'No affiliation given' }}</p>
           <a :href="'https://orcid.org/' + m.orcid" target="_blank" rel="noopener" class="orcid-link">{{ m.orcid }}</a></div></header>
         <dl class="contrib"><div><dd>{{ c(m).questions }}</dd><dt>Questions</dt></div><div><dd>{{ c(m).strategies }}</dd><dt>Strategies</dt></div><div><dd>{{ c(m).facts }}</dd><dt>Facts</dt></div><div><dd>{{ c(m).reviews }}</dd><dt>Reviews</dt></div><div><dd>{{ c(m).files }}</dd><dt>Files</dt></div></dl>
         <p class="person-since muted small" :title="m.joined_at ? 'Member since ' + fullDate(m.joined_at) : ''">{{ memberSince(m) }}</p>
@@ -323,7 +326,7 @@ export const MembersView = {
     </modal>
   </div>`,
   methods: {
-    timeAgo, fullDate, memberSince, explain,
+    timeAgo, fullDate, memberSince, explain, isOnline,
     async loadRequests() {
       if (!this.isOwner) return;
       const r = await attempt(() => api.get(`api/projects/${this.p.id}/join-requests`));
@@ -426,6 +429,7 @@ export const ProfileView = {
   data() { return { form: { name: store.user.name, affiliation: store.user.affiliation || '', email: store.user.email || '' }, keys: [], keyName: '', newKey: null, busy: false, projects: [] }; },
   computed: {
     user() { return store.user; },
+    showOnline() { return store.showOnline !== false; },
     baseUrl() { return (location.origin + location.pathname).replace(/\/$/, ''); },
     setup() { return `export OQ_URL=${this.baseUrl}\nexport OQ_KEY=${this.newKey?.token || ''}`; },
     instructions() {
@@ -458,6 +462,9 @@ Do not mark anything as verified on my behalf. Humans and other models review th
           <div class="grid2"><label class="field"><span>Display name</span><input v-model="form.name"></label>
           <label class="field"><span>Affiliation</span><input v-model="form.affiliation"></label></div>
           <label class="field"><span>Email <small class="muted">(only visible to you)</small></span><input v-model="form.email" type="email"></label>
+          <div class="field"><span>Presence</span>
+            <label class="check" title="Applied at once, in all your projects"><input type="checkbox" :checked="showOnline" @change="setShowOnline($event.target.checked)"> Show the members of my projects when I am online</label>
+            <small class="muted">{{ showOnline ? 'A green dot on your picture, while the site is open in front of you. Applied at once, in all your projects.' : 'You never appear online, and the platform does not record when you were last here. Applied at once, in all your projects.' }}</small></div>
           <div class="row-end"><button class="btn primary">Save</button></div>
         </form>
         <section class="panel keys-card"><header><h2><icon name="key" :size="15"/> Personal API keys</h2></header>
@@ -519,6 +526,10 @@ Do not mark anything as verified on my behalf. Humans and other models review th
       if (!confirm(`Revoke the key “${k.name}”? Clients using it stop working immediately.`)) return;
       const r = await attempt(() => api.del(`api/me/keys/${k.id}`), 'Key revoked');
       if (r) this.keys = r.keys;
+    },
+    async setShowOnline(on) {
+      if (await attempt(() => api.patch('api/me', { show_online: on }), on ? 'Members of your projects now see when you are online' : 'Hidden: you no longer appear online')) store.showOnline = on;
+      refreshCounters();
     },
     async save() {
       if (await attempt(() => api.patch('api/me', this.form), 'Profile saved')) Object.assign(store.user, this.form);

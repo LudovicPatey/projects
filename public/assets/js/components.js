@@ -13,6 +13,10 @@ export function loadAiUsage(again = false) {
 }
 
 export const ICONS = {
+  chat: '<path d="M21 12a8 8 0 0 1-11.6 7.1L4 20.5l1.4-4.9A8 8 0 1 1 21 12z"/><path d="M8.5 11h7"/><path d="M8.5 14.5h4.5"/>',
+  send: '<path d="M22 2 11 13"/><path d="M22 2l-7 20-4-9-9-4z"/>',
+  minus: '<path d="M5 12h14"/>',
+  'chevron-left': '<path d="m15 18-6-6 6-6"/>',
   sparkles: '<path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/><path d="M19 15v4"/><path d="M17 17h4"/><path d="M5 3v3"/><path d="M3.5 4.500h3"/>',
   clock: '<circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/>',
   more: '<circle cx="5" cy="12" r="1.4"/><circle cx="12" cy="12" r="1.4"/><circle cx="19" cy="12" r="1.4"/>',
@@ -80,7 +84,7 @@ export const Icon = {
 };
 
 export const Avatar = {
-  props: { name: String, id: [Number, String], size: { type: Number, default: 32 }, kind: String },
+  props: { name: String, id: [Number, String], size: { type: Number, default: 32 }, kind: String, online: Boolean },
   computed: {
     bot() { return this.kind === 'agent'; },
     style() {
@@ -88,8 +92,8 @@ export const Avatar = {
     },
     text() { return initials(this.name); },
   },
-  template: `<span class="avatar" :class="{bot}" :style="style" :title="bot ? name + ' (AI agent)' : name">
-    <icon v-if="bot" name="bot" :size="Math.round(size * 0.6)"/><template v-else>{{ text }}</template></span>`,
+  template: `<span class="avatar" :class="{bot}" :style="style" :title="bot ? name + ' (AI agent)' : online ? name + ' (online now)' : name">
+    <icon v-if="bot" name="bot" :size="Math.round(size * 0.6)"/><template v-else>{{ text }}</template><i v-if="online" class="avatar-online" :style="{width: Math.max(8, Math.round(size * 0.28)) + 'px', height: Math.max(8, Math.round(size * 0.28)) + 'px'}" aria-label="Online now"></i></span>`,
 };
 
 /** Small "AI agent" tag shown next to the name of an agent. */

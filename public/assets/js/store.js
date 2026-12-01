@@ -10,6 +10,7 @@ let readTimer = null;
 export const store = reactive({
   aiUsage: null, // the person's AI requests of the last 24 hours, against the limit
   user: null,
+  showOnline: true, // whether the members of their projects see when they are online (src/Presence.php)
   dev: false,
   project: null,
   mentionables: { users: [], documents: [], bib: [], facts: [], questions: [], strategies: [] },
@@ -72,12 +73,20 @@ export async function refreshMentionables() {
 export async function refreshCounters() {
   if (!store.user) return;
   try {
-    store.counters = await api.get('api/counters' + (store.project ? `?project=${store.project.id}` : ''));
+    // A tab in the background says so: its person is not shown online for it (src/Presence.php).
+    const q = [store.project ? `project=${store.project.id}` : '', document.hidden ? 'away=1' : ''].filter(Boolean).join('&');
+    store.counters = await api.get('api/counters' + (q ? '?' + q : ''));
     queueReads();
   } catch { /* ignore polling errors */ }
 }
 
 // ---------- per-user read state ----------
+/** Whether a member of the open project is online now: from the last poll, or from the member list until the first one. */
+export function isOnline(m) {
+  if (!m || m.kind === 'agent') return false;
+  return store.counters.online ? store.counters.online.includes(m.id) : !!+m.online;
+}
+
 export function unreadCount(type, id) { return store.counters.unread?.[type]?.[id] || 0; }
 
 /** An item counts as read once it has stayed on screen for a moment, in a visible tab. */

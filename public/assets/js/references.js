@@ -18,6 +18,7 @@ export const REF_TYPES = {
   conversation: { label: 'Conversation', plural: 'Conversations', icon: 'mail', aliases: ['conv', 'conversation', 'mail'] },
   message: { label: 'Message', plural: 'Messages', icon: 'reply', aliases: ['msg', 'message', 'messages'] },
   comment: { label: 'Comment', plural: 'Comments', icon: 'comment', aliases: ['comment', 'comments'] },
+  chat: { label: 'Chat message', plural: 'Chat messages', icon: 'chat', aliases: ['chat'] },
   aitask: { label: 'AI task', plural: 'AI tasks', icon: 'sparkles', aliases: ['task', 'tasks', 'aitask'] },
   user: { label: 'Person', plural: 'People', icon: 'user', aliases: ['user', 'person', 'people', 'who'] },
   project: { label: 'Project', plural: 'Project', icon: 'home', aliases: ['project'] },

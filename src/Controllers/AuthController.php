@@ -47,6 +47,7 @@ final class AuthController
         Response::json([
             'user' => $u,
             'tours_seen' => $u ? Tours::parse(Db::value('SELECT tours_seen FROM users WHERE id = ?', [$u['id']])) : [],
+            'show_online' => $u ? (bool)Db::value('SELECT show_online FROM users WHERE id = ?', [$u['id']]) : true,
             'csrf' => Auth::csrf(),
             'dev' => Config::isDev(),
             'orcid_sandbox' => (bool)Config::get('orcid.sandbox'),
@@ -68,6 +69,10 @@ final class AuthController
             $seen = Tours::merge(Db::value('SELECT tours_seen FROM users WHERE id = ?', [Auth::id()]), $r->input('tours_seen'));
             if ($seen === null) throw new HttpError(422, 'Unknown tutorial.');
             $data['tours_seen'] = $seen;
+        }
+        if ($r->input('show_online') !== null) {
+            $data['show_online'] = filter_var($r->input('show_online'), FILTER_VALIDATE_BOOLEAN) ? 1 : 0;
+            if (!$data['show_online']) $data['last_seen_at'] = null; // hidden: when they were last here is no longer kept
         }
         if ($data) Db::update('users', $data, 'id = :id', ['id' => Auth::id()]);
         Response::json(['ok' => true]);

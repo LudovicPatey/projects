@@ -39,7 +39,11 @@ final class NotificationController
         $me = Auth::id();
         $pid = (int)($r->query['project'] ?? 0);
         $state = $pid && Access::role($pid) ? Activity::unread($pid, $me) : ['items' => [], 'totals' => []];
+        // Asked every 15 seconds by the interface: a person with the tab in front is online. A hidden tab says "away".
+        if (!Auth::isClient() && !Auth::isAgent() && ($r->query['away'] ?? '') !== '1') \App\Presence::seen($me);
         Response::json([
+            'online' => $pid && Access::role($pid) ? \App\Presence::online($pid) : [],
+            'chat' => $pid && Access::role($pid) && !Auth::isAi() ? ChatController::unread($pid, $me) : 0,
             'notifications' => (int)Db::value('SELECT COUNT(*) FROM notifications WHERE user_id = ? AND read_at IS NULL', [$me]),
             'conversations' => $state['totals']['conversation'] ?? 0,
             'feedback' => FeedbackController::unseen($me),

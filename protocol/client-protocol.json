@@ -1,7 +1,7 @@
 {
  "min_version": "1.0.0",
- "client_version": "1.23.4",
- "fingerprint": "b7a29059aec6a0f96cd4cead8419ad27a287cf037aa9ae71ffa5f5ad085707ef",
+ "client_version": "1.24.0",
+ "fingerprint": "dfabc75953100ae751336998250246a366cfbd08ab29ea503af00e896b79ada4",
  "routes": [
   "GET /api/ai/procedures AiTaskController::procedures",
   "GET /api/bib/{id}/pdf BibController::pdf",
@@ -114,7 +114,7 @@
   "AiTaskController::complete": "14649896d16f0ea92e077574c6cc23551b603cc748c2c80b72f835af4af99161",
   "AiTaskController::computeSummary": "a8b57a62535a0c6a88dc28ae65cef5b9402f8f9780a255496fd4957e5d637912",
   "AiTaskController::computers": "e4eb9a314ca38ddf51970b7d93c33be7232c200f45f0d426e4b0a5c18a5454c5",
-  "AiTaskController::context": "9138c51154e25c80a59d3fc2643a3cf2382eb6a9309a281a825ef726e5867186",
+  "AiTaskController::context": "9c27e2bcfbbc376be4496fd3d62ff17cec1728931bdcf85159d67a09281b799b",
   "AiTaskController::conversationBlocked": "f32758b0c318c285be52be714f866a1368c141c814a73ed17274f29767916a6e",
   "AiTaskController::conversationComments": "5e6966d4aa5a5837698eb6f45632134ce5f7512306728fcf630e3e229a582f33",
   "AiTaskController::conversationHash": "edee696dcf4e3013026a75be4b20f37b502f78bc1eed6128113f66a7d8af0276",
@@ -146,7 +146,7 @@
   "AiTaskController::overview": "3bdd2b78c16a21dc0e2d5d05112e527d96a5c329d48d61e9b7044c270336e721",
   "AiTaskController::owned": "eaeaafdd80af0b378ab3fc612d2d975429ff06c90c16db12adaa4fa2f9790d56",
   "AiTaskController::pinRewrite": "b7b396c0a78cd551ed0707e6708900eb4f2173feb05b9755d92ca8e86e080f5a",
-  "AiTaskController::postReply": "90df8bebf96f2ed48b781a12cb379950e32c7d5a99b271f76aee378355d1c47d",
+  "AiTaskController::postReply": "7e1ded5477bb253e16b5fd57e452eca0a998f6546e0379a857b4e42fa034a347",
   "AiTaskController::present": "318c368e68862624b1416d15f7c76742dbddd3ad3807dca88a72505ab9d8d840",
   "AiTaskController::presentSuggestion": "8354a522973c884b3d02329a1ce885b91f15c5840e461bd1ad60fdb70d1b1c29",
   "AiTaskController::priority": "bce9900af6621865fac1430acc4ac7ea341f97a3f169926f1a0cae7e04758a4a",
@@ -386,7 +386,7 @@
   "Journal::PARENT": "b5a2c8558804a4066d52b6bf2b6dd9b728a284824b95b0690cac2b36aa85f3aa",
   "Journal::QUIET": "d0cdadfdd8d384f97f35b5d69aebfb7ed5ae2cc2513b0d593101bb804f58f75b",
   "Journal::SECRET": "b4a477f347b3eb9c4376e0b325c3b3865fdcbd0242e09c294191f93839c93120",
-  "Journal::SKIP_TABLES": "37ca9bfca5244ff555505fa1de197e042a7ffdd500add796a636fbb401dca4f2",
+  "Journal::SKIP_TABLES": "c7ec5d112bff4942e9486b6d27cc44a8915ea7012537dec4543a7db4b2c4f4ba",
   "Journal::clean": "bfe2c2eb92d0848b882dc39cb224e3ba7fb4c6a593fff4313ee8280a1e14fd6b",
   "Journal::deleted": "528c30f4c03301a53743c5fb5c5831abc9586c6f9ecb62858b733072ff6bb9a3",
   "Journal::event": "81006d77671b2b80373717fc625388dfcb18dc548dda8ad98700cf5e0e6496de",
@@ -477,6 +477,8 @@
   "NotationController::variants": "9a86001792fa96ee26918399db5f03f8b8c5e5f520cfff9443edd545758b8167",
   "Notify::mentions": "87e12b1918ae6b9f84992280147d662e5dc4a5fff01d5418c4f370b99106da23",
   "Notify::send": "49a37c414cc94840696f77cfb49f21cc9ee4bfed2c9785504b4ab0825b71d7fe",
+  "Presence::WINDOW": "5b01acf00046b04504975533a67481e6e6daca4ba18b6d39dba55d1c28f3a877",
+  "Presence::since": "113e5df7c63e08cb2cfd9a5148c37716a7e62e9461be41f8b0024bd844a3972b",
   "Procedures::CAPABILITIES": "4dce42bbadf21b695afcf974783a43c20da9c3e58306e6347d7f13d1e61f5e30",
   "Procedures::INSTRUCTIONS": "b740b5ee19d4b1ea69284b47b3b97ca824635eaed4c71ee429c1bf667b89210f",
   "Procedures::REQUEST_NOTE": "24b0a276d5999286c5ee3500049fb549cab02c47210fcc847ff3fd0c652e1b6a",
@@ -494,7 +496,7 @@
   "Procedures::version": "eb27a90773d55526e2d4aa6eb29d06d927ab1bdfb5954c3ef1a40b9a5f626583",
   "ProjectController::canCreate": "99b77ff6a28721afaf239e3383695c8357e9a929c17d2bb66d57386e200d0055",
   "ProjectController::list": "7501138eeee30d5565444f9b55938bcf01cd5b99402e7316cd75fe531ccfd60d",
-  "ProjectController::members": "27c640e6421f19212b994739f5aff1e8d833e05ac0e07557b30b4aa7c044846b",
+  "ProjectController::members": "016a4ffaebeea3e21cfdc252403565d87aed32e28f92a6a522fc347ad4050bc7",
   "ProofRepair::BATCH": "46fdcb2516a92a832b780518e7a22bad7cedcbdf5bd4ce196742e76e4a07c17d",
   "ProofRepair::CHARS": "43dd88fbe8c63652398eba7f48aeb0df8d67cd7002bbe42a2ad0ff263b685e8f",
   "ProofRepair::ROUNDS": "f6cc850e045d52bb02de323c143468561810ec8efd5088c766050b87113f6f87",
@@ -598,10 +600,10 @@
   "QuestionController::withdrawAnswer": "68e19a722add6224f2c9922fd3e2949dcb456950e62e7c3d1248b3256cecd2ed",
   "References::COMMENT_TARGETS": "79465f55dc258d90100d64c53b0214f899fbc74cfdb8e49b1d8a7254f775a8e5",
   "References::MAX_RESOLVE": "217e5e8a6e857634449b68c689a3892d576d6eee0d54c1e65d44e2acc7ec3e26",
-  "References::PRIVATE": "5ea9471ca01a378126960f0b4f90652bf57cb2e3b85eae8fca24393c610c2478",
-  "References::TYPES": "2dc7b4f7fd0f1de317b1258c98378f4b04bf2c7defc97eeab3276163ce7e86da",
+  "References::PRIVATE": "e4b56a8473bbf567e4b7e784943133e9267325041110362d11f47d5387d86a1b",
+  "References::TYPES": "59881cb77c44b2db5d7399dc0440de5397565055daed72e8b8e213bd6cf87cd1",
   "References::item": "ec183c2a03b79b7e40712e9e8e759f842e746cf8cb54e49e86a5551e7deda4b8",
-  "References::load": "fb4f63359cd22afc3b6ffcf99e6c2027a2573edaec8ac1c8dbe91a5d3f78f6f1",
+  "References::load": "3f6f312eed7da1d200bd847ec9b2b3c9c5d3f6477a83dfdeaedb294a2dca179e",
   "References::plain": "4ba7bf9a2feee804bedcdd78e2f25f7020e158d0b07028035100b89b5313204d",
   "References::publicItem": "8e17b608f2052d1f3957c33b6b488e073211292ec6ae93635baa420c840aa9ae",
   "References::resolve": "a55c41760f68460d216d50f30dfab8e9db63ab619edc4df64fb385019d1069d8",
@@ -2282,6 +2284,33 @@
     "+AiTaskController::clientLabel",
     "+StatementFix::sameAsProofs",
     "+StatementFix::sameStatement"
+   ]
+  },
+  {
+   "date": "2026-12-01",
+   "decision": "compatible",
+   "client_version": "1.24.0",
+   "min_version": "1.0.0",
+   "note": "Who is online: /api/counters returns online and accepts away=1; members carry online; PATCH /api/me accepts show_online. Clients ignore the new fields, and their key never counts as online",
+   "changed": [
+    "ProjectController::members",
+    "+Presence::WINDOW",
+    "+Presence::since"
+   ]
+  },
+  {
+   "date": "2026-12-01",
+   "decision": "compatible",
+   "client_version": "1.24.0",
+   "min_version": "1.0.0",
+   "note": "Live chat for people: new /api/projects/{id}/chat routes and /api/chat/{id}; @AI in the project room queues an ask task with source_type chat and context.thread, which released clients answer as any ask; counters add chat",
+   "changed": [
+    "AiTaskController::context",
+    "AiTaskController::postReply",
+    "Journal::SKIP_TABLES",
+    "References::PRIVATE",
+    "References::TYPES",
+    "References::load"
    ]
   }
  ]

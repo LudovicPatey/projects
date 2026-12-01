@@ -4,7 +4,7 @@ declare(strict_types=1);
 require __DIR__ . '/../src/bootstrap.php';
 
 use App\{Auth, Config, HttpError, Request, Response};
-use App\Controllers\{AgentController, AiTaskController, AuthController, BibController, CommentController, ConsolidationController, ConversationController, DashboardController,
+use App\Controllers\{AgentController, AiTaskController, AuthController, BibController, ChatController, CommentController, ConsolidationController, ConversationController, DashboardController,
     DocumentController, ExportController, FactController, FeedbackController, HelpController, KeyController, AdminController, AuditController, JoinController, NotationController, NotificationController, ProjectController, ProverController, QuestionController, ReferenceController, SearchController};
 
 $routes = [
@@ -202,6 +202,10 @@ $routes = [
     ['POST',   '/api/projects/{pid}/conversations',       [ConversationController::class, 'create']],
     ['GET',    '/api/conversations/{id}',                 [ConversationController::class, 'show']],
     ['POST',   '/api/conversations/{id}/messages',        [ConversationController::class, 'postMessage']],
+    ['GET',    '/api/projects/{id}/chat',                 [ChatController::class, 'show']],
+    ['POST',   '/api/projects/{id}/chat',                 [ChatController::class, 'post']],
+    ['POST',   '/api/projects/{id}/chat/to-conversation', [ChatController::class, 'toConversation']],
+    ['DELETE', '/api/chat/{id}',                          [ChatController::class, 'delete']],
     ['POST',   '/api/conversations/{id}/participants',    [ConversationController::class, 'addParticipants']],
     ['POST',   '/api/conversations/{id}/leave',           [ConversationController::class, 'leave']],
     ['PATCH',  '/api/conversations/{id}/flags',           [ConversationController::class, 'flags']],

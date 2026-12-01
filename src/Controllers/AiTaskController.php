@@ -1054,6 +1054,12 @@ final class AiTaskController
             Activity::touch($pid, $c['target_type'], (int)$c['target_id'], 'comment', $id);
             return ['type' => 'comment', 'id' => $id, 'target_type' => $c['target_type'], 'target_id' => (int)$c['target_id'], 'root' => $root];
         }
+        if ($t['source_type'] === 'chat') {
+            $m = Db::one('SELECT room FROM chat_messages WHERE id = ?', [$t['source_id']]);
+            if (!$m) throw new HttpError(409, 'The chat message was deleted.');
+            $id = Db::insert('chat_messages', $stamp + ['project_id' => $pid, 'room' => $m['room'], 'author_id' => $author, 'ai_model' => $model, 'body_html' => $body['html'], 'created_at' => $now]);
+            return ['type' => 'chat', 'id' => $id, 'room' => $m['room']];
+        }
         return ['type' => 'task', 'id' => (int)$t['id'], 'text' => $text];
     }
 
@@ -1230,6 +1236,12 @@ final class AiTaskController
             // The question is the last message here, even if people replied before a client took it.
             $ctx['thread'] = self::thread(Db::all('SELECT * FROM (SELECT m.id, m.body_html, m.created_at, u.name AS author, u.kind FROM messages m JOIN users u ON u.id = m.author_id WHERE m.conversation_id = ? AND m.id <= ? ORDER BY m.id DESC LIMIT 100) x ORDER BY id', [$cid, $id]));
             $ctx['subject'] = Db::value('SELECT subject FROM conversations WHERE id = ?', [$cid]);
+        }
+        if ($type === 'chat') {
+            // The last messages of the project room, up to the one with "@AI": the question is its last message.
+            $ctx['thread'] = self::thread(Db::all("SELECT * FROM (SELECT m.id, m.body_html, m.created_at, u.name AS author, u.kind FROM chat_messages m JOIN users u ON u.id = m.author_id
+                WHERE m.project_id = ? AND m.room = 'project' AND m.deleted_at IS NULL AND m.id <= ? ORDER BY m.id DESC LIMIT 40) x ORDER BY id", [$pid, $id]));
+            $ctx['subject'] = 'The live chat of the project';
         }
         if ($type === 'comment') {
             $c = Db::one('SELECT * FROM comments WHERE id = ?', [$id]);

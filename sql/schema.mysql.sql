@@ -13,7 +13,9 @@ CREATE TABLE IF NOT EXISTS users (
   tours_seen VARCHAR(60) NULL,                -- first-use tutorials already seen
   created_at DATETIME NOT NULL,               -- when the account was made: at the first sign-in, or when an owner added the researcher
   last_login_at DATETIME NULL,
-  first_login_at DATETIME NULL                -- the first sign-in (recorded since 2026-11-26)
+  first_login_at DATETIME NULL,               -- the first sign-in (recorded since 2026-11-26)
+  last_seen_at DATETIME NULL,                 -- the site last in front of them, for who is online (src/Presence.php); not kept when hidden
+  show_online TINYINT(1) NOT NULL DEFAULT 1   -- 0: never shown online to anyone, set on their profile
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS projects (
@@ -172,6 +174,34 @@ CREATE TABLE IF NOT EXISTS messages (
   edited_at DATETIME NULL,
   FOREIGN KEY (conversation_id) REFERENCES conversations(id) ON DELETE CASCADE,
   FOREIGN KEY (author_id) REFERENCES users(id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- The live chat (src/Controllers/ChatController.php): the room of the whole project, and direct chats between two members.
+CREATE TABLE IF NOT EXISTS chat_messages (
+  id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  project_id INT UNSIGNED NOT NULL,
+  room VARCHAR(40) NOT NULL,              -- 'project', or 'dm:<smaller user id>:<larger user id>'
+  author_id INT UNSIGNED NOT NULL,
+  ai_model VARCHAR(120) NULL,             -- an answer to @AI
+  ai_user_id INT UNSIGNED NULL,
+  ai_generation_ms INT UNSIGNED NULL,
+  body_html MEDIUMTEXT NOT NULL,
+  created_at DATETIME NOT NULL,
+  deleted_at DATETIME NULL,               -- removed by its author: shown as removed, kept in the journal
+  KEY idx_chat_room (project_id, room, id),
+  FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
+  FOREIGN KEY (author_id) REFERENCES users(id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- The last chat message each person has seen in each room, for unread counts.
+CREATE TABLE IF NOT EXISTS chat_reads (
+  project_id INT UNSIGNED NOT NULL,
+  user_id INT UNSIGNED NOT NULL,
+  room VARCHAR(40) NOT NULL,
+  last_read_id INT UNSIGNED NOT NULL DEFAULT 0,
+  PRIMARY KEY (project_id, user_id, room),
+  FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
+  FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- Comment threads on conversations, documents and bibliography entries.

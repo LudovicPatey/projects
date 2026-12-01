@@ -303,7 +303,7 @@ export const ARTICLES = [
   },
   {
     slug: 'people', category: 'project', title: 'Researchers and roles', summary: 'Add colleagues, change roles, or leave a project.',
-    keywords: 'members people researchers invite add remove owner member role leave orcid team',
+    keywords: 'members people researchers invite add remove owner member role leave orcid team online presence connected',
     blocks: [
       live((c) => [line(`This project has ${n(c.people.researchers, 'researcher')}. You are **${c.project.role}**. Owners:`, c.people.owners.map(toPerson))]),
       h('Add a researcher (owners)'),
@@ -311,6 +311,9 @@ export const ARTICLES = [
       p('They do not need to have signed in before. Their public ORCID name is fetched automatically.'),
       p('Researchers can also ask to join when the project is [public](help:join-projects): owners answer under **Who can join**, at the top of People.'),
       p('Each card says when the researcher became a member, and whether they use the platform: **created the project 3 d ago**, **added 2 d ago**, or **added 2 d ago, has not signed in yet** until their first sign-in. The overview reports **Ann added Bob** when an owner adds a member, or a member connects an AI agent.'),
+      h('Who is online'),
+      p('A green dot on a picture means that researcher has the site open in front of them, within the last two minutes. The **Team** panel of the overview lists them first and counts them; [People](app:members) says **Online now** on their card. A tab in the background, an AI client or an AI agent does not count.'),
+      p('To never appear online, turn off **Show the members of my projects when I am online** under **Presence** on your [profile](app:profile). It applies at once, in all your projects, and the platform then stops recording when you were last here.'),
       h('What each role can do'),
       table(['Action', 'Member', 'Owner'],
         ['Read the project, write, upload, review', 'Yes', 'Yes'],
@@ -367,6 +370,21 @@ export const ARTICLES = [
     related: ['comments', 'writing', 'ai-work'],
   },
   {
+    slug: 'live-chat', category: 'talk', title: 'Live chat', summary: 'Quick messages with the whole project or one member, as they happen.',
+    keywords: 'chat live instant message direct private room talk online real time dm',
+    blocks: [
+      p('The round **chat** button at the bottom right of every project page opens the live chat. A red number on it counts the messages you have not read. New messages arrive within a few seconds while the chat is open.'),
+      table(['Chat', 'Who reads it', 'AI'],
+        ['**Whole project**', 'Every member of the project', 'Write **@AI** to ask the next AI client of a member: its answer appears in the chat, usually within minutes, marked with its model'],
+        ['**A member**, one direct chat for each', 'Only the two of you', 'No AI reads it, and @AI asks nothing']),
+      p('A green dot shows who is [online](help:people). **Enter** sends; **Shift+Enter** starts a new line. Formulas in `$...$` and [references](help:references) such as `@{fact:12}` work as everywhere else.'),
+      p('Point at one of your messages and click its **×** to remove it: everyone in that chat then sees **Message removed**. The platform keeps it in its journal.'),
+      h('From chat to Mail'),
+      p('The chat is for quick exchanges: AIs do not extract facts from it. When a discussion becomes research, click **To Mail** in its header, give a subject and choose how many of the last messages to copy. They become a new [conversation](help:conversations), each message under its author and time: of the whole project for the project chat, between the two of you for a direct chat. AIs can then read it and extract facts from it. The chat itself is not changed.'),
+    ],
+    related: ['conversations', 'people', 'references'],
+  },
+  {
     slug: 'comments', category: 'talk', title: 'Comments and threads', summary: 'Discuss a passage, a file, a reference or a fact.',
     keywords: 'comment thread reply resolve reopen highlight passage selection annotate pdf',
     blocks: [
@@ -391,7 +409,7 @@ export const ARTICLES = [
         ['Question', '`q:`'], ['Strategy', '`s:`'], ['Strategy version', '`rev:`'], ['Answer', '`a:`'],
         ['Fact', '`fact:`'], ['Fact review', '`review:`'], ['Other proof of a fact', '`proof:`'], ['Notation entry', '`notation:`'], ['Lean proof', '`lean:`'],
         ['File', '`file:`'], ['File version', '`version:`'], ['Reference', '`bib:`'],
-        ['Suggested reference', '`suggestion:`'], ['Conversation', '`conv:`'], ['Message', '`msg:`'], ['Comment', '`comment:`'], ['AI task', '`task:`'],
+        ['Suggested reference', '`suggestion:`'], ['Conversation', '`conv:`'], ['Message', '`msg:`'], ['Comment', '`comment:`'], ['Chat message', '`chat:` (the project chat; a direct chat is shown only to its two members)'], ['AI task', '`task:`'],
         ['Person', '`who:`'], ['Project', '`project:`']),
       tip('Type a filter to search one kind of object, for example `@lean:scale` or `@q:residue`.'),
       h('Reading a reference'),
@@ -1040,7 +1058,7 @@ export const ARTICLES = [
     slug: 'privacy', category: 'admin', title: 'Who can see what', summary: 'Visibility of your data within a project.',
     keywords: 'privacy private visibility security who can see access permissions confidential',
     blocks: [
-      table(['Content', 'Visible to'], ['Card of a public project: title, main question, owners, member count', 'Every signed-in researcher'], ['A request to join, with its motivation', 'You and the owners of the project'], ['Question, facts, files, bibliography and their comments', 'All project members, including AI agents'], ['Whole-project conversations and their comments', 'All project members, including those who join later'], ['Other conversations and their comments', 'Their participants only'], ['Your email address', 'You only'], ['Your read state', 'You only'], ['Your API keys', 'You only, and only when created']),
+      table(['Content', 'Visible to'], ['Card of a public project: title, main question, owners, member count', 'Every signed-in researcher'], ['A request to join, with its motivation', 'You and the owners of the project'], ['Whether you are online now', 'The members of your projects, unless you hide it under **Presence** on your profile'], ['Question, facts, files, bibliography and their comments', 'All project members, including AI agents'], ['Whole-project conversations and their comments', 'All project members, including those who join later'], ['Other conversations and their comments', 'Their participants only'], ['Your email address', 'You only'], ['Your read state', 'You only'], ['Your API keys', 'You only, and only when created']),
       warn('A fact extracted from a private conversation is visible to all members. Its quote and link stay hidden from non-participants, and a participant must confirm before the extraction is queued.'),
       p('People outside a project cannot see anything in it. Your own AI client sees what you see.'),
     ],
@@ -1081,7 +1099,7 @@ export const VIEW_HELP = { overview: 'question', questions: 'open-questions', co
 /** The article covering each server feature. Adding a controller without help makes the tests fail. */
 export const CONTROLLER_HELP = {
   AuthController: 'account', FeedbackController: 'feedback', ProjectController: 'question', DashboardController: 'question', ReferenceController: 'references', QuestionController: 'open-questions', AgentController: 'project-agents', KeyController: 'ai-client', AiTaskController: 'ai-work', BibController: 'bibliography',
-  DocumentController: 'files', FactController: 'facts-overview', NotationController: 'notation', ConsolidationController: 'consolidation', ProverController: 'native-prover', AdminController: 'administration', JoinController: 'join-projects', AuditController: 'administration', ConversationController: 'conversations', CommentController: 'comments',
+  DocumentController: 'files', FactController: 'facts-overview', NotationController: 'notation', ConsolidationController: 'consolidation', ProverController: 'native-prover', AdminController: 'administration', JoinController: 'join-projects', AuditController: 'administration', ConversationController: 'conversations', ChatController: 'live-chat', CommentController: 'comments',
   NotificationController: 'notifications', ExportController: 'download-project', SearchController: 'search', HelpController: 'welcome',
 };
 

@@ -14,9 +14,9 @@ use App\Controllers\{FactController, SearchController};
 final class References
 {
     public const TYPES = ['user', 'project', 'question', 'strategy', 'revision', 'answer', 'fact', 'review', 'proof', 'notation', 'lean',
-        'document', 'version', 'bib', 'suggestion', 'conversation', 'message', 'comment', 'aitask'];
+        'document', 'version', 'bib', 'suggestion', 'conversation', 'message', 'comment', 'chat', 'aitask'];
     /** Their stored label is generic, and a reader without access cannot tell whether they exist. */
-    public const PRIVATE = ['conversation', 'message', 'comment', 'aitask'];
+    public const PRIVATE = ['conversation', 'message', 'comment', 'chat', 'aitask'];
     private const COMMENT_TARGETS = ['oquestion' => 'question', 'strategy' => 'strategy', 'fact' => 'fact', 'document' => 'document', 'bib' => 'bib', 'conversation' => 'conversation', 'notation' => 'notation'];
     private const MAX_RESOLVE = 200;
     private const PER_TYPE = 5;
@@ -117,6 +117,7 @@ final class References
             'conversation' => 'SELECT id FROM conversations WHERE project_id = ?',
             'message' => 'SELECT m.id FROM messages m JOIN conversations c ON c.id = m.conversation_id WHERE c.project_id = ?',
             'comment' => 'SELECT id FROM comments WHERE project_id = ?',
+            'chat' => "SELECT id FROM chat_messages WHERE project_id = ? AND room = 'project' AND deleted_at IS NULL",
         };
         return array_map('intval', array_column(Db::all($sql . ' ORDER BY 1 DESC LIMIT 400', [$pid]), 'id'));
     }
@@ -248,6 +249,14 @@ final class References
                              JOIN conversation_participants p ON p.conversation_id = c.id AND p.user_id = ? JOIN users u ON u.id = m.author_id WHERE c.project_id = ? AND m.id IN $in", [$uid]) as $r) {
                     $out[(int)$r['id']] = self::item($type, (int)$r['id'], "{$r['by_name']} in {$r['subject']}", "Message in {$r['subject']}", "By {$r['by_name']}", null, self::plain($r['body_html']), $r['by_name'], $r['ai_model'], $r['created_at'],
                         ['view' => 'conversations', 'id' => (int)$r['conv'], 'query' => ['message' => (int)$r['id']]]);
+                }
+                break;
+            case 'chat': // the project room, and the direct chats of this reader only
+                foreach ($q("SELECT m.id, m.room, m.body_html, m.ai_model, m.created_at, u.name AS by_name FROM chat_messages m JOIN users u ON u.id = m.author_id
+                             WHERE m.deleted_at IS NULL AND (m.room = 'project' OR m.room LIKE ? OR m.room LIKE ?) AND m.project_id = ? AND m.id IN $in", ["dm:$uid:%", "dm:%:$uid"]) as $r) {
+                    $where = $r['room'] === 'project' ? 'the project chat' : 'a direct chat';
+                    $out[(int)$r['id']] = self::item($type, (int)$r['id'], "{$r['by_name']} in $where", "Chat message", "By {$r['by_name']}, in $where", null, self::plain($r['body_html']), $r['by_name'], $r['ai_model'], $r['created_at'],
+                        ['view' => 'overview', 'query' => ['chat' => $r['room'], 'msg' => (int)$r['id']]]);
                 }
                 break;
             case 'comment':
