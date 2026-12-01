@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import { startApp } from './harness.mjs';
-import { groupMessages } from '../public/assets/js/chat-model.js';
+import { groupMessages, COPY_COUNTS, copyDefaults } from '../public/assets/js/chat-model.js';
 
 const ANN = '0000-0002-1825-0097'; const BOB = '0000-0001-5109-3700'; const EVE = '0000-0002-1694-233X';
 let app; let ann; let bob; let eve; let pid; let key;
@@ -95,4 +95,10 @@ test('the panel groups consecutive messages of one author', () => {
   const m = (id, author, at) => ({ id, author: { id: author, kind: 'human' }, created_at: at, mine: false });
   const g = groupMessages([m(1, 1, '2026-01-01 10:00:00'), m(2, 1, '2026-01-01 10:02:00'), m(3, 2, '2026-01-01 10:03:00'), m(4, 2, '2026-01-01 10:20:00')]);
   assert.deepEqual(g.map((x) => x.items.map((i) => i.id)), [[1, 2], [3], [4]]);
+});
+
+// Regression: "To Mail" opened with a count the dropdown did not offer (the number of messages loaded), so it showed empty.
+test('"To Mail" opens on a count its dropdown offers', () => {
+  for (const direct of [true, false]) assert.ok(COPY_COUNTS.includes(copyDefaults(direct, 'Bob').count));
+  assert.equal(copyDefaults(true, 'Bob').subject, 'Chat with Bob');
 });

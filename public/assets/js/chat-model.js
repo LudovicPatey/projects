@@ -19,3 +19,11 @@ export function chatTime(at, now = Date.now()) {
   if (now - d < 6 * 86400000) return d.toLocaleDateString([], { weekday: 'short' }) + ' ' + hm;
   return d.toLocaleDateString([], { day: 'numeric', month: 'short' });
 }
+
+/** How many of the last messages "To Mail" can copy: the form offers these, and starts on one of them. */
+export const COPY_COUNTS = [10, 30, 100, 200];
+
+/** The form of "To Mail" as it opens. Its count is always one the dropdown offers, so that it never shows empty. */
+export function copyDefaults(direct, title) {
+  return { subject: direct ? `Chat with ${title}` : 'From the project chat', count: 30 };
+}

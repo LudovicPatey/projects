@@ -2,7 +2,7 @@
 // with the room of the whole project and a direct chat with each member. New messages arrive within a few seconds while it is open.
 import { api } from './api.js';
 import { store, attempt, toast, link, isOnline } from './store.js';
-import { groupMessages, chatTime } from './chat-model.js';
+import { groupMessages, chatTime, COPY_COUNTS, copyDefaults } from './chat-model.js';
 
 const POLL_MS = 3000;
 
@@ -13,6 +13,7 @@ export const ChatDock = {
   },
   computed: {
     store() { return store; },
+    counts() { return COPY_COUNTS; },
     unread() { return store.counters.chat || 0; },
     current() { return this.rooms.find((r) => r.room === this.room) || { room: this.room, kind: this.room === 'project' ? 'project' : 'direct', title: this.room === 'project' ? 'Whole project' : 'Direct chat' }; },
     groups() { return groupMessages(this.messages); },
@@ -88,7 +89,7 @@ export const ChatDock = {
       if (!confirm('Remove this message? It shows as removed for everyone in this chat. A copy already made in Mail is not changed.')) return;
       if (await attempt(() => api.del(`api/chat/${m.id}`), 'Message removed')) this.messages = this.messages.map((x) => (x.id === m.id ? { ...x, deleted: true, body_html: '' } : x));
     },
-    startCopy() { this.copying = true; this.copy = { subject: this.direct ? `Chat with ${this.current.title}` : 'From the project chat', count: 30 }; },
+    startCopy() { this.copying = true; this.copy = copyDefaults(this.direct, this.current.title); },
     async doCopy() {
       const r = await attempt(() => api.post(`api/projects/${store.project.id}/chat/to-conversation`, { room: this.room, subject: this.copy.subject, count: +this.copy.count }));
       if (!r) return;
@@ -114,7 +115,7 @@ export const ChatDock = {
       <form v-if="copying && screen === 'room'" class="chat-copy" @submit.prevent="doCopy">
         <p class="muted small">A new Mail conversation {{ direct ? 'between the two of you' : 'of the whole project' }}, with each message under its author and time. AIs may then read it and extract facts from it. The chat is not changed.</p>
         <label class="field"><span>Subject</span><input v-model="copy.subject" required maxlength="255"></label>
-        <label class="field"><span>Messages</span><select v-model="copy.count"><option :value="10">The last 10</option><option :value="30">The last 30</option><option :value="100">The last 100</option><option :value="200">The last 200</option></select></label>
+        <label class="field"><span>Messages</span><select v-model="copy.count"><option v-for="n in counts" :key="n" :value="n">The last {{ n }}</option></select></label>
         <div class="row-end"><button type="button" class="btn sm" @click="copying = false">Cancel</button><button class="btn sm primary">Copy to Mail</button></div>
       </form>
 

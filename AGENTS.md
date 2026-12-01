@@ -17,6 +17,12 @@ A new or changed feature is not finished until all of the following are part of 
 
 Tests catch a missing article, tour step or front-page decision, but not a stale explanation, so reread the affected text, including the front page.
 
+**Every bug fix comes with a regression test.** A bug found anywhere (in a test run, on the live site, in a screenshot, in an audit)
+is fixed together with a test that fails without the fix and passes with it: run the test against the old code to see it fail. Its
+comment says what went wrong. A bug only a person can see, such as a layout defect, goes into `scripts/visual-audit.js` when a rule can
+catch it, or its logic moves into a dependency-free module that a test can reach. When a test cannot fail without the fix (another path
+hides the bug), say so in the report rather than calling it a regression test.
+
 ## Checks
 
 Run before reporting a feature as done:

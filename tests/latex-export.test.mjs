@@ -110,3 +110,16 @@ test('the AI client compiles the document with LaTeX, in a sandbox, and the plat
   const bytes = Buffer.from(await (await fetch(`${app.base}/api/files/${pdf.id}`, { headers: { Cookie: ann.cookie } })).arrayBuffer());
   assert.ok(bytes.length > 20000 && bytes.subarray(0, 5).toString() === '%PDF-', `a real PDF, ${bytes.length} bytes`);
 });
+
+// Regression: the client resolved the link pdflatex -> pdftex, and pdftex run under its own name compiles plain TeX, not LaTeX.
+test('the client keeps the name pdflatex, not the program its link points to', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'oq-tex-'));
+  fs.writeFileSync(path.join(dir, 'pdftex'), '#!/bin/sh\n', { mode: 0o755 });
+  fs.symlinkSync(path.join(dir, 'pdftex'), path.join(dir, 'pdflatex'));
+  const code = 'import sys, json; sys.path.insert(0, "client"); import oq; oq.TEX_DIRS = []; print(json.dumps(oq.tex_conf()))';
+  const out = spawnSync(process.env.PYTHON || 'python3', ['-c', code], { encoding: 'utf8', env: { ...process.env, PATH: `${dir}:${process.env.PATH}` } });
+  assert.equal(out.status, 0, out.stderr);
+  const conf = JSON.parse(out.stdout);
+  assert.equal(path.basename(conf.pdflatex), 'pdflatex');
+  fs.rmSync(dir, { recursive: true, force: true });
+});

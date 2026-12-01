@@ -168,3 +168,24 @@ test('a proposal that restates the fact as it is joins it as another checked pro
   assert.equal((await app.call(ann, 'POST', `/api/corrections/${cid}/apply`, { chosen: [1] })).status, 422, 'the restated one cannot replace the fact');
   assert.equal(correctionView(f.corrections[0]).decide.several(2), 'Replace this fact by these 2 statements');
 });
+
+// Regression: the overview named at most three facts waiting for a choice of statement, and the others appeared as disputed facts
+// nobody handles. Now three are named, one line counts the rest, and none is listed as disputed.
+test('every fact waiting for a choice is on the overview, and none as a disputed fact', async () => {
+  const pid = await project('Many choices');
+  const id = await facts(pid, ['a', 'b', 'c', 'd', 'e'].map((k) => F(k)));
+  for (const k of ['a', 'b', 'c', 'd', 'e']) {
+    await app.call(ann, 'POST', `/api/facts/${id[k]}/reviews`, { verdict: 'incorrect', statement: 'false', body_text: 'Wrong base theory.' });
+    assert.equal((await ask(id[k])).status, 201);
+    let t = (await claim(pid, 'statement_fix', 'gpt-5.5')).data.task;
+    const c = t.context.corrections[0];
+    await answer(t, 'gpt-5.5', { summary: '', corrections: [{ correction_id: c.correction_id, outcome: 'corrected', proposals: [proposals[0]], explanation: '.' }] });
+    t = (await claim(pid, 'fix_check', 'claude-sonnet-5-5')).data.task;
+    await answer(t, 'claude-sonnet-5-5', { summary: '', checks: [{ correction_id: c.correction_id, proposal: 0, verdict: 'correct', explanation: 'Yes.' }] });
+    assert.equal((await fact(id[k])).status, 'disputed');
+  }
+  const actions = (await app.call(ann, 'GET', `/api/projects/${pid}/dashboard`)).data.actions;
+  assert.equal(actions.filter((x) => x.kind === 'decide').length, 3, 'three by name');
+  assert.equal(actions.find((x) => x.kind === 'decide_more')?.title, '2 other facts with corrected statements to choose');
+  assert.deepEqual(actions.filter((x) => x.kind === 'disputed' || x.kind === 'disputed_more'), [], 'none of them as disputed');
+});

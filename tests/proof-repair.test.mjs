@@ -182,6 +182,32 @@ test('a repair of a fact taken from a paper receives the paper, one paper per ta
   assert.equal((await fact(own.own)).repairs[0].state, 'gap', 'a deduced fact has no paper to read');
 });
 
+// The repairs of the other papers are not forgotten once one paper's fill a task. A sweep that stopped at another paper used to say
+// it was not full, so the next one waited for the hourly rest; this test cannot show that, since an answered repair also queues the
+// next one at once (ProofRepair::queue). It guards what a user sees: the second paper gets its task.
+test('the repairs of a second paper get their own task after the first paper’s', async () => {
+  const pid = await project('Two papers');
+  const PDF = Buffer.from('%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj 2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj 3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n');
+  const upload = async (title) => {
+    const f = new FormData(); f.set('title', title); f.set('origin', 'human'); f.set('pdf', new Blob([PDF], { type: 'application/pdf' }), 'p.pdf');
+    return (await (await fetch(`${app.base}/api/projects/${pid}/documents`, { method: 'POST', headers: { Cookie: ann.cookie, 'X-CSRF-Token': ann.csrf, Accept: 'application/json' }, body: f })).json()).id;
+  };
+  const [d1, d2] = [await upload('First paper'), await upload('Second paper')];
+  for (const x of (await app.call(ann, 'GET', `/api/projects/${pid}/ai`)).data.tasks.filter((x) => x.kind === 'extract')) await app.call(ann, 'POST', `/api/ai/tasks/${x.id}/cancel`, {});
+  const X = (ref, doc) => F(ref, { method: 'extracted', sources: [{ type: 'document', id: doc, quote: `Theorem ${ref} holds`, covers: 'both', page: 3 }] });
+  const id = await facts(pid, [X('a', d1), X('b', d2)]);
+  for (const k of ['a', 'b']) await review(id[k], 'gpt-5.5', 'gap', 'Claim 3.5 is used without proof.');
+  const first = (await claim(pid, 'proof_repair', 'claude-opus-5-5')).data.task;
+  assert.equal(first.context.repairs.length, 1, 'one paper per task');
+  // One repair task at a time: once it is answered, the next paper's comes at once, without waiting for the next sweep check.
+  await answer(first, 'claude-opus-5-5', { summary: '', repairs: first.context.repairs.map((r) => ({ repair_id: r.repair_id, outcome: 'real_gap', proof: null, explanation: 'Not here.', counterexample: null })) });
+  await app.call(ann, 'GET', `/api/projects/${pid}/ai`); // the page of AI work looks for due sweeps
+  const second = (await claim(pid, 'proof_repair', 'claude-opus-5-5')).data.task;
+  assert.ok(second, 'a second task waits');
+  assert.deepEqual([first, second].map((t) => t.context.document?.title).sort(), ['First paper', 'Second paper']);
+  assert.deepEqual([first, second].flatMap((t) => t.context.repairs.map((r) => r.fact.fact_id)).sort(), [id.a, id.b].sort());
+});
+
 // Both sides agree that the statement is false: the counterexample is worth keeping, as a fact of its own.
 test('a counterexample both sides agree on becomes a fact, and the refuted fact says so', async () => {
   const pid = await project('Refuted');
@@ -212,4 +238,11 @@ test('a counterexample both sides agree on becomes a fact, and the refuted fact 
   assert.match(c.proof_html, /statement of/);
   const mine = f.reviews.find((v) => v.ai_model === 'gpt-5.5');
   assert.equal(mine.verdict, 'incorrect'); assert.equal(mine.statement_verdict, 'false');
+  // Regression: a refuted fact used to stay "disputed" with nobody at work on it. Natural corrections of its statement now start.
+  const fix = f.corrections[0];
+  assert.equal(fix?.state, 'revise', 'an AI is asked for natural corrections');
+  assert.equal(fix.mode, 'gap');
+  assert.match(fix.steps[0].text, new RegExp(`statement is false: see the counterexample @\\{fact:${r.counterexample.id}\\}`));
+  const actions = (await app.call(ann, 'GET', `/api/projects/${pid}/dashboard`)).data.actions;
+  assert.ok(!actions.some((x) => x.kind === 'disputed' && x.link.id === id.claim), 'nor listed as a disputed fact nobody handles');
 });
