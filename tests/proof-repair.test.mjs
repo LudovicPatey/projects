@@ -97,6 +97,43 @@ test('a referee gets the fact’s definitions, and is told what no dependencies 
   assert.match(t.context.dependencies_note, /relies on no other fact/);
 });
 
+// Regression (live fact 1035): natural corrections started when no AI could fix the proof; the proof was then fixed after all, yet
+// the page still offered to replace the fact, a correct statement with a correct proof, by the proposals. They now join it as variants.
+test('natural corrections proposed during a gap are added beside the fact once its proof is fixed, never replacing it', async () => {
+  const pid = await project('Fixed after a gap');
+  const id = await facts(pid, [F('fixed')]);
+  await review(id.fixed, 'gpt-5.5', 'gap');
+  let t = (await claim(pid, 'proof_repair', 'claude-opus-5-5')).data.task;
+  await answer(t, 'claude-opus-5-5', { summary: '', repairs: [{ repair_id: t.context.repairs[0].repair_id, outcome: 'real_gap', proof: null, explanation: 'Needs a lemma.', counterexample: null }] });
+  t = (await claim(pid, 'statement_fix', 'gpt-5.5')).data.task;
+  const cid = t.context.corrections[0].correction_id;
+  await answer(t, 'gpt-5.5', { summary: '', corrections: [{ correction_id: cid, outcome: 'corrected', explanation: 'Weaker.', proposals: [{ title: 'fixed, weak', statement: 'S fixed, for finite sets.', proof: 'Induction on the size.', from_source: false, why: 'Avoids the gap.' }] }] });
+  t = (await claim(pid, 'fix_check', 'claude-sonnet-5-5')).data.task;
+  await answer(t, 'claude-sonnet-5-5', { summary: '', checks: [{ correction_id: cid, proposal: 0, verdict: 'correct', explanation: 'Yes.' }] });
+  let c = (await fact(id.fixed)).corrections[0];
+  assert.equal(c.state, 'decide'); assert.equal(c.beside, false, 'while the proof is disputed, the proposals replace the fact');
+  assert.match(correctionView(c).decide.label, /Replace this fact/);
+  // The proof is fixed: another proof, checked correct by another company.
+  const p = await app.call(key, 'POST', `/api/facts/${id.fixed}/proofs`, { body_text: 'Complete proof, with the lemma proved.', ai_model: 'claude-opus-5-5' });
+  await app.call(key, 'POST', `/api/fact-proofs/${p.data.proofs.at(-1).id}/reviews`, { verdict: 'correct', body_text: 'The lemma closes the gap.', ai_model: 'gpt-5.5' });
+  const f = await fact(id.fixed);
+  assert.equal(f.status, 'ai_checked');
+  c = f.corrections[0];
+  assert.equal(c.beside, true);
+  const v = correctionView(c);
+  assert.equal(v.variant, true); assert.match(v.title, /while the proof was disputed/); assert.match(v.decide.label, /Add as variants/); assert.match(v.reason, /does not replace it/);
+  const r = await app.call(ann, 'POST', `/api/corrections/${cid}/apply`, { chosen: [0] });
+  assert.ok(r.status < 300, JSON.stringify(r.data));
+  const after = await fact(id.fixed);
+  assert.equal(after.retracted_at, null, 'the fact stays');
+  assert.equal(after.variants.length, 1, 'the new fact is its variant');
+  assert.match(after.corrections[0].steps.at(-1).text, /added beside this fact/);
+  assert.equal(correctionView(after.corrections[0]).variant, true, 'it still reads as variants once applied');
+  await app.call(ann, 'POST', `/api/corrections/${cid}/undo`, {});
+  const undone = await fact(id.fixed);
+  assert.equal(undone.retracted_at, null); assert.match(undone.corrections[0].steps.at(-1).text, /variants were retracted/);
+});
+
 test('a member asks for a repair after a person found a gap; AIs never ask', async () => {
   const pid = await project('Asked');
   const id = await facts(pid, [F('person')]);

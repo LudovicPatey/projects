@@ -5,7 +5,7 @@ import { FactGraph, STATUS, PROOF_LABEL } from '../factgraph.js';
 import { factBadges, quietLabels, statementAddsToTitle, listedAsUnread } from '../fact-badges.js';
 import { correctionView, relinkView, repairView } from '../repair-model.js';
 import { factTitle, formatFactHtml, kindCounts, kindLabel, kindOf, parseExternalRefs, texLine } from '../fact-format.js';
-import { PROOF_STATE, proofTally, resultOnlyBody, stance } from '../fact-proofs.js';
+import { PROOF_STATE, primaryNote, primaryProof, proofTally, resultOnlyBody, stance } from '../fact-proofs.js';
 import { asMath, checkedByAi, rephrasingState, shownRephrasing } from '../notation-model.js';
 import { factNotation } from '../notation-marks.js';
 import { NotationPanel } from './notation.js';
@@ -76,12 +76,67 @@ const ByLine = {
   template: `<span class="row-gap small"><b>{{ name }}</b><ai-meta :model="model" :user="user" :ms="ms"/></span>`,
 };
 
+/**
+ * A correction of the statement, or its variants: where it stands, the proposals both AIs accept, the member's choice and each step.
+ * `chosen`: the indexes of the proposals ticked now.
+ */
+const CorrectionSection = {
+  props: { c: Object, chosen: Array },
+  emits: ['toggle', 'apply', 'undo'],
+  template: `        <section class="fact-sec repair-sec">
+          <h4>{{ c.title }}<span class="count">{{ c.round }}</span><span class="grow"></span><span v-if="c.asked" class="muted small">{{ c.asked }}</span>
+            <button v-if="c.applied" class="btn xs" :title="c.variant ? 'Retracts the variants: this fact is not touched, and nothing is deleted' : 'Retracts the new facts and brings this one back: nothing is deleted'" @click="$emit('undo')"><icon name="restore" :size="12"/> Undo</button></h4>
+          <p class="repair-state" :class="'t-' + c.tone"><icon :name="c.icon" :size="14"/><span><b>{{ c.head }}.</b> {{ c.reason ? c.reason + ' ' : '' }}{{ c.text }}</span></p>
+          <div v-if="c.proposals.length" class="proposals">
+            <article v-for="x in c.proposals" :key="x.index" class="proposal" :class="{off: !x.accepted}">
+              <header><label v-if="c.waitsForMember && x.accepted" class="check choose" :title="c.variant ? 'Add this variant beside the fact' : 'This statement becomes a new fact; you may tick several'"><input type="checkbox" :checked="chosen.includes(x.index)" @change="$emit('toggle', x.index)"><b>Proposal {{ x.index + 1 }}</b></label>
+                <b v-else>Proposal {{ x.index + 1 }}</b><span v-if="x.asProof" class="tag good" title="It states the fact exactly as it is: its proof was added to the fact, with the check as its review">added as another proof</span><span v-else class="tag" :title="x.fromSource ? 'The statement its source states' : 'Another statement that also holds, such as the old one with an extra hypothesis'">{{ x.fromSource ? 'as in the source' : 'variant' }}</span>
+                <span class="grow"></span><span v-if="x.verdict && !x.asProof" class="tag" :class="x.verdict.tone" :title="x.checkedBy ? 'Checked by ' + x.checkedBy : null">{{ x.verdict.label }}</span></header>
+              <math-text v-if="x.title" class="proposal-title" :text="x.title"/>
+              <math-text class="proposal-statement" :text="x.statement"/>
+              <details v-if="x.why || x.check"><summary>Why</summary><math-text v-if="x.why" class="repair-why" :text="x.why"/><math-text v-if="x.check" class="repair-why" :text="'Check: ' + x.check"/></details>
+            </article>
+            <div v-if="c.waitsForMember" class="row-end"><button class="btn primary sm" :disabled="!chosen.length" :title="c.decide.hint" @click="$emit('apply')">{{ chosen.length ? c.decide.several(chosen.length) : c.decide.label }}</button></div>
+          </div>
+          <ol class="repair-steps">
+            <li v-for="(x, i) in c.steps" :key="i" :class="'t-' + x.tone"><icon :name="x.icon" :size="13"/>
+              <div><span class="repair-who">{{ x.who }}</span> {{ x.what }}<details v-if="x.text"><summary>Why</summary><math-text class="repair-why" :text="x.text"/></details></div></li>
+          </ol>
+        </section>`,
+};
+
+/** A proof of the fact besides its first one: who wrote it, the proof, its tally and reviews, and a member's own check. */
+const ProofCard = {
+  props: { p: Object, html: String, notation: Object, factRefs: Object, repaired: Boolean, flash: Boolean, mine: Boolean, canRemove: Boolean, verdict: String, tally: String, primary: Boolean },
+  emits: ['edit', 'remove', 'check'],
+  components: { ByLine },
+  created() { this.states = PROOF_STATE; this.verdicts = VERDICTS; },
+  template: `<article class="alt-proof" :class="{flash, primary}" :data-proof="p.id">
+    <header class="row-gap"><span v-if="!primary" class="tag" :class="states[p.state].cls">{{ states[p.state].label }}</span><span v-if="repaired && !primary" class="tag" title="Written by an AI to answer a review that found a flaw in the first proof">Repair</span>
+      <by-line :name="p.author_name" :model="p.author_kind === 'agent' ? p.ai_model : null" :user="p.ai_user_name" :ms="p.ai_generation_ms"/>
+      <span class="grow"></span><span class="muted small">{{ timeAgo(p.updated_at) }}</span>
+      <button v-if="mine" class="icon-btn xs" title="Edit your proof" aria-label="Edit your proof" @click="$emit('edit')"><icon name="edit" :size="13"/></button>
+      <button v-if="canRemove" class="icon-btn xs" title="Withdraw this proof" aria-label="Withdraw this proof" @click="$emit('remove')"><icon name="trash" :size="13"/></button></header>
+    <rich-content :html="html" :notation="notation" :fact-refs="factRefs"/>
+    <footer class="alt-proof-foot">
+      <span class="muted small">{{ tally }}</span><span class="grow"></span>
+      <template v-if="!mine">
+        <button class="btn sm endorse" :class="{on: verdict === 'correct'}" :aria-pressed="verdict === 'correct'" :title="explain('proof.correct')" @click="$emit('check', 'correct')"><icon name="check" :size="13"/> Correct</button>
+        <button class="btn sm" :class="{on: verdict === 'gap'}" :aria-pressed="verdict === 'gap'" :title="explain('proof.gap')" @click="$emit('check', 'gap')">Gap</button>
+        <button class="btn sm deny" :class="{on: verdict === 'incorrect'}" :aria-pressed="verdict === 'incorrect'" :title="explain('proof.error')" @click="$emit('check', 'incorrect')">Error</button>
+      </template>
+    </footer>
+    <div v-for="v in p.reviews.filter((x) => x.body_html)" :key="v.id" class="alt-proof-review"><span class="tag" :class="verdicts[v.verdict].cls">{{ verdicts[v.verdict].label }}</span> <b :title="v.reviewer_kind !== 'human' && v.ai_model ? 'An AI client of ' + v.reviewer_name : null">{{ v.reviewer_kind !== 'human' && v.ai_model ? v.ai_model : v.reviewer_name }}</b><rich-content :html="v.body_html"/></div>
+  </article>`,
+  methods: { timeAgo },
+};
+
 const readView = () => { try { return localStorage.getItem('oq-fact-view') !== 'original'; } catch { return true; } };
 const usedBy = (f) => f.used_by ?? f.dependents?.length ?? 0;
 const notationView = () => { try { return localStorage.getItem('oq-fact-notation') !== 'source'; } catch { return true; } };
 
 export const FactsView = {
-  components: { FactGraph, BasisTag, StatusTag, FactBadges, ByLine, LabelChips, ProofTag, NotationPanel, ConsolidationPanel },
+  components: { CorrectionSection, ProofCard, FactGraph, BasisTag, StatusTag, FactBadges, ByLine, LabelChips, ProofTag, NotationPanel, ConsolidationPanel },
   props: { pid: Number, id: Number, query: Object },
   data() {
     return {
@@ -179,9 +234,18 @@ export const FactsView = {
     mainFlawed() { return this.fact ? this.currentReviews.some((v) => v.verdict !== 'correct') : false; },
     proofs() { return (this.fact?.proofs || []).filter((p) => p.revision_no === this.fact.current_revision); },
     // The latest repair of the proof, as one exchange between the reviewer's side and the repairer's (src/ProofRepair.php).
-    repair() { const r = this.fact?.repairs?.[0]; return r ? repairView(r, (id) => { const i = this.proofs.findIndex((p) => p.id === id); return i < 0 ? null : i + 2; }) : null; },
+    repair() {
+      const r = this.fact?.repairs?.[0];
+      return r ? repairView(r, (id) => { if (id === this.fixedProof?.id) return 'the proof above'; const i = this.listedProofs.indexOf(this.proofs.find((p) => p.id === id)); return i < 0 ? null : i + 2; }) : null;
+    },
+    // Once the first proof is disputed and another is accepted, that one is the proof: the first, and how it was repaired, fold under it.
+    fixedProof() { return this.fact && !this.shownRevision ? primaryProof(this.proofs, this.fact.repairs, this.mainFlawed) : null; },
+    listedProofs() { return this.proofs.filter((p) => p !== this.fixedProof); },
+    fixedNote() { return this.fixedProof ? primaryNote(this.fixedProof, this.repairedProofs.has(this.fixedProof.id)) : ''; },
     // The latest correction of the statement a member asked for (src/StatementFix.php).
-    chosenCount() { return this.correction ? this.correction.proposals.filter((x) => x.accepted && this.isChosen(x.index)).length : 0; },
+    chosenIndexes() { return this.correction ? this.correction.proposals.filter((x) => x.accepted && this.isChosen(x.index)).map((x) => x.index) : []; },
+    // Variants proposed while the proof was disputed come after the proof that was fixed since: the fact stands, and they are extras.
+    correctionLast() { return !!(this.fixedProof && this.correction?.variant); },
     correction() { const c = this.fact?.corrections?.[0]; return c ? { ...correctionView(c), id: c.id } : null; },
     // This fact relied on one that a correction superseded: the AIs read its proof again (src/Relink.php).
     relink() { const r = this.fact?.relinks?.[0]; return r ? relinkView(r) : null; },
@@ -466,26 +530,7 @@ export const FactsView = {
         </div>
         <p v-if="cited && !shownRevision" class="fact-note t-info"><icon name="book" :size="13"/><span>Proofs that use this result rely on its source. <template v-if="fact.status === 'accepted'">A member who read the source accepted it.</template><template v-else>Nobody has accepted it yet: read the source, then click <b>Accept</b>. You can also propose a proof below.</template></span></p>
         <section class="fact-sec statement"><h4>Statement</h4><rich-content :html="shown(statementHtml)" :notation="notationMarks" :fact-refs="fact.text_refs"/></section>
-        <section v-if="!shownRevision && correction" class="fact-sec repair-sec">
-          <h4>{{ correction.title }}<span class="count">{{ correction.round }}</span><span class="grow"></span><span v-if="correction.asked" class="muted small">{{ correction.asked }}</span>
-            <button v-if="correction.applied" class="btn xs" :title="correction.variant ? 'Retracts the variants: this fact is not touched, and nothing is deleted' : 'Retracts the new facts and brings this one back: nothing is deleted'" @click="undoCorrection"><icon name="restore" :size="12"/> Undo</button></h4>
-          <p class="repair-state" :class="'t-' + correction.tone"><icon :name="correction.icon" :size="14"/><span><b>{{ correction.head }}.</b> {{ correction.reason ? correction.reason + ' ' : '' }}{{ correction.text }}</span></p>
-          <div v-if="correction.proposals.length" class="proposals">
-            <article v-for="x in correction.proposals" :key="x.index" class="proposal" :class="{off: !x.accepted}">
-              <header><label v-if="correction.waitsForMember && x.accepted" class="check choose" :title="correction.variant ? 'Add this variant beside the fact' : 'This statement becomes a new fact; you may tick several'"><input type="checkbox" :checked="isChosen(x.index)" @change="toggleChosen(x.index)"><b>Proposal {{ x.index + 1 }}</b></label>
-                <b v-else>Proposal {{ x.index + 1 }}</b><span v-if="x.asProof" class="tag good" title="It states the fact exactly as it is: its proof was added to the fact, with the check as its review">added as another proof</span><span v-else class="tag" :title="x.fromSource ? 'The statement its source states' : 'Another statement that also holds, such as the old one with an extra hypothesis'">{{ x.fromSource ? 'as in the source' : 'variant' }}</span>
-                <span class="grow"></span><span v-if="x.verdict && !x.asProof" class="tag" :class="x.verdict.tone" :title="x.checkedBy ? 'Checked by ' + x.checkedBy : null">{{ x.verdict.label }}</span></header>
-              <math-text v-if="x.title" class="proposal-title" :text="x.title"/>
-              <math-text class="proposal-statement" :text="x.statement"/>
-              <details v-if="x.why || x.check"><summary>Why</summary><math-text v-if="x.why" class="repair-why" :text="x.why"/><math-text v-if="x.check" class="repair-why" :text="'Check: ' + x.check"/></details>
-            </article>
-            <div v-if="correction.waitsForMember" class="row-end"><button class="btn primary sm" :disabled="!correction.proposals.some((x) => x.accepted && isChosen(x.index))" :title="correction.decide.hint" @click="applyCorrection">{{ chosenCount ? correction.decide.several(chosenCount) : correction.decide.label }}</button></div>
-          </div>
-          <ol class="repair-steps">
-            <li v-for="(x, i) in correction.steps" :key="i" :class="'t-' + x.tone"><icon :name="x.icon" :size="13"/>
-              <div><span class="repair-who">{{ x.who }}</span> {{ x.what }}<details v-if="x.text"><summary>Why</summary><math-text class="repair-why" :text="x.text"/></details></div></li>
-          </ol>
-        </section>
+        <correction-section v-if="!shownRevision && correction && !correctionLast" :c="correction" :chosen="chosenIndexes" @toggle="toggleChosen" @apply="applyCorrection" @undo="undoCorrection"/>
         <section v-if="!shownRevision && relink" class="fact-sec repair-sec">
           <h4>After a correction</h4>
           <p class="repair-state" :class="'t-' + relink.tone"><icon :name="relink.icon" :size="14"/><span><b>{{ relink.head }}.</b> {{ relink.text }}<template v-if="relink.superseded"> It relied on <a :href="factLink(relink.superseded.id)" :title="relink.superseded.label"><math-text :text="relink.superseded.title"/></a>.</template></span></p>
@@ -494,8 +539,28 @@ export const FactsView = {
               <div><span class="repair-who">{{ x.who }}</span> {{ x.what }}<details v-if="x.text"><summary>Why</summary><math-text class="repair-why" :text="x.text"/></details></div></li>
           </ol>
         </section>
-        <section class="fact-sec" v-if="content.proof_html"><h4>Proof<span v-if="!shownRevision && mainFlawed" class="tag amber">Disputed</span><span v-if="!shownRevision && proofs.length" class="tag">1 of {{ proofs.length + 1 }}</span><span class="grow"></span><button v-if="!shownRevision && !fact.retracted_at && !proofs.length && !oldProofs.length && !mainFlawed && fact.status !== 'proof_disputed'" class="link-btn small" title="Propose a different argument, reviewed on its own: one accepted proof is enough for the fact to count as checked" @click="proposing = {proof: null}"><icon name="plus" :size="12"/> Another proof</button></h4><rich-content :html="shown(proofHtml)" :notation="notationMarks" :fact-refs="fact.text_refs"/></section>
-        <section v-if="!shownRevision && repair" class="fact-sec repair-sec">
+        <section class="fact-sec" v-if="content.proof_html && !fixedProof"><h4>Proof<span v-if="!shownRevision && mainFlawed" class="tag amber">Disputed</span><span v-if="!shownRevision && proofs.length" class="tag">1 of {{ proofs.length + 1 }}</span><span class="grow"></span><button v-if="!shownRevision && !fact.retracted_at && !proofs.length && !oldProofs.length && !mainFlawed && fact.status !== 'proof_disputed'" class="link-btn small" title="Propose a different argument, reviewed on its own: one accepted proof is enough for the fact to count as checked" @click="proposing = {proof: null}"><icon name="plus" :size="12"/> Another proof</button></h4><rich-content :html="shown(proofHtml)" :notation="notationMarks" :fact-refs="fact.text_refs"/></section>
+        <section v-if="fixedProof" class="fact-sec fixed-proof" id="proof">
+          <h4>Proof<span class="tag green" title="Checked correct by a reviewer other than its author">Accepted</span><span v-if="listedProofs.length" class="tag" title="Other accepted or proposed proofs are listed below">1 of {{ listedProofs.length + 1 }}</span></h4>
+          <p class="muted small">{{ fixedNote }}</p>
+          <proof-card primary :p="fixedProof" :html="shown(fixedProof.body_html)" :notation="notationMarks" :fact-refs="fact.text_refs" :flash="+query?.proof === fixedProof.id"
+            :mine="fixedProof.author_id === me && fixedProof.author_kind === 'human'" :can-remove="fixedProof.author_id === me || isOwner" :verdict="myProofVerdict(fixedProof)" :tally="tallyText(fixedProof)"
+            @edit="proposing = {proof: fixedProof}" @remove="removeProof(fixedProof)" @check="(v) => checkProof(fixedProof, v)"/>
+          <details class="proof-history"><summary>How this proof was obtained: the first proof, its review and the repair</summary>
+            <div class="proof-history-body">
+              <h5>The first proof<span class="tag amber">Disputed</span></h5>
+              <rich-content :html="shown(proofHtml)" :notation="notationMarks" :fact-refs="fact.text_refs"/>
+              <template v-if="repair"><h5>Repair of the proof<span class="count">{{ repair.round }}</span><span class="grow"></span><span v-if="repair.asked" class="muted small">{{ repair.asked }}</span></h5>
+                <p class="repair-state" :class="'t-' + repair.tone"><icon :name="repair.icon" :size="14"/><span><b>{{ repair.head }}.</b> {{ repair.text }}</span></p>
+                <ol class="repair-steps">
+                  <li v-for="(x, i) in repair.steps" :key="i" :class="'t-' + x.tone"><icon :name="x.icon" :size="13"/>
+                    <div><span class="repair-who">{{ x.who }}</span> {{ x.what }}<button v-if="x.proof && x.proof !== fixedProof.id" class="link-btn small" @click="jumpProof(x.proof)">Read it</button>
+                      <details v-if="x.text"><summary>Why</summary><math-text class="repair-why" :text="x.text"/></details></div></li>
+                </ol></template>
+            </div>
+          </details>
+        </section>
+        <section v-if="!shownRevision && repair && !fixedProof" class="fact-sec repair-sec">
           <h4>Repair of the proof<span class="count">{{ repair.round }}</span><span class="grow"></span><span v-if="repair.asked" class="muted small">{{ repair.asked }}</span></h4>
           <p class="repair-state" :class="'t-' + repair.tone"><icon :name="repair.icon" :size="14"/><span><b>{{ repair.head }}.</b> {{ repair.text }}<template v-if="repair.counterexample"> The counterexample: <a :href="factLink(repair.counterexample.id)"><math-text :text="repair.counterexample.title"/></a>.</template></span></p>
           <ol class="repair-steps">
@@ -526,30 +591,18 @@ export const FactsView = {
             <rich-content v-if="c.body_html" :html="c.body_html"/>
           </article>
         </section>
-        <section v-if="!shownRevision && !fact.retracted_at && (proofs.length || oldProofs.length || cited || mainFlawed || fact.status === 'proof_disputed')" class="fact-sec other-proofs" id="other-proofs">
-          <h4>{{ cited ? 'Proofs' : 'Other proofs' }}<span v-if="proofs.length" class="count">{{ proofs.length }}</span><span class="grow"></span><button class="btn sm" @click="proposing = {proof: null}"><icon name="plus" :size="13"/> {{ cited ? 'Propose a proof' : 'Propose another proof' }}</button></h4>
-          <p v-if="!proofs.length && cited" class="muted small">With a proof here, this result no longer rests on its source: it becomes a proved fact, checked like the others.</p>
+        <section v-if="!shownRevision && !fact.retracted_at && (listedProofs.length || fixedProof || oldProofs.length || cited || mainFlawed || fact.status === 'proof_disputed')" class="fact-sec other-proofs" id="other-proofs">
+          <h4>{{ cited ? 'Proofs' : 'Other proofs' }}<span v-if="listedProofs.length" class="count">{{ listedProofs.length }}</span><span class="grow"></span><button class="btn sm" @click="proposing = {proof: null}"><icon name="plus" :size="13"/> {{ cited ? 'Propose a proof' : 'Propose another proof' }}</button></h4>
+          <p v-if="!listedProofs.length && cited" class="muted small">With a proof here, this result no longer rests on its source: it becomes a proved fact, checked like the others.</p>
+          <p v-else-if="fixedProof && !listedProofs.length" class="muted small">A different argument can be proposed here, by a person or an AI client, and reviewed on its own.</p>
           <p v-else-if="!proofs.length" class="muted small">{{ mainFlawed || fact.status === 'proof_disputed' ? 'The proof above is disputed. A correct proof here is enough for the fact to count as checked.' : 'A different argument can be proposed here, by a person or an AI client, and reviewed on its own.' }}</p>
-          <article v-for="p in proofs" :key="p.id" class="alt-proof" :class="{flash: +query?.proof === p.id}" :data-proof="p.id">
-            <header class="row-gap"><span class="tag" :class="proofStates[p.state].cls">{{ proofStates[p.state].label }}</span><span v-if="repairedProofs.has(p.id)" class="tag" title="Written by an AI to answer a review that found a flaw: see Repair of the proof">Repair</span>
-              <by-line :name="p.author_name" :model="p.author_kind === 'agent' ? p.ai_model : null" :user="p.ai_user_name" :ms="p.ai_generation_ms"/>
-              <span class="grow"></span><span class="muted small">{{ timeAgo(p.updated_at) }}</span>
-              <template v-if="p.author_id === me && p.author_kind === 'human'"><button class="icon-btn xs" title="Edit your proof" aria-label="Edit your proof" @click="proposing = {proof: p}"><icon name="edit" :size="13"/></button></template>
-              <button v-if="p.author_id === me || isOwner" class="icon-btn xs" title="Withdraw this proof" aria-label="Withdraw this proof" @click="removeProof(p)"><icon name="trash" :size="13"/></button></header>
-            <rich-content :html="shown(p.body_html)" :notation="notationMarks" :fact-refs="fact.text_refs"/>
-            <footer class="alt-proof-foot">
-              <span class="muted small">{{ tallyText(p) }}</span><span class="grow"></span>
-              <template v-if="!(p.author_id === me && p.author_kind === 'human')">
-                <button class="btn sm endorse" :class="{on: myProofVerdict(p) === 'correct'}" :aria-pressed="myProofVerdict(p) === 'correct'" :title="explain('proof.correct')" @click="checkProof(p, 'correct')"><icon name="check" :size="13"/> Correct</button>
-                <button class="btn sm" :class="{on: myProofVerdict(p) === 'gap'}" :aria-pressed="myProofVerdict(p) === 'gap'" :title="explain('proof.gap')" @click="checkProof(p, 'gap')">Gap</button>
-                <button class="btn sm deny" :class="{on: myProofVerdict(p) === 'incorrect'}" :aria-pressed="myProofVerdict(p) === 'incorrect'" :title="explain('proof.error')" @click="checkProof(p, 'incorrect')">Error</button>
-              </template>
-            </footer>
-            <div v-for="v in p.reviews.filter((x) => x.body_html)" :key="v.id" class="alt-proof-review"><span class="tag" :class="verdicts[v.verdict].cls">{{ verdicts[v.verdict].label }}</span> <b :title="v.reviewer_kind !== 'human' && v.ai_model ? 'An AI client of ' + v.reviewer_name : null">{{ v.reviewer_kind !== 'human' && v.ai_model ? v.ai_model : v.reviewer_name }}</b><rich-content :html="v.body_html"/></div>
-          </article>
+          <proof-card v-for="p in listedProofs" :key="p.id" :p="p" :html="shown(p.body_html)" :notation="notationMarks" :fact-refs="fact.text_refs" :repaired="repairedProofs.has(p.id)" :flash="+query?.proof === p.id"
+            :mine="p.author_id === me && p.author_kind === 'human'" :can-remove="p.author_id === me || isOwner" :verdict="myProofVerdict(p)" :tally="tallyText(p)"
+            @edit="proposing = {proof: p}" @remove="removeProof(p)" @check="(v) => checkProof(p, v)"/>
           <details v-if="oldProofs.length" class="old-proofs"><summary>{{ oldProofs.length }} proof{{ oldProofs.length > 1 ? 's' : '' }} of an earlier statement</summary>
             <article v-for="p in oldProofs" :key="p.id" class="alt-proof old"><header class="row-gap"><span class="tag">r{{ p.revision_no }}</span><by-line :name="p.author_name" :model="p.author_kind === 'agent' ? p.ai_model : null" :user="p.ai_user_name" :ms="p.ai_generation_ms"/></header><rich-content :html="shown(p.body_html)"/></article></details>
         </section>
+        <correction-section v-if="!shownRevision && correction && correctionLast" :c="correction" :chosen="chosenIndexes" @toggle="toggleChosen" @apply="applyCorrection" @undo="undoCorrection"/>
         <section class="fact-sec" v-if="content.intuition_html"><h4>Intuition</h4><rich-content :html="shown(content.intuition_html)" :notation="notationMarks" :fact-refs="fact.text_refs"/></section>
         <template v-if="!shownRevision">
           <section class="fact-sec" v-if="fact.sources.length"><h4>Sources</h4>
@@ -586,6 +639,7 @@ export const FactsView = {
         </div>
         
         <div v-if="!currentReviews.length" class="empty">No review of this revision yet.</div>
+        <p v-if="fixedProof && currentReviews.length" class="muted small">These reviews judge the first proof, which is disputed. The proof the fact now rests on has its own reviews, under it on the Fact tab.</p>
         <article v-for="v in currentReviews" :key="v.id" class="review">
           <div class="row-gap"><span class="tag" :class="stance(v).cls">{{ stance(v).label }}</span>
             <by-line :name="v.reviewer_name" :model="v.ai_model" :user="v.ai_user_name" :ms="v.ai_generation_ms"/>

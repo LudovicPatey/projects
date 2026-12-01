@@ -53,7 +53,7 @@ import webbrowser
 import zipfile
 import zlib
 
-VERSION = "1.25.1"
+VERSION = "1.25.2"
 API_LEVEL = 3  # raise with the server's AiTaskController::API_LEVEL when a client needs new server features
 GITHUB_REPO = "LudovicPatey/projects"
 KINDS = ["extract", "ask", "bib", "derive", "review", "lean", "notation", "consolidate", "latex"]
@@ -3191,6 +3191,7 @@ def main(argv):
         p = parse(argv)
         with tempfile.TemporaryDirectory(prefix="danus-claude-") as tmp:
             cmd = build(p, os.environ, pathlib.Path(tmp))
+            model = cmd[cmd.index("--model") + 1]  # the model Claude Code was asked for: an alias such as "fable", or a full name
             proc = subprocess.Popen(cmd, cwd=p["cwd"], env=child_env(os.environ), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
             signal.signal(signal.SIGTERM, lambda *_: proc.terminate())
             proc.stdin.write(p["prompt"])

@@ -16,6 +16,34 @@ export const PROOF_STATE = {
   unchecked: { label: 'Not checked yet', cls: '' },
 };
 
+/**
+ * The proof a reader should see first. While the fact's first proof stands, it is that one (null). Once a review disputed it and
+ * another proof is accepted, that proof comes first: the one the latest agreed repair wrote, or else the first accepted one. The
+ * disputed proof and how the repair went are history, folded under it. `repairs` are newest first (src/ProofRepair.php).
+ */
+export function primaryProof(proofs, repairs, firstDisputed) {
+  if (!firstDisputed) return null;
+  const accepted = (proofs || []).filter((p) => p.state === 'accepted');
+  if (!accepted.length) return null;
+  for (const r of repairs || []) {
+    const p = r.state === 'proof' && accepted.find((x) => x.id === r.proof_id);
+    if (p) return p;
+  }
+  return accepted[0];
+}
+
+/** Who wrote a proof or a review: the AI model, or the member. */
+const who = (kind, model, name) => (kind !== 'human' && model ? model : name) || 'a member';
+
+/** One line under the proof shown first: why it is that one, who wrote it and who checked it. */
+export function primaryNote(p, repaired) {
+  const by = who(p.author_kind, p.ai_model, p.author_name);
+  const checkers = [...new Set((p.reviews || []).filter((v) => v.verdict === 'correct').map((v) => who(v.reviewer_kind, v.ai_model, v.reviewer_name)))];
+  const checked = checkers.length ? `, and ${checkers.join(' and ')} checked it correct` : '';
+  return (repaired ? `A review found a flaw in the first proof. ${by} wrote this proof to repair it${checked}.` : `The first proof is disputed. ${by} proposed this one${checked}.`)
+    + ' The first proof and the repair are kept below, folded.';
+}
+
 /** The verdicts on another proof, counted for its card. */
 export function proofTally(p) {
   const c = { correct: 0, gap: 0, incorrect: 0 };

@@ -1,7 +1,7 @@
 {
  "min_version": "1.0.0",
- "client_version": "1.25.0",
- "fingerprint": "9921fefe3d0864960ee37a14c059eae0d113f75f133b1540c2dee6778c638d23",
+ "client_version": "1.25.2",
+ "fingerprint": "5a482360ec299a77cc1a480d24d9c5a2b826af0157e6aa32b48c255095528e21",
  "routes": [
   "GET /api/ai/procedures AiTaskController::procedures",
   "GET /api/bib/{id}/pdf BibController::pdf",
@@ -640,12 +640,14 @@
   "StatementFix::applyRevisions": "3e98582805d166931d3b82e06dc7d8da67ae1bd49cc394272e860247b78685da",
   "StatementFix::ask": "0ae68f75b10c17076900ad7449e79c7b8537627fe05e4ce2d850960ad8ec7ef1",
   "StatementFix::batch": "e17704e8920e0ddf851d7216aced65daaa1f6271654e284282560e0a727fd061",
+  "StatementFix::beside": "7da6f7a3275ef57cc88a3f4ecf1db598d701e7c14c9a03d29d24f3f4295ef2fc",
   "StatementFix::context": "7d37614c3e4831a71aacd130f3647024147aace5da535f62b7caed2887bbe44c",
   "StatementFix::due": "a7cf040d90a24cb03cbd9ff78e736512a21d10e56381bd2985947d9f979e189c",
-  "StatementFix::forFact": "9da54322269e564fa720cfd16462ad8b989699fbdb0458a4a7df019695f621da",
+  "StatementFix::forFact": "a47f1945c38be4e571a03bbf52dcf1f2419a58d835ccd45b721d8c2685dd4966",
   "StatementFix::items": "893d484024003fbc96f79780a71e0e94b1e38b00f0fff5c0fdf7896cf354fcbb",
   "StatementFix::mayTake": "33c294f4c9c6861b7431dafc9c3bef5265cff4be6583c082f0c7e4a24d6a4834",
   "StatementFix::pendingStep": "76a522caf9ff9ca1bc3c55c8d69e03615dfacd8ebab405909fe552a68a050196",
+  "StatementFix::proved": "81017ae943c96dfa8bc9ae26e14c42680d0f69d9dd77a45e6dfffc538a94d6cf",
   "StatementFix::queue": "836bd4159cef85d377f83768a7a65268fed88add4a1b299fd7216c0d67fefee6",
   "StatementFix::sameAsProofs": "8586b26c5a4bba9d760b7da66fee9c5c3070bbcb92074895a3ae3863498cb7b8",
   "StatementFix::sameStatement": "4f08876f3c6d00b4a0d278e2ced8068baa9caa552f98e7e18448b57791815b8f",
@@ -2420,6 +2422,18 @@
     "ProofRepair::resolvedReviews",
     "Relink::applyChecks",
     "+Relink::needsOld"
+   ]
+  },
+  {
+   "date": "2026-12-01",
+   "decision": "compatible",
+   "client_version": "1.25.2",
+   "min_version": "1.0.0",
+   "note": "Corrections gain a beside flag that only the web page reads; the client never decides corrections",
+   "changed": [
+    "StatementFix::forFact",
+    "+StatementFix::beside",
+    "+StatementFix::proved"
    ]
   }
  ]

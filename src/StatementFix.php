@@ -337,7 +337,8 @@ final class StatementFix
         if (!$variants) throw new HttpError(422, 'Choose at least one statement.');
         usort($variants, fn($a, $b) => $b['from_source'] <=> $a['from_source']); // the source's statement first
         $request = json_decode((string)$r['steps_json'], true)[0]['text'] ?? '';
-        $variant = ($p['mode'] ?? '') === 'variant';
+        $variant = self::beside($r, $p);
+        if ($variant) { $p['beside'] = true; Db::update('proof_repairs', ['proposal_json' => json_encode($p)], 'id = :id', ['id' => $id]); }
         $ids = FactController::supersede((int)$r['fact_id'], $variants, $id, $request, !$variant);
         $who = (string)Db::value('SELECT name FROM users WHERE id = ?', [$by]);
         $steps = json_decode((string)$r['steps_json'], true) ?: [];
@@ -357,10 +358,35 @@ final class StatementFix
         $who = (string)Db::value('SELECT name FROM users WHERE id = ?', [$by]);
         FactController::undoSupersede($id, $who);
         Relink::closeFor((int)$r['fact_id']);
-        $variant = ((json_decode((string)$r['proposal_json'], true) ?: [])['mode'] ?? '') === 'variant';
+        $p = json_decode((string)$r['proposal_json'], true) ?: [];
+        $variant = ($p['mode'] ?? '') === 'variant' || !empty($p['beside']);
         $steps = json_decode((string)$r['steps_json'], true) ?: [];
         $steps[] = ['step' => 'undo', 'person' => $who, 'text' => $variant ? 'The variants were retracted.' : 'The new facts were retracted and this one is back.', 'at' => Db::now()];
         Db::update('proof_repairs', ['state' => 'undone', 'steps_json' => json_encode($steps), 'updated_at' => Db::now()], 'id = :id', ['id' => $id]);
+    }
+
+    /**
+     * Whether the chosen statements join the fact rather than replace it: a variant a member asked for, and the natural corrections
+     * that followed a gap once the proof was fixed after all (an agreed repair, or a fact checked again). A correct fact with a
+     * correct proof is not replaced: what the AIs proposed meanwhile is added beside it, as variants.
+     */
+    public static function beside(array $r, array $p): bool
+    {
+        if (($p['mode'] ?? '') === 'variant' || !empty($p['beside'])) return true;
+        if (($p['mode'] ?? '') !== 'gap' || in_array($r['state'], ['applied', 'undone'], true)) return false; // decided as it stood then
+        return self::proved((int)$r['fact_id'], (int)$r['revision_no']);
+    }
+
+    /**
+     * The fact's statement at this revision has a proof that holds: one a repair agreed on, or another proof that a reviewer other
+     * than its author's model checked correct and nobody found flawed (its "accepted" state on the fact page, FactController::show).
+     */
+    public static function proved(int $fid, int $rev): bool
+    {
+        if (Db::value("SELECT 1 FROM proof_repairs WHERE kind = 'proof' AND fact_id = ? AND revision_no = ? AND state = 'proof'", [$fid, $rev])) return true;
+        return (bool)Db::value("SELECT 1 FROM fact_proofs p WHERE p.fact_id = ? AND p.revision_no = ?
+            AND EXISTS (SELECT 1 FROM fact_proof_reviews v WHERE v.proof_id = p.id AND v.verdict = 'correct' AND (v.reviewer_kind = 'human' OR LOWER(COALESCE(v.ai_model, '')) <> LOWER(COALESCE(p.ai_model, ''))))
+            AND NOT EXISTS (SELECT 1 FROM fact_proof_reviews v WHERE v.proof_id = p.id AND v.verdict <> 'correct')", [$fid, $rev]);
     }
 
     /** The corrections of a fact, newest first, with their proposals and verdicts. */
@@ -371,7 +397,7 @@ final class StatementFix
             return ['id' => (int)$r['id'], 'state' => $r['state'], 'round' => (int)$r['round'], 'rounds' => self::ROUNDS, 'revision_no' => (int)$r['revision_no'],
                 'asked_by' => $r['asked_by'] ? (string)Db::value('SELECT name FROM users WHERE id = ?', [$r['asked_by']]) : null,
                 'proposals' => array_map(fn($x) => array_intersect_key($x, array_flip(['title', 'statement', 'proof', 'from_source', 'why', 'verdict', 'check', 'checked_by', 'as_proof'])), $p['proposals'] ?? []),
-                'mode' => $p['mode'] ?? 'correction', 'by' => $p['model'] ?? null, 'steps' => json_decode((string)$r['steps_json'], true) ?: [], 'updated_at' => $r['updated_at']];
+                'mode' => $p['mode'] ?? 'correction', 'beside' => self::beside($r, $p), 'by' => $p['model'] ?? null, 'steps' => json_decode((string)$r['steps_json'], true) ?: [], 'updated_at' => $r['updated_at']];
         }, Db::all("SELECT * FROM proof_repairs WHERE kind = 'statement' AND fact_id = ? ORDER BY id DESC LIMIT 5", [$fid]));
     }
 

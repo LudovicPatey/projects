@@ -20,7 +20,7 @@ export function repairStep(s, proofNumber = () => null) {
   if (s.step === 'note') return { icon: 'restore', tone: 'muted', who: 'The platform', what: s.outcome === 'reopened_with_paper' ? 'Reopened the repair, with the paper' : 'Note', text: s.text || '' };
   if (s.step === 'review') return { icon: s.verdict === 'incorrect' ? 'x' : 'help', tone: 'warn', who, what: `Reviewed the proof and ${VERDICT[s.verdict] || 'found a flaw'}`, text: s.text || '' };
   if (s.step === 'repair') {
-    if (s.outcome === 'repaired') return { icon: 'edit', tone: 'ai', who, what: `Repaired it${proofNumber(s.proof_id) ? `: proof ${proofNumber(s.proof_id)}` : ''}`, text: s.text || '', proof: s.proof_id || null };
+    if (s.outcome === 'repaired') { const n = proofNumber(s.proof_id); return { icon: 'edit', tone: 'ai', who, what: `Repaired it${n ? `: ${typeof n === 'number' ? `proof ${n}` : n}` : ''}`, text: s.text || '', proof: s.proof_id || null }; }
     if (s.outcome === 'review_wrong') return { icon: 'comment', tone: 'ai', who, what: 'Answered that the review is wrong', text: s.text || '' };
     if (s.outcome === 'false_statement') return { icon: 'x', tone: 'warn', who, what: `Found a counterexample: ${s.counterexample?.title || 'the statement is false'}`, text: s.text || '' };
     return { icon: 'x', tone: 'warn', who, what: 'Could not fix it', text: s.text || '' };
@@ -28,7 +28,7 @@ export function repairStep(s, proofNumber = () => null) {
   return { icon: s.verdict === 'correct' ? 'check' : 'x', tone: s.verdict === 'correct' ? 'good' : 'warn', who, what: `Checked it and ${VERDICT[s.verdict] || 'answered'}`, text: s.text || '' };
 }
 
-/** The whole repair as the page shows it. `proofNumber(id)` gives the number of a proof among the fact's proofs. */
+/** The whole repair as the page shows it. `proofNumber(id)` gives the number of a proof among the fact's proofs, or words naming it. */
 export function repairView(r, proofNumber) {
   const st = REPAIR_STATE[r?.state];
   if (!st) return null;
@@ -77,7 +77,9 @@ export function correctionStep(s, variant = false) {
 const PROPOSAL_VERDICT = { correct: ['Accepted', 'good'], gap: ['Gap in its proof', 'warn'], incorrect: ['Rejected', 'bad'] };
 
 export function correctionView(c) {
-  const variant = c?.mode === 'variant';
+  // A variant a member asked for, or natural corrections that came after a gap the repair then fixed: they join the fact, which stays.
+  const variant = c?.mode === 'variant' || !!c?.beside;
+  const afterFix = c?.mode === 'gap' && variant;
   const st = CORRECTION_STATE[c?.state] && { ...CORRECTION_STATE[c.state], ...(variant ? VARIANT_STATE[c.state] : {}) };
   if (!st) return null;
   // A proposal that restated the fact as it is joined it as another proof (src/StatementFix.php): no choice is left about it.
@@ -90,8 +92,9 @@ export function correctionView(c) {
     proposals: showProposals ? (c.proposals || []).map((x, i) => ({ index: i, title: x.title || '', statement: x.statement, fromSource: !!x.from_source, why: x.why || '', check: x.check || '', checkedBy: x.checked_by || null,
       verdict: x.verdict ? { label: PROPOSAL_VERDICT[x.verdict][0], tone: PROPOSAL_VERDICT[x.verdict][1] } : null, accepted: x.verdict === 'correct' && !x.as_proof, asProof: !!x.as_proof })) : [],
     applied: c.state === 'applied', steps: (c.steps || []).map((x) => correctionStep(x, variant)), variant,
-    title: variant ? 'Variant of the statement' : c.mode === 'gap' ? 'Natural corrections of the statement, after the repair' : 'Correction of the statement',
-    reason: c.mode === 'gap' ? 'No AI could fix the proof, so an AI proposes statements it can prove: the missing hypothesis, a weaker conclusion, a narrower range. Another company’s AI checks them, and a member chooses. Nothing changes before.' : null,
+    title: afterFix ? 'Variants proposed while the proof was disputed' : variant ? 'Variant of the statement' : c.mode === 'gap' ? 'Natural corrections of the statement, after the repair' : 'Correction of the statement',
+    reason: afterFix ? 'An AI proposed these statements when no AI could fix the proof. The proof was fixed since, so this fact stands: a chosen statement is added beside it, it does not replace it.'
+      : c.mode === 'gap' ? 'No AI could fix the proof, so an AI proposes statements it can prove: the missing hypothesis, a weaker conclusion, a narrower range. Another company’s AI checks them, and a member chooses. Nothing changes before.' : null,
     decide: variant ? { label: 'Add as variants', several: (n) => n > 1 ? `Add these ${n} variants` : 'Add this variant', hint: 'Each chosen variant becomes a new fact with its proof, marked as a variant of this one. This fact stays as it is. You can undo it.' }
       : { label: 'Replace this fact', several: (n) => n > 1 ? `Replace this fact by these ${n} statements` : 'Replace this fact by this statement', hint: 'Each chosen statement becomes a new fact with its proof; this fact is retracted as superseded, and the facts that relied on it are checked again by AIs. You can undo it.' } };
 }

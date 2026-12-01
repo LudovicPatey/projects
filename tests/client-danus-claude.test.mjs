@@ -82,6 +82,25 @@ assert not {"ANTHROPIC_API_KEY","CLAUDE_CODE_OAUTH_TOKEN","OPENAI_API_KEY","CODE
 `);
 });
 
+// Regression (live, from 1.22.10 to 1.25.1): when Claude finished, the adapter named a variable it did not have while reporting the
+// model, crashed, and exited 1. Every worker round counted as failed, the run never learned the exact model (so its facts waited),
+// and Danus's verifier answered HTTP 500 to every fact_submit, though Claude had found the proofs correct: no fact in a whole run.
+test('a finished Claude call exits 0 and reports the model asked for, not its helper', () => {
+  python(fresh(), `
+m, vm = installed(); m.apply_engine(vm); a = adapter(vm)
+fake = vm.tools / "fake-claude"
+result = {"type": "result", "subtype": "success", "duration_ms": 5, "num_turns": 1, "result": "done", "is_error": False,
+          "modelUsage": {"claude-fable-5-2": {"outputTokens": 40, "inputTokens": 3}, "claude-haiku-5-5": {"outputTokens": 90}}}
+fake.write_text("#!/bin/sh\\ncat > /dev/null\\necho '" + json.dumps(result) + "'\\n"); fake.chmod(0o755)
+(vm.tools / "danus-claude.json").write_text(json.dumps({"bin": str(fake), "model": "fable", "effort": "high"}))
+with tempfile.TemporaryDirectory() as w:
+    argv = ["exec","--model","fable","-C",w,"--skip-git-repo-check","--sandbox","workspace-write","-c",'mcp_servers.danus.command="/py"',"-c",'mcp_servers.danus.args=["-m","danus.gateway"]',"-c",'mcp_servers.danus.env.DANUS_ROLE="verifier"',"check it"]
+    assert a.main(argv) == 0
+ev = [json.loads(x) for x in (vm.tools / "danus-claude-events.jsonl").read_text().splitlines()]
+assert ev[-1]["model"] == "claude-fable-5-2" and ev[-1]["role"] == "verifier" and not ev[-1]["failed"] and ev[-1]["tokens"] == 133, ev
+`);
+});
+
 test('a Claude run needs a time limit, a sign-in, and a Claude model', () => {
   python(fresh(), `
 m, vm = installed(); m.save(ready=True)

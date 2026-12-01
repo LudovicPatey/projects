@@ -51,7 +51,11 @@ test('a local entry of the fact\'s paper replaces the project symbol of the same
 
 test('every text of a fact is marked, and its page receives the agreed notation only', async () => {
   const view = fs.readFileSync('public/assets/js/views/facts.js', 'utf8');
-  for (const part of ['shown(statementHtml)', 'shown(proofHtml)', 'shown(p.body_html)', 'shown(content.intuition_html)']) assert.ok(view.includes(`<rich-content :html="${part}" :notation="notationMarks" :fact-refs="fact.text_refs"/>`), part);
+  for (const part of ['shown(statementHtml)', 'shown(proofHtml)', 'shown(content.intuition_html)']) assert.ok(view.includes(`<rich-content :html="${part}" :notation="notationMarks" :fact-refs="fact.text_refs"/>`), part);
+  // Other proofs, and the proof shown first once the first one is disputed, go through the proof card, which passes the notation on.
+  assert.ok(view.includes(':html="shown(p.body_html)" :notation="notationMarks" :fact-refs="fact.text_refs"'), 'other proofs');
+  assert.ok(view.includes(':html="shown(fixedProof.body_html)" :notation="notationMarks" :fact-refs="fact.text_refs"'), 'the proof shown first');
+  assert.ok(view.includes('<rich-content :html="html" :notation="notation" :fact-refs="factRefs"/>'), 'the card itself');
   app = await startApp();
   const ann = await app.signIn('0000-0002-1825-0097');
   const pid = (await app.call(ann, 'POST', '/api/projects', { title: 'Marks', question_html: '<p>Q</p>' })).data.id;

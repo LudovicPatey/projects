@@ -1,8 +1,9 @@
 // Accepting a result while disputing its proof, and other proofs of the same statement.
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
+import { repairView } from '../public/assets/js/repair-model.js';
 import { startApp } from './harness.mjs';
-import { proofTally, resultOnlyBody, stance } from '../public/assets/js/fact-proofs.js';
+import { primaryNote, primaryProof, proofTally, resultOnlyBody, stance } from '../public/assets/js/fact-proofs.js';
 import { FACT_SUPPORT } from '../public/assets/js/questions-model.js';
 
 const ANN = '0000-0002-1825-0097'; const BOB = '0000-0001-5109-3700'; const EVE = '0000-0002-1694-233X'; const OUT = '0000-0003-1415-9269';
@@ -127,4 +128,21 @@ test('only members see proofs, and only the author or an owner withdraws one', a
   assert.equal(refs[`proof:${p.id}`].link.query.proof, p.id);
   assert.equal((await app.call(ann, 'DELETE', `/api/fact-proofs/${p.id}`)).status, 200);
   assert.deepEqual((await fact(a)).proofs, []);
+});
+
+// Regression (live fact 1035): once a disputed proof was repaired, the page still showed the disputed proof first, the repaired one
+// as "Other proofs", and the repair history open. The accepted proof now comes first, and the rest folds under it.
+test('the proof shown first: the first one while it stands, else the proof the latest agreed repair wrote', () => {
+  const P = (id, state, model, reviews = []) => ({ id, state, author_kind: 'agent', ai_model: model, author_name: 'Ann', reviews });
+  const a = P(121, 'accepted', 'gpt-6.1-sol', [{ verdict: 'correct', reviewer_kind: 'agent', ai_model: 'claude-opus-5-5' }]);
+  const b = P(123, 'accepted', 'claude-opus-5-5', [{ verdict: 'correct', reviewer_kind: 'agent', ai_model: 'gpt-6.1-sol' }]);
+  const repairs = [{ state: 'proof', proof_id: 123 }, { state: 'proof', proof_id: 121 }];
+  assert.equal(primaryProof([a, b], repairs, false), null, 'a first proof nobody disputes stays first');
+  assert.equal(primaryProof([a, b], repairs, true), b, 'the latest agreed repair');
+  assert.equal(primaryProof([a, b], [{ state: 'gap', proof_id: 123 }], true), a, 'else the first accepted proof');
+  assert.equal(primaryProof([P(5, 'unchecked', 'x'), P(6, 'flawed', 'y')], [], true), null, 'nothing accepted: the disputed proof stays first');
+  assert.equal(primaryNote(b, true), 'A review found a flaw in the first proof. claude-opus-5-5 wrote this proof to repair it, and gpt-6.1-sol checked it correct. The first proof and the repair are kept below, folded.');
+  assert.match(primaryNote({ ...a, author_kind: 'human', author_name: 'Ann' }, false), /^The first proof is disputed\. Ann proposed this one, and claude-opus-5-5 checked it correct\./);
+  const v = repairView({ state: 'proof', round: 1, rounds: 3, steps: [{ step: 'repair', outcome: 'repaired', model: 'claude-opus-5-5', proof_id: 123 }] }, () => 'the proof above');
+  assert.equal(v.steps[0].what, 'Repaired it: the proof above');
 });

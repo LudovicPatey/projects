@@ -1173,6 +1173,12 @@ input:focus-visible, select:focus-visible, textarea:focus-visible { outline: non
 .alt-proof > header { flex-wrap: wrap; }
 .alt-proof-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding-top: 8px; border-top: 1px solid var(--line-2); }
 .alt-proof-review { padding: 6px 8px; border-radius: 6px; background: var(--panel-2); font-size: 13px; }
+.alt-proof.primary { padding: 0; border: 0; background: none; }
+.fixed-proof > .muted { margin: 0 0 8px; }
+.proof-history { margin-top: 10px; border-top: 1px solid var(--line-2); padding-top: 8px; }
+.proof-history > summary { cursor: pointer; color: var(--muted); font-size: 13px; }
+.proof-history-body { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; padding: 10px 12px; border-radius: 8px; background: var(--panel-2); }
+.proof-history-body h5 { display: flex; align-items: center; gap: 6px; margin: 4px 0 0; font-size: 13px; }
 .old-proofs summary { cursor: pointer; color: var(--muted); font-size: 13px; margin-bottom: 8px; }
 .q-pending { padding: 0 6px; border-radius: 8px; background: var(--warn-bg); color: var(--warn); font-weight: 650; }
 .q-at-risk { padding: 0 6px; border-radius: 8px; background: #fdecea; color: var(--danger); font-weight: 650; }
