@@ -283,3 +283,26 @@ print(json.dumps(api.calls[0][2]["body_text"]))
   assert.match(body, /State of the search\*\*\n\nQ10 state at the end of round 19\.\n\nOpen problems\./);
   assert.doesNotMatch(body, /Correction of attribution|Use ultrafilters/);
 });
+
+// Regression (live, 2 December 2026, client 1.25.5): 42 platform facts were dropped at the start of a run after another member's
+// client rewrote them in the project notation. The written statement was recorded only for facts that changed in a merge, so the
+// 61 others, merged under older clients, were still compared by the text of an older rewrite.
+test('a merge records the written statement of the facts that did not change, so that a later rewrite keeps them', async () => {
+  const ctx = (await app.call(key, 'GET', `/api/projects/${pid}/proving-context?question=${qid}`)).data;
+  const root = path.join(tmp, 'backfill'); fs.mkdirSync(path.join(root, 'oq1q1'), { recursive: true });
+  const run = (data) => {
+    const r = python(`${LOAD}\nimport subprocess, os\np = subprocess.run([sys.executable, "-c", oq.DANUS_MERGE, "oq1q1"], input=${JSON.stringify(JSON.stringify(data))}, capture_output=True, text=True, env={**os.environ, "PYTHONPATH": ${JSON.stringify(path.join(tmp, 'stub'))}, "DANUS_AGENTS_ROOT": ${JSON.stringify(root)}})\nprint(p.stdout.strip() or p.stderr)`);
+    assert.equal(r.status, 0, r.stderr); return JSON.parse(r.stdout.trim().split('\n').pop());
+  };
+  const file = path.join(root, 'oq1q1/platform_map.json');
+  const first = ctx.facts.map((f) => (f.id === id.base ? { ...f, statement: 'S base, in an older rewrite.' } : f));
+  run({ facts: first, strategies: [] });
+  // As an older client left it: no written statement recorded.
+  const old = JSON.parse(fs.readFileSync(file)); for (const e of Object.values(old.facts)) { delete e.o; delete e.s; } fs.writeFileSync(file, JSON.stringify(old));
+  const before = old.facts[id.base].danus;
+  assert.equal(run({ facts: first, strategies: [] }).revoked, 0, 'nothing changed');
+  assert.ok(JSON.parse(fs.readFileSync(file)).facts[id.base].o, 'the written statement is recorded all the same');
+  const rewritten = ctx.facts.map((f) => (f.id === id.base ? { ...f, statement: 'S base, in a new rewrite.' } : f));
+  assert.equal(run({ facts: rewritten, strategies: [] }).revoked, 0, 'another rewrite keeps the fact');
+  assert.equal(JSON.parse(fs.readFileSync(file)).facts[id.base].danus, before);
+});

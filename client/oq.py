@@ -53,7 +53,7 @@ import webbrowser
 import zipfile
 import zlib
 
-VERSION = "1.25.5"
+VERSION = "1.25.6"
 API_LEVEL = 3  # raise with the server's AiTaskController::API_LEVEL when a client needs new server features
 GITHUB_REPO = "LudovicPatey/projects"
 KINDS = ["extract", "ask", "bib", "derive", "review", "lean", "notation", "consolidate", "latex"]
@@ -2505,14 +2505,17 @@ for pid in order:
             out["known"] += 1
         facts[pid] = {"h": h, "danus": None if bad else ext, "revision": f["revision"], "own": True}
         continue
-    if old.get("h") == h and (not old.get("danus") or fg.exists(old["danus"])) and not old.get("own"):
-        continue
     # A new proof, new links or a reworded explanation leave the statement Danus builds on as it was: its fact stays, with all that
     # Danus proved from it. Only a changed statement or definition, or a fact no longer established, takes it back. The fact as
     # written decides, not its rewrite in the project notation, which comes and goes as the notation changes.
     sh = digest(f["statement"], gloss, f["trusted"])
     written = f.get("original_statement", f["statement"])
     oh = digest(written, f.get("original_glossary", f.get("glossary")) or {}, f["trusted"])
+    if old.get("h") == h and (not old.get("danus") or fg.exists(old["danus"])) and not old.get("own"):
+        # Unchanged since the last merge: what it says as written is recorded now, so that a later rewrite keeps it.
+        if old.get("danus") and not old.get("o"):
+            facts[pid] = {**old, "o": oh}
+        continue
     if (not bad and f["trusted"] and old.get("danus") and not old.get("own") and fg.exists(old["danus"])
             and (old["o"] == oh if old.get("o") else statement_of(old["danus"]) in (f["statement"].strip(), written.strip()))):
         facts[pid] = {**old, "h": h, "s": sh, "o": oh, "revision": f["revision"]}
