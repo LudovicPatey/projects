@@ -53,7 +53,7 @@ import webbrowser
 import zipfile
 import zlib
 
-VERSION = "1.25.7"
+VERSION = "1.25.8"
 API_LEVEL = 3  # raise with the server's AiTaskController::API_LEVEL when a client needs new server features
 GITHUB_REPO = "LudovicPatey/projects"
 KINDS = ["extract", "ask", "bib", "derive", "review", "lean", "notation", "consolidate", "latex"]
@@ -433,7 +433,9 @@ def review_models(opts):
     if not cached or now - cached[0] > 300:
         cached = (now, [opts.provider] + [p for p in ("claude", "codex") if p != opts.provider and tool_signed_in(p)])
         opts.review_tools = cached
-    held = getattr(opts, "tool_hold", {})
+    held = dict(getattr(opts, "tool_hold", {}))
+    for tool, h in Ledger().read()["holds"].items():  # a limit reached earlier, or by a proof search
+        held[tool] = max(held.get(tool, 0), float(h.get("until") or 0))
     out = []
     # Another company's model first: it is the most independent. The platform takes the first one allowed.
     for tool in sorted(cached[1], key=lambda t: t == opts.provider):
@@ -947,7 +949,7 @@ def run_ai(provider, prompt, schema, workdir, model, web, timeout):
     Ledger().add(seconds=seconds, tokens=tokens)
     if p.returncode != 0:
         tail = (p.stderr or p.stdout or "").strip()[-400:]
-        check_limit_text(tail)
+        check_limit_text(tail, provider)
         raise RuntimeError(f"{provider} stopped with an error: {tail or p.returncode}")
     used = model
     if provider == "claude":
@@ -956,7 +958,7 @@ def run_ai(provider, prompt, schema, workdir, model, web, timeout):
         except ValueError:
             raise RuntimeError("Claude did not return JSON.")
         if outer.get("is_error"):
-            check_limit_text(str(outer.get("result")))
+            check_limit_text(str(outer.get("result")), provider)
             raise RuntimeError(str(outer.get("result"))[:400])
         answer = outer.get("structured_output")
         if answer is None:
@@ -1690,8 +1692,11 @@ def work_once(api, opts, name, stop=None):
         say(f"          {e.tool} is at its limit, so another model is tried.")
         safe_release(api, url, task)
     except LimitReached as e:
-        Ledger().block(str(e), e.until, tool_of(task.get("ai_model") or "") if task.get("ai_model") else opts.provider)
-        opts.hold = (str(e), e.until)
+        tool = e.tool or (tool_of(task.get("ai_model") or "") if task.get("ai_model") else opts.provider)
+        Ledger().block(str(e), e.until, tool)
+        opts.__dict__.setdefault("tool_hold", {})[tool] = e.until or time.time() + 1800
+        # The other AI's limit leaves the main one at work: only the main AI's limit puts the client on hold.
+        opts.hold = (str(e), e.until) if tool == opts.provider else None
         say(f"          on hold: {e}")
         outcome, summary = "released", f"On hold: {e}"
         safe_release(api, url, task)
@@ -2099,16 +2104,17 @@ DEFAULT_LIMITS = {
 
 
 class LimitReached(Exception):
-    def __init__(self, message, until=None):
+    """An AI reached its limit. `tool` is that AI, once known: its limit holds it alone."""
+    def __init__(self, message, until=None, tool=None):
         super().__init__(message)
         self.until = until
+        self.tool = tool
 
 
 class ToolBusy(LimitReached):
     """One AI tool is at its limit: the task is given back, and the client's other work continues."""
     def __init__(self, tool, message, until):
-        super().__init__(message, until)
-        self.tool = tool
+        super().__init__(message, until, tool)
 
 
 def data_dir():
@@ -2219,17 +2225,23 @@ class Ledger:
         self.path = data_dir() / "usage.json"
 
     def read(self):
+        """The day's counts, and `holds`: each AI's own subscription limit, {tool: {"until", "reason"}}. Each AI has its own, so that
+        Claude at its limit leaves ChatGPT free to work and to check, and the other way round. A hold outlasts the day."""
         today = time.strftime("%Y-%m-%d")
         try:
             d = json.loads(self.path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             d = {}
-        blocked = {"blocked_until": d.get("blocked_until", 0), "blocked_reason": d.get("blocked_reason", "")}
+        holds = {t: h for t, h in (d.get("holds") or {}).items() if t in ("claude", "codex") and isinstance(h, dict)}
+        # A hold written by clients before 1.25.8: one for one AI, or, untagged, for every AI.
+        if d.get("blocked_until"):
+            for t in ([d["blocked_tool"]] if d.get("blocked_tool") in ("claude", "codex") else ["claude", "codex"]):
+                holds.setdefault(t, {"until": d["blocked_until"], "reason": d.get("blocked_reason") or ""})
         if d.get("day") != today:
             d = {"day": today, "tasks": 0, "seconds": 0, "tokens": 0}
-        d.update(blocked)
-        if d["blocked_until"] and d["blocked_until"] <= time.time():
-            d.update(blocked_until=0, blocked_reason="")
+        for k in ("blocked_until", "blocked_reason", "blocked_tool"):
+            d.pop(k, None)
+        d["holds"] = {t: h for t, h in holds.items() if float(h.get("until") or 0) > time.time()}
         return d
 
     def write(self, d):
@@ -2246,10 +2258,19 @@ class Ledger:
             d["tokens"] += int(tokens or 0)
             self.write(d)
 
-    def block(self, reason, until, tool=None):
+    def block(self, reason, until, tool):
+        """Holds one AI until its limit resets. The AI is required: no limit of one AI holds the other."""
+        if tool not in ("claude", "codex"):
+            raise ValueError(f"unknown AI {tool!r}")
         with self.lock:
             d = self.read()
-            d.update(blocked_until=until, blocked_reason=reason, blocked_tool=tool)
+            d["holds"][tool] = {"until": until, "reason": reason}
+            self.write(d)
+
+    def clear(self, tool):
+        with self.lock:
+            d = self.read()
+            d["holds"].pop(tool, None)
             self.write(d)
 
 
@@ -2277,11 +2298,12 @@ LIMIT_TEXT = re.compile(r"hit your [\w \-]*limit|usage limit (?:reached|exceeded
 BUSY_TEXT = re.compile(r"overloaded_error|\"api_error_status\":\s*529|\b529\b[^\n]{0,40}overloaded", re.I)
 
 
-def check_limit_text(text):
+def check_limit_text(text, tool=None):
+    name = TOOL_NAMES.get(tool, "Your AI subscription")
     if text and LIMIT_TEXT.search(text):
-        raise LimitReached("Your AI subscription reports that its limit is reached.", next_clock(text, time.time()))
+        raise LimitReached(f"{name} reports that its limit is reached." if tool else "Your AI subscription reports that its limit is reached.", next_clock(text, time.time()), tool)
     if text and BUSY_TEXT.search(text):
-        raise LimitReached("The AI service is overloaded: the work resumes in a few minutes.", time.time() + 600)
+        raise LimitReached(f"{name} is overloaded: its work resumes in a few minutes." if tool else "The AI service is overloaded: the work resumes in a few minutes.", time.time() + 600, tool)
 
 
 class UsageReader:
@@ -2409,10 +2431,9 @@ TOOL_NAMES = {"claude": "Claude", "codex": "ChatGPT"}
 
 
 def day_for(day, tool):
-    """The day as one AI sees it: a subscription limit another AI reported does not hold this one."""
-    if day.get("blocked_tool") and day["blocked_tool"] != tool:
-        return {**day, "blocked_until": 0}
-    return day
+    """The day as one AI sees it: its own hold, never the other AI's."""
+    h = (day.get("holds") or {}).get(tool) or {}
+    return {**day, "blocked_until": float(h.get("until") or 0), "blocked_reason": h.get("reason") or ""}
 
 
 def other_tool(provider):
@@ -3396,7 +3417,20 @@ def port_free(port):
 
 
 def danus_engine():
-    return "claude" if sys.platform == "darwin" and DanusManager().state().get("engine") == "claude" else "chatgpt"
+    """The AI that proves: the one chosen on the Prove new facts page, else the one this computer has. On a Mac with Claude and
+    without ChatGPT, Claude is proposed; it still needs the member's consent, asked when they set up proving."""
+    chosen = DanusManager().state().get("engine")
+    if sys.platform != "darwin":
+        return "chatgpt"
+    if chosen in ("claude", "chatgpt"):
+        return chosen
+    return "claude" if shutil.which("claude") and not shutil.which("codex") else "chatgpt"
+
+
+def danus_claude_accepted():
+    """Proving with Claude was accepted: it runs directly on this Mac."""
+    st = DanusManager().state()
+    return st.get("engine") == "claude" and danus_mode() == "native" and bool(st.get("native_accepted_at"))
 
 
 def danus_mode():
@@ -3458,6 +3492,8 @@ class DanusManager:
         if danus_engine() == "claude":
             if not shutil.which("claude"):
                 return "Proving with Claude needs Claude Code. Install it on the Accounts page first."
+            if not danus_claude_accepted():
+                return None  # proposed: setting up asks for the member's consent first
             vm = pick_vm()
             return vm.missing() if getattr(vm, "native", False) else "Proving with Claude runs directly on a Mac."
         if not shutil.which("codex"):
@@ -3565,6 +3601,8 @@ class DanusManager:
         reason = self.unavailable_reason()
         if reason:
             raise Stop(reason)
+        if danus_engine() == "claude" and not danus_claude_accepted():
+            raise Stop("Proving with Claude runs directly on this Mac, and this must be accepted: choose Claude under AI engine.")
         vm = pick_vm()
         mode = "native" if getattr(vm, "native", False) else "isolated"
         self.save(ready=False, ready_modes=sorted(set(self.state().get("ready_modes") or []) - {mode}), error=None, step="Starting", login=None)
@@ -4102,9 +4140,10 @@ class DanusRun:
                 continue
             error = str(ev.get("error") or "")
             try:
-                check_limit_text(error)
+                check_limit_text(error, "claude")
             except LimitReached as e:
-                Ledger().block(str(e), e.until or time.time() + 1800)
+                # Claude's limit holds Claude only: ChatGPT may go on working (a proof search on Claude reported it).
+                Ledger().block(str(e), e.until or time.time() + 1800, "claude")
                 failures = 0
                 continue
             failures += 1
@@ -4256,7 +4295,7 @@ def danus_block(run):
     now = time.time()
     claude = run.get("engine") == "claude"  # no percentage to read: the caps and Claude's own limit messages apply
     windows = None if claude else UsageReader.read("codex", max_age=20)
-    allowed, reason, retry = evaluate_limits(limits, Ledger().read(), windows, time.localtime().tm_hour)
+    allowed, reason, retry = evaluate_limits(limits, day_for(Ledger().read(), "claude" if claude else "codex"), windows, time.localtime().tm_hour)
     if not allowed:
         return reason, retry, False
     if project_key(load_config().get("url") or "", run["project_id"]) in read_paused():
@@ -4807,7 +4846,7 @@ def prover_round(api, campaign, round_, opts):
                     active += time.time() - began
                     Ledger().add(seconds=time.time() - began, tokens=count_tokens(opts.provider, out))
                     if p.returncode != 0:
-                        check_limit_text((p.stderr or out or "")[-2000:])
+                        check_limit_text((p.stderr or out or "")[-2000:], opts.provider)
                         raise RuntimeError(f"{opts.provider} stopped with an error: {(p.stderr or out or '').strip()[-300:]}")
                     try:
                         said = str(json.loads(out).get("result") or "") if opts.provider == "claude" else out.strip().splitlines()[-1]
@@ -4882,7 +4921,7 @@ class ProverRun:
                 self.api.post(f"/api/prover/rounds/{r['id']}/finish", {"seconds": seconds, "summary": said})
                 say(f"{time.strftime('%H:%M:%S')}  Worker {n}: round {r['id']} done in {seconds // 60} min. {said[:200]}")
             except LimitReached as e:
-                Ledger().block(str(e), e.until or time.time() + 1800)
+                Ledger().block(str(e), e.until or time.time() + 1800, self.opts.provider)
                 self.safe_finish(r, str(e))
             except Exception as e:  # noqa: BLE001 - a round that fails is recorded as failed, and the worker goes on
                 self.safe_finish(r, f"{type(e).__name__}: {e}")
@@ -5151,7 +5190,7 @@ class Service:
         procedures = [{**x, "on": procedure_on(limits, x["id"]), "default_on": x["id"] in PROCEDURES_ON} for x in new_procedures(cfg.get("url"))] if cfg.get("url") else []
         return {"procedures": procedures, "lean": lean_public(), "models": models_public(), "backup": backup_public(projects), "update": read_update(), "danus_run": DanusRun().public(), "version": VERSION, "connected": bool(cfg.get("key")) and not error, "url": cfg.get("url", ""), "error": error, "projects": projects, "tools": tools, "provider": provider,
                 "running": self.running(), "stopping": self.running() and self.stop_flag.is_set(), "allowed": allowed, "reason": reason, "retry_at": retry, "limits": limits, "day": day, "windows": windows,
-                "current": dict(NOW) if NOW and self.running() else None, "recent": list(RECENT)[-12:][::-1], "log": list(self.log)[-60:], "jobs": self.jobs, "danus": {**dm.state(), "engine": danus_engine(), "mode": danus_mode(), "can_native": sys.platform == "darwin", "isolated_installed": sys.platform == "darwin" and danus_mode() == "native" and LimaVm().exists(), "unavailable": dm.unavailable_reason()}}
+                "current": dict(NOW) if NOW and self.running() else None, "recent": list(RECENT)[-12:][::-1], "log": list(self.log)[-60:], "jobs": self.jobs, "danus": {**dm.state(), "engine": danus_engine(), "claude_accepted": danus_claude_accepted(), "mode": danus_mode(), "can_native": sys.platform == "darwin", "isolated_installed": sys.platform == "darwin" and danus_mode() == "native" and LimaVm().exists(), "unavailable": dm.unavailable_reason()}}
 
 
 def load_prefs():
@@ -6330,6 +6369,7 @@ button.btn,a.btn{display:inline-flex;align-items:center;justify-content:center;g
 .tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin-bottom:6px}.tile{display:grid;gap:3px;padding:13px 15px;border:1px solid var(--line);border-radius:12px;background:var(--panel);box-shadow:var(--shadow);min-width:0}.tile>small{color:var(--muted);font-size:12px;font-weight:650}.tile>b{font-size:21px;letter-spacing:-.02em;line-height:1.2}.tile>b span{font-size:13px;font-weight:600;color:var(--muted);letter-spacing:0}.tile>em{font-style:normal;font-size:12px;color:var(--muted)}
 .meter{margin:10px 0}.meter header{display:flex;justify-content:space-between;gap:8px;font-size:13px}.meter small{color:var(--muted)}.bar{position:relative;height:7px;margin-top:5px;border-radius:5px;background:var(--line)}.bar i{display:block;height:100%;border-radius:5px;background:var(--accent)}.bar i.high{background:var(--bad)}.bar u{position:absolute;top:-3px;width:2px;height:13px;border-radius:1px;background:var(--text)}
 .row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 0;border-top:1px solid var(--line)}.row:first-of-type{border-top:0}.panel h2+.row{border-top:0}.row>div{min-width:0}.row small{display:block;color:var(--muted)}.row small.clamp{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.ai-status{padding:6px 18px}.ai-status .row{justify-content:flex-start;flex-wrap:wrap;gap:4px 10px;padding:9px 0}.ai-status .dot{width:9px;height:9px}.ai-status .on .dot{background:var(--good)}.ai-status .hold .dot{background:var(--warn)}.ai-status .row small{display:inline}.ai-status .grow{flex:1}.ai-status .row>span:last-child{color:var(--muted)}
 .pill{flex:none;padding:2px 9px;border-radius:99px;background:var(--soft);color:var(--accent);font-size:12px;font-weight:700;white-space:nowrap}.pill.good{background:var(--goodbg);color:var(--good)}.pill.warn{background:var(--warnbg);color:var(--warn)}.pill.bad{background:var(--badbg);color:var(--bad)}.pill.muted{background:var(--panel2);color:var(--muted)}
 .log{max-height:280px;overflow:auto;font:12px/1.65 ui-monospace,Menlo,monospace;white-space:pre-wrap;overflow-wrap:anywhere;padding:10px 12px;border-radius:9px;background:var(--panel2)}.log span{color:var(--muted);margin-right:8px}.empty{color:var(--muted);padding:6px 0}
 label.f{display:grid;gap:4px;margin-bottom:12px;font-weight:650;font-size:13px}label.f small{font-weight:400;color:var(--muted)}input[type=text],input[type=password],input[type=number]{width:100%;padding:8px 10px;border:1px solid var(--line);border-radius:9px;background:var(--panel);color:var(--text);font:inherit}select{width:100%;padding:8px 30px 8px 10px;border:1px solid var(--line);border-radius:9px;background:var(--panel) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23667085' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E") no-repeat right 10px center/12px 12px;color:var(--text);font:inherit;-webkit-appearance:none;appearance:none;text-overflow:ellipsis;cursor:pointer}input[type=range]{width:100%;accent-color:var(--accent)}
@@ -6353,7 +6393,7 @@ button.link{all:unset;cursor:pointer;color:var(--accent);font-weight:600}button.
 @media(max-width:680px){.app{display:block}nav{flex-direction:row;overflow-x:auto;padding:8px;position:sticky;z-index:6;height:auto}.brand{display:none}nav button{flex:none;padding:7px 9px}nav button span{display:none}nav button.on span{display:inline}nav button em{margin-left:2px}.ver{margin:0 0 0 auto;flex:none;display:flex;align-items:center;gap:8px;padding:0 6px;border:0}.ver small:first-child,.ver a{display:none}.update{flex-wrap:wrap}.row{flex-wrap:wrap}.row>.actions{width:100%}main{padding:16px}.grid{grid-template-columns:minmax(0,1fr)}.hero{flex-wrap:wrap;padding:18px}.hero .btn{width:100%}.tiles{grid-template-columns:repeat(2,minmax(0,1fr))}}
 </style></head><body><div class="app"><nav aria-label="Sections"><div class="brand"><i>OQ</i>Open Questions AI</div><button data-v="home"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></svg><span>Home</span><em id=navdot></em></button><button data-v="work"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6h11M9 12h11M9 18h11"/><path d="m3.5 6 1 1 2-2M3.5 12l1 1 2-2M3.5 18l1 1 2-2"/></svg><span>Work</span></button><button data-v="limits"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.3 19a10 10 0 1 1 17.4 0"/><path d="m12 14 4-4"/></svg><span>Limits</span></button><button data-v="danus"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/><path d="M19 16v5M16.5 18.5h5"/></svg><span>Prove new facts</span></button><button data-v="backup"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="4" rx="1"/><path d="M5 8v11a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8M10 12h4"/></svg><span>Backups</span></button><button data-v="account"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg><span>Accounts</span></button><div class=ver id=ver></div></nav><main id="m">Loading…</main></div>
 <script>
-const T='__TOKEN__';const VIEWS=['home','work','limits','danus','backup','account'];let S=null,view=VIEWS.includes(location.hash.slice(1))?location.hash.slice(1):'home',draft=null,msg='',paint=0,R=null,O={},checking=false,updating=false,BD=null,CF={},connectErr='',connecting=false,pressing=false;
+const T='__TOKEN__';const VIEWS=['home','work','limits','danus','backup','account'];let OP={},S=null,view=VIEWS.includes(location.hash.slice(1))?location.hash.slice(1):'home',draft=null,msg='',paint=0,R=null,O={},checking=false,updating=false,BD=null,CF={},connectErr='',connecting=false,pressing=false;
 const e=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const call=async(p,b={})=>{msg='';try{const r=await fetch(p,{method:'POST',headers:{'Content-Type':'application/json','X-OQ-Token':T},body:JSON.stringify(b)});const d=await r.json();if(!r.ok)msg=d.error||'Error';}catch{msg='The app is not responding.'}await load()};
 const load=async()=>{try{const r=await fetch('/api/state',{headers:{'X-OQ-Token':T}});S=await r.json();if(!draft)draft={...S.limits};render()}catch{document.getElementById('m').innerHTML='<div class=err>The app stopped. Close this window and open it again.</div>'}};
@@ -6382,7 +6422,10 @@ const recent=()=>`<section class=panel><h2>Recent work</h2>${(S.recent||[]).map(
 const projects=()=>`<section class=panel><h2>Your projects</h2>${S.projects.map(p=>`<div class="row ${p.paused?'off':''}"><div><b>${e(p.title)}</b><small>${p.unavailable?'Could not read its work queue':p.paused?'Paused here: this computer takes none of its work':(p.waiting?p.waiting+' task'+(p.waiting>1?'s':'')+' waiting':'Nothing waiting')+(p.running?' · '+p.running+' under way':'')}${p.review?' · '+p.review+' reference'+(p.review>1?'s':'')+' to validate on the platform':''}</small></div><button class=toggle role=switch aria-checked=${!p.paused} title="${p.paused?'Let this computer take work from this project again':'This computer stops taking work from this project; computers of other members still do'}" aria-label="${e(p.title)}: ${p.paused?'paused':'active'}" data-pswitch=${p.id}>${p.paused?'Paused':'Active'}<i></i></button></div>`).join('')||'<div class=empty>You are in no project yet. Join one on the platform: it appears here.</div>'}</section>`;
 const onboard=()=>{const ai=['claude','codex'].some(n=>S.tools?.[n]?.signed_in),done=[ai,S.connected,S.running],next=done.indexOf(false);return`<section class="panel start"><h2>Get started</h2><p class=hint>Three short steps, with no command to type.</p><ol class=steps>${[['Sign in to Claude or ChatGPT','Your own subscription does the work, on this computer.'],['Connect to the platform','Paste the personal key from your profile page.'],['Start','The app then takes waiting work from your projects, within your limits.']].map(([l,d],i)=>`<li class="${done[i]?'ok':i===next?'next':''}"><i>${done[i]?'✓':i+1}</i><span><b>${l}</b><small>${d}</small></span></li>`).join('')}</ol>${next<2?'<button class="btn primary" data-go=account>Open Accounts</button>':''}</section>`};
 const danusLine=()=>{const r=S.danus_run||{};if(!r.active)return'';const w=r.status==='waiting';return`<section class="panel row ${w?'':'on'}" style="align-items:center"><div><b>${w?(r.retry_at?`Proof search paused until ${e(when(r.retry_at))}`:'Proof search paused until the limit resets'):'Proof search running'}</b><small>${w?'It continues by itself after the reset. Keep this app open.':`${r.fact_count||0} new fact${r.fact_count===1?'':'s'} so far.`}</small></div><button class=btn data-go=danus>Open</button></section>`};
-const home=()=>`<h1>Home</h1><p class=sub>Your computer helps your research projects, within the limits you set.</p>${updateBanner()}${danusLine()}${!S.connected||!S.provider?onboard():hero()+usage()+`<div class=grid>${projects()}${recent()}</div>`+setupBox()}<details class=panel data-keep=log ${OPEN.has('log')?'open':''}><summary>Full activity log</summary><div class=log tabindex=0>${S.log.slice().reverse().map(x=>`<div><span>${e(x.at)}</span>${e(x.text)}</div>`).join('')||'<div class=empty>Nothing yet.</div>'}</div></details>`;
+// Each AI signed in here has its own status: one at its subscription limit leaves the other one at work, as the main AI or as the
+// independent checker of the other one's work.
+const aiStatus=()=>{const H=(S.day&&S.day.holds)||{},on=['claude','codex'].filter(t=>S.tools?.[t]?.signed_in);if(on.length<2&&!on.some(t=>H[t]))return'';return`<section class="panel ai-status" aria-label="Status of each AI">${on.map(t=>{const h=H[t],n=t==='claude'?'Claude':'ChatGPT',main=t===S.provider;return`<div class="row ${h?'hold':'on'}"><span class=dot></span><b>${n}</b><small>${main?'main AI':'checks the other one'}</small><span class=grow></span><span>${h?`On hold until ${e(when(h.until))}: ${e(h.reason)}`:'Available'}</span></div>`}).join('')}</section>`};
+const home=()=>`<h1>Home</h1><p class=sub>Your computer helps your research projects, within the limits you set.</p>${updateBanner()}${danusLine()}${!S.connected||!S.provider?onboard():hero()+aiStatus()+usage()+`<div class=grid>${projects()}${recent()}</div>`+setupBox()}<details class=panel data-keep=log ${OPEN.has('log')?'open':''}><summary>Full activity log</summary><div class=log tabindex=0>${S.log.slice().reverse().map(x=>`<div><span>${e(x.at)}</span>${e(x.text)}</div>`).join('')||'<div class=empty>Nothing yet.</div>'}</div></details>`;
 // On every page but Home: where the client stands, in one line.
 const topbar=()=>{if(view==='home'||!S)return'';const c=S.current,[t,x]=!S.connected?['hold','Not connected']:S.running&&S.stopping?['hold','Stopping after the task under way']:S.running&&S.allowed?['on',c?'Working: '+c.kind+(c.subject?': '+c.subject:''):'Working: between tasks']:S.running?['hold','On hold: '+S.reason]:['','Not running'];return`<div class="top ${t}" role=status><span class=dot></span><span title="${e(x)}">${e(x)}</span><button class=link data-go=home>Home</button></div>`};
 const num=(k,l,h,min,max)=>`<label class=f>${e(l)}<small>${e(h)}</small><input type=number data-l=${k} min=${min} max=${max} value="${e(draft[k])}"></label>`;
@@ -6431,7 +6474,9 @@ const runChoices=o=>{const a=danusAdvice(o,R.goal,S.danus.engine);return[['sugge
  ['long','Long run','1 agent, 4 h. Waits through usage limits and continues by itself.',{workers:1,minutes:240,on_limit:'resume',finish_round:1}],
  ['team','Team','3 agents, 2 h. Give each a different angle in Instructions.',{workers:3,minutes:120,on_limit:'resume',finish_round:1}]]};
 const applyChoice=id=>{const c=runChoices(O[R.project_id]||{}).find(x=>x[0]===id);R.preset=id;if(c)Object.assign(R,c[3])};
-const runForm=()=>{const l=S.limits;if(!R||!S.projects.some(p=>p.id===R.project_id&&!p.paused)){R={project_id:(S.projects.find(p=>!p.paused)||{}).id||0,goal:'',prompt:R?.prompt||'',minutes:120,stop_session:Math.min(40,l.max_session_percent),stop_weekly:Math.min(50,l.max_weekly_percent),on_limit:'resume',workers:l.danus_workers,finish_round:1,preset:'suggested'};applyChoice('suggested');options()}
+const runForm=()=>{const l=S.limits;if(!R||!S.projects.some(p=>p.id===R.project_id&&!p.paused)){R={project_id:(S.projects.find(p=>!p.paused)||{}).id||0,goal:'',prompt:R?.prompt||'',minutes:120,stop_session:Math.min(40,l.max_session_percent),stop_weekly:Math.min(50,l.max_weekly_percent),on_limit:'resume',workers:l.danus_workers,finish_round:1,preset:'suggested'};applyChoice('suggested')}
+  // The questions of the project are loaded whenever they are missing: after a run starts (O is emptied), or after a load that failed.
+  if(!O[R.project_id])options();
  if(!S.projects.length)return'<section class=panel><div class=empty>Join a project on the platform first.</div></section>';
  const o=O[R.project_id]||{questions:[],requests:[]};const time=R.minutes?fmtMin(R.minutes):'no time limit';const ch=runChoices(o);
  return`<section class="panel run-form"><h2>New proof search</h2><div class=grid><div><label class=f>Project<select data-r=project_id>${S.projects.map(p=>`<option value=${p.id} ${p.id===R.project_id?'selected':''} ${p.paused?'disabled':''}>${e(p.title)}${p.paused?' (paused)':''}</option>`).join('')}</select></label><label class=f>Goal<select data-r=goal><option value="">The whole project</option>${o.requests.length?`<optgroup label="Waiting requests">${o.requests.map(x=>`<option value="t${x.id}" ${R.goal==='t'+x.id?'selected':''}>${e(x.label)}</option>`).join('')}</optgroup>`:''}${o.questions.length?`<optgroup label="Questions">${o.questions.map(x=>`<option value="q${x.id}" ${R.goal==='q'+x.id?'selected':''}>${e(x.title)}</option>`).join('')}</optgroup>`:''}</select></label></div><div><label class=f>Instructions (optional)<textarea data-r=prompt rows=4 maxlength=4000 placeholder="For example: focus on the case k = 3">${e(R.prompt)}</textarea></label></div></div>
@@ -6451,7 +6496,7 @@ const danusWarnings=(r,a,engine)=>{const w=[];if(r.minutes&&r.minutes<60)w.push(
 const adviceBox=()=>{const a=danusAdvice(O[R.project_id]||{},R.goal,S.danus.engine),w=danusWarnings(R,a,S.danus.engine);
  return w.length?`<div class="note advice"><ul class=warns>${w.map(x=>`<li>${e(x)}</li>`).join('')}</ul></div>`:''};
 const runSummary=t=>`Runs for <b>${t}</b>${R.minutes&&R.finish_round?', then lets each agent finish its round':''}, and stops ${S.danus.engine==='claude'?'at your daily caps or when Claude reports a limit':`at <b>${R.stop_session}%</b> of the session or <b>${R.stop_weekly}%</b> of the week`}. ${R.on_limit==='resume'?(R.minutes?'It waits for each reset, then continues until the time is used.':'<b>It continues after every reset until you stop it.</b>'):'It ends at the first limit.'}`;
-const options=async()=>{const id=R?.project_id;if(!id||O[id])return;try{const r=await fetch('/api/danus/options',{method:'POST',headers:{'Content-Type':'application/json','X-OQ-Token':T},body:JSON.stringify({project_id:id})});if(r.ok){O[id]=await r.json();if(R&&R.preset&&R.preset!=='custom')applyChoice(R.preset);if(view==='danus'){const a=document.activeElement;if(a?.dataset?.r!=='goal')render()}}}catch{}};
+const options=async()=>{const id=R?.project_id;if(!id||O[id]||OP[id])return;OP[id]=1;try{const r=await fetch('/api/danus/options',{method:'POST',headers:{'Content-Type':'application/json','X-OQ-Token':T},body:JSON.stringify({project_id:id})});if(r.ok){O[id]=await r.json();if(R&&R.preset&&R.preset!=='custom')applyChoice(R.preset);if(view==='danus'){const a=document.activeElement;if(a?.dataset?.r!=='goal')render()}}}catch{}finally{delete OP[id]}};
 const CLAUDE_WARNING='Prove with Claude, directly on this Mac?\n\nThe agents have no shell. They can read only their folder, their project and their instructions, and write only in their folder. They can search the web, and what they read is sent to Claude. This uses your Claude subscription, and Claude does not report how much of it remains.';const engineChoice=d=>d.can_native?`<div class=mode-pick role=radiogroup aria-label="AI engine"><b>AI engine</b><label class=check><input type=radio name=dengine data-dengine=chatgpt ${d.engine!=='claude'?'checked':''} ${S.danus_run?.active?'disabled':''}> <span><b>ChatGPT</b>. Reports its usage, and can run in an isolated machine.</span></label><label class=check><input type=radio name=dengine data-dengine=claude ${d.engine==='claude'?'checked':''} ${S.danus_run?.active?'disabled':''}> <span><b>Claude</b> (experimental). Uses your Claude plan, directly on this Mac.</span></label></div>`:'';const NATIVE_WARNING='Run proof searches directly on this Mac?\n\nThe AI agents stay inside the Codex sandbox: they can write only in their folder and temporary folders, and have no direct network access. But they CAN READ the files of your macOS account, and what they read can be sent to ChatGPT as part of their work. An isolated machine prevents this. Choose this only if you trust the problems and sources you give them.';
 const modeChoice=d=>d.can_native?`<div class=mode-pick role=radiogroup aria-label="Where proving runs"><label class=check><input type=radio name=dmode data-dmode=isolated ${d.mode!=='native'?'checked':''}> <span><b>Isolated machine</b> (recommended). The agents cannot see your files. Can use about 8 GB of disk.</span></label><label class=check><input type=radio name=dmode data-dmode=native ${d.mode==='native'?'checked':''}> <span><b>Directly on this Mac</b>. About 1 GB. The agents can write only in their folder and temporary folders, but <b>can read your files</b>.</span></label></div>`:'<p>The agents run in a separate machine that cannot see your files. It can use about 8 GB of disk.</p>';
 const danus=()=>{const d=S.danus,j=S.jobs.danus?.running,r=S.danus_run||{};return`<h1>Prove new facts</h1><p class=sub>A team of AI agents searches for new proofs, using the open-source system Danus. It is the heaviest use of your subscription, so it runs only when you press Start.</p>${d.error?`<div class=err>${e(d.error)}</div>`:''}${d.login?`<section class=panel><div class=note><b>Sign in to ChatGPT to start proving</b><br>Open <a href="${e(d.login.url)}" target=_blank rel="noopener noreferrer">${e(d.login.url)}</a> and enter:<div class=code>${e(d.login.code)}</div></div></section>`:''}${d.ready?runStatus(r)+(r.active?'':runForm())+`<section class=panel><div class=row><div><b>Installed</b><small>${d.engine==='claude'?'Runs on Claude, directly on this Mac, with no shell.':d.mode==='native'?'Runs directly on this Mac, inside the Codex sandbox.':'Runs in an isolated '+e(d.backend||'machine')+'.'}</small>${engineChoice(d)}</div><div class=actions>${d.can_native&&d.engine!=='claude'?`<button class=btn data-a=danusmode ${j||r.active?'disabled':''}>${d.mode==='native'?'Use an isolated machine':'Run directly on this Mac'}</button>`:''}<button class="btn danger" data-a=danusremove ${j||r.active?'disabled':''}>Remove the prover</button></div></div>${d.isolated_installed?`<div class=row><div><b>Isolated machine</b><small>Still on this Mac, and can use about 8 GB.</small></div><button class="btn danger" data-a=danusremoveiso ${j||r.active?'disabled':''}>Remove it</button></div>`:''}</section>`:`<section class=panel>${d.unavailable?`<div class=note>${e(d.unavailable)}</div>${engineChoice(d)}`:j?`<div class=row><div><b>${e(d.step||'Installing')}</b><small>You can keep using your computer.</small></div><span class=pill>In progress</span></div>`:`<p>The first installation takes several minutes.</p>${engineChoice(d)}${d.engine==='claude'?'':modeChoice(d)}<button class="btn primary" data-a=danus>Set up proving</button>`}</section>`}`};
@@ -6463,7 +6508,7 @@ const backup=()=>{const b=S.backup,s=b.settings,j=S.jobs.backup;BD=BD||{...s};co
 // The page is drawn again every few seconds: a section the user opened stays open (each details element with data-keep is remembered).
 const OPEN=new Set();document.addEventListener('toggle',ev=>{const d=ev.target;if(d?.dataset?.keep){if(d.open)OPEN.add(d.dataset.keep);else OPEN.delete(d.dataset.keep)}},true);
 const render=()=>{if(pressing)return;const a=document.activeElement;if(a&&['INPUT','SELECT','TEXTAREA'].includes(a.tagName)&&view!=='home')return;for(const b of document.querySelectorAll('nav button')){b.classList.toggle('on',b.dataset.v===view);b.setAttribute('aria-current',b.dataset.v===view?'page':'false')}document.getElementById('ver').innerHTML=versionBox();const nd=document.getElementById('navdot');if(nd){nd.className=S.running&&S.allowed&&!S.stopping?'on':S.running?'hold':'';nd.title=S.running?(S.allowed?'Working':'On hold'):'Not running'}const m=document.getElementById('m');const sc=m.querySelector('.log')?.scrollTop;m.innerHTML=topbar()+(msg?`<div class=err role=alert>${e(msg)}</div>`:'')+{home,work,limits,danus,backup,account}[view]();if(sc)m.querySelector('.log').scrollTop=sc};
-document.addEventListener('click',ev=>{const b=ev.target.closest('button');if(!b)return;if(b.dataset.v||b.dataset.go){if(['work','limits'].includes(view)&&dirty()&&!confirm('Discard your unsaved changes?'))return;view=b.dataset.v||b.dataset.go;history.replaceState(null,'','#'+view);msg='';draft={...S.limits};MD=null;MO={};BD=null;return render()}if(b.dataset.pswitch){const q=S.projects.find(p=>p.id===+b.dataset.pswitch);return call('/api/project/pause',{project_id:q.id,paused:!q.paused})}if(b.dataset.tool)return call('/api/tool/'+b.dataset.tool,{tool:b.dataset.n});if(b.dataset.use)return call('/api/limits',{}).then(()=>call('/api/start',{provider:b.dataset.use}));const x=b.dataset.a;if(x==='start')call('/api/start',{provider:S.provider});if(x==='stop'){S.stopping=true;render();call('/api/stop')}if(x==='disconnect'&&confirm('Disconnect this computer?'))call('/api/disconnect');if(x==='connect'&&!connecting){CF={url:document.getElementById('url').value,key:document.getElementById('key').value};connecting=true;connectErr='';render();call('/api/connect',CF).then(()=>{connecting=false;if(msg){connectErr=msg;msg=''}else{CF={};connectErr=''}render();document.getElementById('cerr')?.scrollIntoView({block:'center'})})}if(x==='save')saveAll();if(x==='discard'){draft={...S.limits};MD=null;MO={};render()}if(x==='updatecheck'){checking=true;render();call('/api/update/check').finally(()=>{checking=false;render()})}if(x==='updateapply'&&confirm('Install version '+S.update.latest+' now? The client restarts.')){updating=true;render();call('/api/update/apply').finally(()=>{setTimeout(()=>{updating=false;load()},2500)})}if(x==='backupnow')call('/api/backup/run');if(x==='backupopen')call('/api/backup/open');if(x==='backupsave'){document.activeElement?.blur();call('/api/backup/settings',BD).then(()=>{if(!msg){BD=null;render()}})}if(x==='danus')call('/api/danus/setup');if(x==='danusmode'){const m=S.danus.mode==='native'?'isolated':'native';if(m==='isolated'||confirm(NATIVE_WARNING))call('/api/danus/mode',{mode:m,accept:m==='native'})}if(x==='danusremoveiso'&&confirm('Remove the isolated machine and free its disk space?'))call('/api/danus/remove',{mode:'isolated'});if(x==='danusstop'&&confirm('Stop the proof search now? Its facts so far are kept.'))call('/api/danus/stop');if(x==='danusrun'){document.activeElement?.blur();const g=R.goal||'',b={project_id:R.project_id,prompt:R.prompt,minutes:R.minutes,stop_session:R.stop_session,stop_weekly:R.stop_weekly,on_limit:R.on_limit,workers:R.workers,finish_round:!!R.finish_round,task_id:g[0]==='t'?+g.slice(1):null,question_id:g[0]==='q'?+g.slice(1):null};if(R.on_limit==='resume'&&!R.minutes&&!confirm('This run continues after every reset until you stop it. Start it?'))return;call('/api/danus/run',b).then(()=>{if(!msg)O={}})}if(x==='danusremove'&&confirm('Remove the prover and its isolated machine?'))call('/api/danus/remove');if(x==='useadvice'){const a=danusAdvice(O[R.project_id]||{},R.goal,S.danus.engine);R.workers=a.workers;R.minutes=a.minutes;render()}});
+document.addEventListener('click',ev=>{const b=ev.target.closest('button');if(!b)return;if(b.dataset.v||b.dataset.go){if(['work','limits'].includes(view)&&dirty()&&!confirm('Discard your unsaved changes?'))return;view=b.dataset.v||b.dataset.go;history.replaceState(null,'','#'+view);msg='';draft={...S.limits};MD=null;MO={};BD=null;return render()}if(b.dataset.pswitch){const q=S.projects.find(p=>p.id===+b.dataset.pswitch);return call('/api/project/pause',{project_id:q.id,paused:!q.paused})}if(b.dataset.tool)return call('/api/tool/'+b.dataset.tool,{tool:b.dataset.n});if(b.dataset.use)return call('/api/limits',{}).then(()=>call('/api/start',{provider:b.dataset.use}));const x=b.dataset.a;if(x==='start')call('/api/start',{provider:S.provider});if(x==='stop'){S.stopping=true;render();call('/api/stop')}if(x==='disconnect'&&confirm('Disconnect this computer?'))call('/api/disconnect');if(x==='connect'&&!connecting){CF={url:document.getElementById('url').value,key:document.getElementById('key').value};connecting=true;connectErr='';render();call('/api/connect',CF).then(()=>{connecting=false;if(msg){connectErr=msg;msg=''}else{CF={};connectErr=''}render();document.getElementById('cerr')?.scrollIntoView({block:'center'})})}if(x==='save')saveAll();if(x==='discard'){draft={...S.limits};MD=null;MO={};render()}if(x==='updatecheck'){checking=true;render();call('/api/update/check').finally(()=>{checking=false;render()})}if(x==='updateapply'&&confirm('Install version '+S.update.latest+' now? The client restarts.')){updating=true;render();call('/api/update/apply').finally(()=>{setTimeout(()=>{updating=false;load()},2500)})}if(x==='backupnow')call('/api/backup/run');if(x==='backupopen')call('/api/backup/open');if(x==='backupsave'){document.activeElement?.blur();call('/api/backup/settings',BD).then(()=>{if(!msg){BD=null;render()}})}if(x==='danus'){if(S.danus.engine==='claude'&&!S.danus.claude_accepted){if(!confirm(CLAUDE_WARNING))return;call('/api/danus/engine',{engine:'claude',accept:true}).then(()=>{if(!msg)call('/api/danus/setup')})}else call('/api/danus/setup')}if(x==='danusmode'){const m=S.danus.mode==='native'?'isolated':'native';if(m==='isolated'||confirm(NATIVE_WARNING))call('/api/danus/mode',{mode:m,accept:m==='native'})}if(x==='danusremoveiso'&&confirm('Remove the isolated machine and free its disk space?'))call('/api/danus/remove',{mode:'isolated'});if(x==='danusstop'&&confirm('Stop the proof search now? Its facts so far are kept.'))call('/api/danus/stop');if(x==='danusrun'){document.activeElement?.blur();const g=R.goal||'',b={project_id:R.project_id,prompt:R.prompt,minutes:R.minutes,stop_session:R.stop_session,stop_weekly:R.stop_weekly,on_limit:R.on_limit,workers:R.workers,finish_round:!!R.finish_round,task_id:g[0]==='t'?+g.slice(1):null,question_id:g[0]==='q'?+g.slice(1):null};if(R.on_limit==='resume'&&!R.minutes&&!confirm('This run continues after every reset until you stop it. Start it?'))return;call('/api/danus/run',b).then(()=>{if(!msg)O={}})}if(x==='danusremove'&&confirm('Remove the prover and its isolated machine?'))call('/api/danus/remove');if(x==='useadvice'){const a=danusAdvice(O[R.project_id]||{},R.goal,S.danus.engine);R.workers=a.workers;R.minutes=a.minutes;render()}});
 document.addEventListener('pointerdown',()=>{pressing=true});for(const n of ['pointerup','pointercancel'])document.addEventListener(n,()=>setTimeout(()=>{pressing=false},0));document.addEventListener('input',ev=>{const t=ev.target;if(t.dataset.c){CF[t.dataset.c]=t.value;connectErr=''}if(t.dataset.b&&BD){const k=t.dataset.b;BD[k]=k==='enabled'?t.checked:k==='folder'?t.value:+t.value;if(t.type==='checkbox'||t.tagName==='SELECT')t.blur()}if(t.dataset.l){draft[t.dataset.l]=t.type==='text'?t.value:+t.value;if(t.type==='range'){t.closest('label').firstChild.textContent=t.closest('label').firstChild.textContent.replace(/\d+%/,t.value+'%')}refreshBar()}if(t.dataset.k){draft.kinds=[...document.querySelectorAll('[data-k]')].filter(x=>x.checked).map(x=>x.dataset.k);t.blur();render()}if('danus'in t.dataset)draft.danus_enabled=t.checked;if(t.dataset.r&&R){const k=t.dataset.r;R[k]=k==='finish_round'?(t.checked?1:0):['goal','prompt','on_limit'].includes(k)?t.value:+t.value;if(['workers','minutes','on_limit','finish_round','stop_session','stop_weekly'].includes(k)&&R.preset!=='custom'){R.preset='custom';OPEN.add('danus-advanced');document.querySelectorAll('[data-rp]').forEach(x=>{x.checked=false;x.closest('.preset')?.classList.remove('on')})}if(k==='goal'&&R.preset!=='custom'){applyChoice(R.preset);t.blur();render()}if(k==='project_id'){R.goal='';t.blur();options();render()}const set=(i,v)=>{const x=document.getElementById(i);if(x)x.textContent=v};if(k==='workers')set('rw',t.value);if(k==='stop_session')set('rs',t.value);if(k==='stop_weekly')set('rk',t.value);const n=document.getElementById('runsum');if(n)n.innerHTML=runSummary(R.minutes?fmtMin(R.minutes):'no time limit');const ad=document.getElementById('adv');if(ad)ad.innerHTML=adviceBox()}});
 document.addEventListener('change',ev=>{const t=ev.target,d=t.dataset||{};if(d.rp&&R){applyChoice(d.rp);t.blur();render();return}if(d.pk){draft.procedures={...(draft.procedures||{}),[d.pk]:t.checked};t.blur();render()}if('autop'in d){draft.auto_procedures=t.checked;t.blur();render()}
  if(d.preset&&d.preset!=='custom'){Object.assign(draft,PRESETS[d.preset][2]);t.blur();render()}if(d.preset==='custom'){t.blur();document.querySelector('[data-l=tasks_per_day]')?.focus()}

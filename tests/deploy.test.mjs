@@ -65,7 +65,8 @@ test('installers are sent only on request, with their checksum and version, and 
     const future = new Date(Date.now() + 5000); fs.utimesSync(dmg, future, future);
     const list = installerFiles(root);
     assert.deepEqual(list.map((f) => path.posix.basename(f.remote)), ['open-questions-ai-mac-arm64.dmg', 'open-questions-ai-mac-arm64.dmg.sha256', 'open-questions-ai-mac-arm64.dmg.version']);
-    assert.ok(list.every((f) => f.remote.startsWith('client/releases/')));
+    // The installer is a static file of the site; its checksum and version stay with the application.
+    assert.deepEqual(list.map((f) => f.remote.split('/').slice(0, -1).join('/')), ['public/downloads', 'client/releases', 'client/releases']);
     assert.equal(fs.readFileSync(list[2].local, 'utf8'), '2.0.0\n');
     assert.equal(fs.readFileSync(list[1].local, 'utf8').split(' ')[0], list[0].hash);
     const past = new Date(Date.now() - 60000); fs.utimesSync(dmg, past, past);

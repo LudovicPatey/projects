@@ -53,6 +53,17 @@ jobs:
       - name: Check the engine
         working-directory: client/desktop
         run: build/engine/oq.exe --version
+      # The installer itself, as a member runs it: silently here. A damaged installer fails its own integrity check.
+      - name: Install it and run the installed engine
+        working-directory: client/desktop
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath dist\open-questions-ai-windows.exe -ArgumentList '/S' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "The installer failed with exit code $($p.ExitCode)" }
+          $engine = Get-ChildItem "$env:LOCALAPPDATA\Programs" -Recurse -Filter oq.exe -ErrorAction SilentlyContinue | Where-Object { $_.FullName -like '*\resources\engine\*' } | Select-Object -First 1
+          if (-not $engine) { throw 'The installed engine was not found' }
+          & $engine.FullName --version
+          if ($LASTEXITCODE -ne 0) { throw 'The installed engine does not run' }
       - uses: actions/upload-artifact@v4
         with:
           name: open-questions-ai-windows

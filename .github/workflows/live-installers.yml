@@ -1,0 +1,58 @@
+# Checks the installers as members get them: downloaded from the platform, compared with what it announces, and, on Windows,
+# installed and run. Run it after deploying installers (Actions, "Check the live installers", Run workflow), or wait for the daily run.
+name: Check the live installers
+
+on:
+  workflow_dispatch:
+    inputs:
+      site:
+        description: Platform to download from
+        default: https://projects.ludovicpatey.com
+  schedule:
+    - cron: '17 6 * * *'
+
+env:
+  SITE: ${{ inputs.site || 'https://projects.ludovicpatey.com' }}
+
+jobs:
+  downloads:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Every installer matches what the platform announces
+        run: |
+          curl -fsS "$SITE/api/client/info" > info.json
+          python3 - <<'PY'
+          import hashlib, json, os, urllib.request
+          info = json.load(open("info.json"))
+          assert info["installers"], "no installer is offered"
+          for i in info["installers"]:
+              url = f"{os.environ['SITE']}/api/client/download?system={i['system']}"
+              data = urllib.request.urlopen(url, timeout=600).read()
+              digest = hashlib.sha256(data).hexdigest()
+              print(i["system"], i["version"], len(data), "bytes", "ok" if digest == i["sha256"] and len(data) == i["size"] else "DAMAGED")
+              assert len(data) == i["size"], f"{i['system']}: {len(data)} bytes downloaded, {i['size']} announced"
+              assert digest == i["sha256"], f"{i['system']}: the download does not match its checksum"
+          PY
+
+  windows:
+    runs-on: windows-2022
+    steps:
+      - name: Download the Windows installer from the platform
+        shell: pwsh
+        run: |
+          $info = Invoke-RestMethod "$env:SITE/api/client/info"
+          $w = $info.installers | Where-Object { $_.system -eq 'windows' }
+          if (-not $w) { throw 'No Windows installer is offered' }
+          Invoke-WebRequest "$env:SITE/api/client/download?system=windows" -OutFile setup.exe
+          $hash = (Get-FileHash setup.exe -Algorithm SHA256).Hash.ToLower()
+          if ($hash -ne $w.sha256) { throw "The download does not match its checksum ($((Get-Item setup.exe).Length) bytes, $($w.size) announced)" }
+          "Version $($w.version), $($w.size) bytes, checksum ok"
+      - name: Install it and run the installed engine
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath .\setup.exe -ArgumentList '/S' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "The installer failed with exit code $($p.ExitCode)" }
+          $engine = Get-ChildItem "$env:LOCALAPPDATA\Programs" -Recurse -Filter oq.exe -ErrorAction SilentlyContinue | Where-Object { $_.FullName -like '*\resources\engine\*' } | Select-Object -First 1
+          if (-not $engine) { throw 'The installed engine was not found' }
+          & $engine.FullName --version
+          if ($LASTEXITCODE -ne 0) { throw 'The installed engine does not run' }

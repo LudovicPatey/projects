@@ -124,8 +124,8 @@ put = lambda *rows: events.write_text("".join(json.dumps(r) + "\\n" for r in row
 put({"role":"verifier","failed":False,"model":"claude-haiku-5-5","tokens":5}, {"role":"worker","failed":False,"model":"claude-opus-5-5","tokens":7}, "not an event")
 run.collect(vm); assert run.read()["model"] == "claude-opus-5-5" and oq.Ledger().read()["tokens"] == 12 and not events.exists()
 put({"role":"worker","failed":True,"error":"You have hit your usage limit","tokens":0})
-run.collect(vm); assert oq.Ledger().read()["blocked_until"] > time.time()
-d = oq.Ledger().read(); d.update(blocked_until=0, blocked_reason=""); oq.Ledger().write(d)
+run.collect(vm); assert oq.Ledger().read()["holds"]["claude"]["until"] > time.time()
+d = oq.Ledger().read(); d["holds"] = {}; oq.Ledger().write(d)
 assert oq.danus_block({"engine":"claude","project_id":1}) is None, "no usage percentage is needed"
 put(*[{"role":"worker","failed":True,"error":"bad auth","tokens":0}]*2); run.collect(vm)
 put({"role":"worker","failed":False,"tokens":1}, {"role":"worker","failed":True,"error":"bad auth","tokens":0}); run.collect(vm)
@@ -174,15 +174,77 @@ assert run.read()["model"] == "claude-fable-5-2" and run.read()["claude_failures
 
 // Regression (a member, 2 December 2026): with only Claude installed, Prove new facts said "Proving with ChatGPT needs a ChatGPT
 // account … or choose Claude", without saying where; the member had chosen Opus under Work, which does not change the engine. On
-// Windows or Linux the message offered Claude, which is not available there.
-test('without ChatGPT, the message says where to choose Claude, and offers it only on a Mac', () => {
+// Windows or Linux the message offered Claude, which is not available there. Claude is now proposed when ChatGPT is not installed.
+test('without ChatGPT, a Mac proposes Claude for proving, with consent first; elsewhere it says Claude is Mac only', () => {
   python(fresh(), `
 oq.shutil.which = lambda name, *a, **k: "/bin/echo" if name == "claude" else None
 m = oq.DanusManager()
+assert oq.danus_engine() == "claude", "proposed, nothing chosen yet"
+assert m.unavailable_reason() is None, "the page offers to set it up"
+refused(m.setup, print)  # but not before the member accepts that it runs on the Mac
+m.choose_engine("chatgpt")
 said = m.unavailable_reason()
-assert "choose Claude under AI engine on this page" in said, said
+assert oq.danus_engine() == "chatgpt" and "choose Claude under AI engine on this page" in said, said
 oq.sys.platform = "linux"
 said = m.unavailable_reason()
-assert "only available on a Mac" in said and "choose Claude" not in said, said
+assert oq.danus_engine() == "chatgpt" and "only available on a Mac" in said and "choose Claude" not in said, said
+oq.shutil.which = lambda name, *a, **k: "/bin/echo"
+oq.sys.platform = "darwin"; m.save(engine=None)
+assert oq.danus_engine() == "chatgpt", "with both installed, ChatGPT stays the default"
+`);
+});
+
+// Regression (live, 2 December 2026): a proof search on Claude reached Claude's limit and recorded the hold without saying which
+// AI it held, so the client held ChatGPT too: no ChatGPT work, no ChatGPT check of Claude's work, no proof search with ChatGPT. A
+// hold also lost its AI when the day changed, and the client kept one hold only: a second AI's limit replaced the first one's.
+test('each AI has its own hold: every combination of main AI and held AIs', () => {
+  python(fresh(), `
+m, vm = installed()
+oq.tool_signed_in = lambda name: True; oq.billing_problem = lambda *a: None
+oq.UsageReader.read = staticmethod(lambda *a, **k: [{"name": "session", "used": 1}, {"name": "weekly", "used": 1}])
+oq.shutil.which = lambda name, *a, **k: "/bin/echo"
+def holds(*tools):
+    oq.Ledger().write({"day": time.strftime("%Y-%m-%d"), "tasks": 0, "seconds": 0, "tokens": 0, "holds": {}})
+    for t in tools:
+        oq.Ledger().block(f"{t} reports that its limit is reached.", time.time() + 3600, t)
+for main in ("claude", "codex"):
+    other = "codex" if main == "claude" else "claude"
+    for held in ((), ("claude",), ("codex",), ("claude", "codex")):
+        holds(*held)
+        for t in ("claude", "codex"):
+            allowed, reason, _, _ = oq.guard(t)
+            assert allowed == (t not in held), (main, held, t, reason)
+            if t in held:
+                assert reason.startswith(t), "its own reason"
+        # The main AI at its limit: the other one keeps checking, unless it is held too.
+        expect = None if main not in held else (None if other in held else other)
+        assert (oq.other_tool(main) if main in held else None) == expect, (main, held)
+        for engine, tool in (("claude", "claude"), ("chatgpt", "codex")):
+            b = oq.danus_block({"engine": engine, "project_id": 1, "stop_session": 90, "stop_weekly": 90})
+            assert (b is not None) == (tool in held), (engine, held, b)
+# What a proof search on Claude reports holds Claude alone, also the next day.
+holds()
+run = oq.DanusRun(); run.write(status="running", engine="claude", model="claude-fable-5-2", project_id=1)
+(vm.tools / "danus-claude-events.jsonl").write_text(json.dumps({"role": "worker", "failed": True, "error": "You have hit your usage limit", "tokens": 0}) + "\\n")
+run.collect(vm)
+assert set(oq.Ledger().read()["holds"]) == {"claude"}
+raw = json.loads(oq.Ledger().path.read_text()); raw["day"] = "2000-01-01"; oq.Ledger().path.write_text(json.dumps(raw))
+assert set(oq.Ledger().read()["holds"]) == {"claude"}, "the next day it still holds Claude only"
+# A limit met while ChatGPT checks Claude's work holds ChatGPT, not the main AI.
+try:
+    oq.check_limit_text("You've hit your usage limit", "codex")
+except oq.LimitReached as e:
+    assert e.tool == "codex" and str(e).startswith("ChatGPT")
+# A hold written by an older client: tagged, it holds its AI; untagged, both, as before.
+oq.Ledger().path.write_text(json.dumps({"day": time.strftime("%Y-%m-%d"), "tasks": 0, "seconds": 0, "tokens": 0, "blocked_until": time.time() + 600, "blocked_reason": "x", "blocked_tool": "codex"}))
+assert set(oq.Ledger().read()["holds"]) == {"codex"}
+oq.Ledger().path.write_text(json.dumps({"day": time.strftime("%Y-%m-%d"), "tasks": 0, "seconds": 0, "tokens": 0, "blocked_until": time.time() + 600, "blocked_reason": "x", "blocked_tool": None}))
+assert set(oq.Ledger().read()["holds"]) == {"claude", "codex"}
+refused_tool = False
+try:
+    oq.Ledger().block("x", time.time() + 60, None)
+except ValueError:
+    refused_tool = True
+assert refused_tool, "a hold always names its AI"
 `);
 });

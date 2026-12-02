@@ -23,6 +23,8 @@ The hashes of uploaded files are kept in `cache/deploy-manifest.json`, and `--al
 
 `--installers` takes the installers built in `client/desktop/dist` (`npm run dist` in `client/desktop`, `npm run dist:linux` for the Linux AppImage, which needs Docker running; and by default it first downloads, from the GitHub release `vX.Y.Z` of the current client, the installers that the **Client installers** workflow built for every system and that are missing or out of date there. A published release needs nothing; a draft needs a token with read access in `GITHUB_TOKEN`. `--local-installers` uploads only what is in `client/desktop/dist`), and uploads each one to `client/releases` with its checksum and version files. It refuses a build older than `client/oq.py`, or client versions that differ. A download started during the upload can be incomplete.
 
+After deploying installers, run the **Check the live installers** workflow on GitHub (Actions, Run workflow; it also runs every day). It downloads each installer from the platform as a member would, checks it against the size and checksum the platform announces, and on Windows installs it silently and runs the installed engine. The **Client installers** workflow also installs the Windows build it makes before attaching it to the release.
+
 Nothing is ever deleted on the server, so files removed from the repository stay there, unused. A failed upload stops the transfer and
 leaves the manifest unchanged, so the next deployment sends those files again.
 

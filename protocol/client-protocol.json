@@ -1,7 +1,7 @@
 {
  "min_version": "1.0.0",
- "client_version": "1.25.7",
- "fingerprint": "3602a7f7622b90d706cf9a8fe3b6c3ed04f844974d6815fa403704d789a02ee0",
+ "client_version": "1.25.8",
+ "fingerprint": "0c6ba6fe106b3ed9c6a46441e3ba4fb6f0bb6c0115300a64f2544e1247fb105f",
  "routes": [
   "GET /api/ai/procedures AiTaskController::procedures",
   "GET /api/bib/{id}/pdf BibController::pdf",
@@ -106,7 +106,7 @@
   "AiTaskController::checkSource": "c2b0886c82aa76546722089e1c4eb8af21d26660e1c010cbc59cc3085dd48228",
   "AiTaskController::claim": "909e85cbe7a105bf4318042d6220f83d5108cae54c356f9f105dc055cbbebe95",
   "AiTaskController::cleanSuggestion": "a5976b1eb2199a33b66bc77edf7a3bf524a27d64ccdb5a8c7ad54e0e68fea0d5",
-  "AiTaskController::clientInfo": "8dba0821109af7cec04c60bb01cc7872c4dc119ab13342ce7841108c92849b14",
+  "AiTaskController::clientInfo": "a5f52976a4ae10b40a8683d06f636668a21838ada14fb51010d88287d7537150",
   "AiTaskController::clientLabel": "1f003298255d039d713fa9e059a072e2709c6ecc2974acf7c4b4efb583777c06",
   "AiTaskController::clientState": "0fd5cd14d87d8befb396e0ca10a59a0063e853eb63f74d862ede257a7ad4c0a8",
   "AiTaskController::commentRows": "453253e5ff23a1d1adf2cea129bd37fe1f64202bc8d301a4c426e11ef03e6ec3",
@@ -136,6 +136,7 @@
   "AiTaskController::groups": "1d1eae390cc50da5dd8b21644813614682e0ab154131d307843ce79db0ac1e55",
   "AiTaskController::heartbeat": "7306ed4cd3624253e454785914e22074e908e2afa8738a4b8d49e4bbe97028e1",
   "AiTaskController::insertTask": "219484c0ee91b7fa80766ffeb654e538467311380d8dc73747bc8af7d5baf13e",
+  "AiTaskController::installerPath": "bf36122b350847a9191d7011196a7522308b2b8232ab4eff006aae553bb0f976",
   "AiTaskController::installers": "f135bf20f77557dfb08c0ff2766a22abee88a5c228d2dba1814af67e33839c41",
   "AiTaskController::isKnown": "231292ed653cea0a93a99d113e3e3b71475fc491147d0ed8c90adca2c8709596",
   "AiTaskController::kinds": "d5e82d9057933ac1911fc60f0c07cc6e2eaf07cd0d54f9eced1fd91ca1edbb47",
@@ -2533,6 +2534,17 @@
     "QuestionController::updateStrategy",
     "+FactController::linkExternalIds",
     "+QuestionController::strategyBody"
+   ]
+  },
+  {
+   "date": "2026-12-02",
+   "decision": "compatible",
+   "client_version": "1.25.8",
+   "min_version": "1.0.0",
+   "note": "Installers are downloaded through a redirect to a static file of the site; clients and browsers follow redirects, and the info route is unchanged.",
+   "changed": [
+    "AiTaskController::clientInfo",
+    "+AiTaskController::installerPath"
    ]
   }
  ]

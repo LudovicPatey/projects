@@ -113,3 +113,20 @@ test('a run waiting for a reset says when it continues, by itself', () => {
   assert.match(waitText({}), /once the limit resets/);
   assert.match(ui, /Proof search paused until \$\{e\(when\(r\.retry_at\)\)\}/, 'the title says until when');
 });
+
+// Regression (a member, 2 December 2026): back on Prove new facts, the questions of the project were often missing from the goal
+// list, until the member switched to another project and back. They were loaded only when the form was first made, and emptied when a
+// run started; a load that failed was never tried again.
+test('the run form loads the project\'s questions whenever they are missing, one load at a time', async () => {
+  assert.match(ui, /if\(!O\[R\.project_id\]\)options\(\);/, 'the form asks for them at every display while they are missing');
+  const calls = [];
+  const env = new Function('fetch', 'T', `let OP = {}, O = {}, R = { project_id: 7, preset: 'custom' }, view = 'work';
+const render = () => {}; const applyChoice = () => {};
+${ui.match(/const options=async\(\)=>\{.*?finally\{delete OP\[id\]\}\};/)[0]}
+return { options, O: () => O, reset: () => { O = {}; } };`)(async (u, o) => { calls.push(JSON.parse(o.body).project_id); return { ok: true, json: async () => ({ questions: [{ id: 10 }] }) }; }, 't');
+  await Promise.all([env.options(), env.options()]);
+  assert.deepEqual(calls, [7], 'one load at a time');
+  assert.deepEqual(env.O()[7].questions, [{ id: 10 }]);
+  await env.options(); assert.equal(calls.length, 1, 'loaded: not asked again');
+  env.reset(); await env.options(); assert.equal(calls.length, 2, 'emptied when a run started: loaded again');
+});

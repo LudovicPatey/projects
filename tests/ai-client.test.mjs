@@ -678,6 +678,29 @@ test('installers: the public list is empty until one is published, and a missing
   for (const q of ['mac-arm64', '../../config/config.php', '']) assert.equal((await fetch(`${base}/api/client/download?system=${encodeURIComponent(q)}`)).status, 404);
 });
 
+// Regression (a member on Windows, 2 December 2026): "Installer integrity check has failed". PHP streamed the 132 MB installer and the
+// host stopped the script after about 4.5 minutes: a download slower than about 0.5 MB/s arrived cut (68 MB at 250 KB/s), as a
+// success. An installer is now a static file of the site, which the web server sends whole and can resume.
+test('an installer is downloaded as a static file of the site, named by its checksum', async () => {
+  const name = 'open-questions-ai-windows.exe'; const bytes = Buffer.alloc(300000, 7);
+  const hash = crypto.createHash('sha256').update(bytes).digest('hex');
+  fs.mkdirSync(path.join(app.dir, 'public/downloads'), { recursive: true }); fs.mkdirSync(path.join(app.dir, 'client/releases'), { recursive: true });
+  fs.writeFileSync(path.join(app.dir, 'public/downloads', name), bytes);
+  fs.writeFileSync(path.join(app.dir, 'client/releases', `${name}.sha256`), `${hash}  ${name}\n`);
+  fs.writeFileSync(path.join(app.dir, 'client/releases', `${name}.version`), '9.9.9\n');
+  try {
+    const info = await (await fetch(`${base}/api/client/info`)).json();
+    assert.deepEqual(info.installers.map((i) => [i.system, i.size, i.sha256, i.version]), [['windows', bytes.length, hash, '9.9.9']]);
+    const r = await fetch(`${base}/api/client/download?system=windows`, { redirect: 'manual' });
+    assert.equal(r.status, 302);
+    assert.equal(r.headers.get('location'), `/downloads/${name}?v=${hash.slice(0, 12)}`);
+    const got = Buffer.from(await (await fetch(`${base}${r.headers.get('location')}`)).arrayBuffer());
+    assert.equal(crypto.createHash('sha256').update(got).digest('hex'), hash, 'the web server sends the file itself');
+  } finally {
+    fs.rmSync(path.join(app.dir, 'public/downloads', name)); for (const x of ['sha256', 'version']) fs.rmSync(path.join(app.dir, 'client/releases', `${name}.${x}`));
+  }
+});
+
 // ----- updates -----
 
 const copyClient = (name, version) => {

@@ -1,0 +1,4 @@
+# The installers, uploaded by npm run deploy -- --installers: never committed.
+*.exe
+*.dmg
+*.AppImage

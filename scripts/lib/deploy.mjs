@@ -92,7 +92,9 @@ export function installerFiles(root = '.') {
     if (!fs.existsSync(local)) continue;
     if (fs.statSync(local).mtimeMs < newest) throw new Error(`${name} is older than the client: run npm run dist in client/desktop`);
     const hash = crypto.createHash('sha256').update(fs.readFileSync(local)).digest('hex');
-    out.push({ local, remote: `client/releases/${name}`, size: fs.statSync(local).size, hash });
+    // The installer itself is a static file of the site: the web server sends it whole, at any speed, and can resume it. Through PHP,
+    // a download slower than about 0.5 MB/s was cut after the host's time limit, and Windows refused the damaged installer.
+    out.push({ local, remote: `public/downloads/${name}`, size: fs.statSync(local).size, hash });
     for (const [ext, text] of [['sha256', `${hash}  ${name}\n`], ['version', `${version}\n`]]) {
       const file = path.join(releases, `${name}.${ext}`);
       fs.writeFileSync(file, text);

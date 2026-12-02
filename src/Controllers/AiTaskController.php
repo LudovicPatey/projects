@@ -974,22 +974,41 @@ final class AiTaskController
         preg_match('/^VERSION = "([^"]+)"/m', (string)file_get_contents(__DIR__ . '/../../client/oq.py', false, null, 0, 8192), $m);
         $list = [];
         foreach (self::installers() as $system => $file) {
-            if (!is_file($dir . $file)) continue;
+            $path = self::installerPath($file);
+            if ($path === null) continue;
             $hash = is_file($dir . $file . '.sha256') ? strtok(trim((string)file_get_contents($dir . $file . '.sha256')), " \n") : null;
             // An installer states its own version: it can be older than the command-line client.
             $own = is_file($dir . $file . '.version') ? trim((string)file_get_contents($dir . $file . '.version')) : '';
-            $list[] = ['system' => $system, 'file' => $file, 'size' => filesize($dir . $file), 'version' => preg_match('/^\d+\.\d+\.\d+$/', $own) ? $own : null,
+            $list[] = ['system' => $system, 'file' => $file, 'size' => filesize($path), 'version' => preg_match('/^\d+\.\d+\.\d+$/', $own) ? $own : null,
                 'sha256' => is_string($hash) && preg_match('/^[0-9a-f]{64}$/', $hash) ? $hash : null];
         }
         Response::json(['api_level' => self::API_LEVEL, 'min_version' => ClientProtocol::MIN_VERSION, 'version' => $m[1] ?? null, 'script' => 'api/client/oq.py', 'script_sha256' => hash_file('sha256', __DIR__ . '/../../client/oq.py'), 'installers' => $list]);
+    }
+
+    /** Where an installer is: a static file of the site (public/downloads), or, deployed before 1.25.8, in client/releases. */
+    private static function installerPath(string $file): ?string
+    {
+        foreach ([__DIR__ . '/../../public/downloads/', __DIR__ . '/../../client/releases/'] as $dir) {
+            if (is_file($dir . $file)) return $dir . $file;
+        }
+        return null;
     }
 
     public static function clientDownload(Request $r): never
     {
         $system = (string)($r->query['system'] ?? '');
         $file = self::installers()[$system] ?? null;
-        $path = $file ? __DIR__ . '/../../client/releases/' . $file : null;
-        if (!$path || !is_file($path)) throw new HttpError(404, 'This installer is not available.');
+        $path = $file ? self::installerPath($file) : null;
+        if (!$path) throw new HttpError(404, 'This installer is not available.');
+        // A static file: the web server sends it with no time limit and can resume it. Streamed by PHP, a slow download was cut after
+        // about 4.5 minutes (68 of 132 MB at 250 KB/s), and Windows refused the damaged installer ("integrity check has failed").
+        if (str_contains(str_replace('\\', '/', $path), '/public/downloads/')) {
+            $hash = is_file(__DIR__ . '/../../client/releases/' . $file . '.sha256') ? substr(trim((string)file_get_contents(__DIR__ . '/../../client/releases/' . $file . '.sha256')), 0, 12) : (string)filemtime($path);
+            header('Cache-Control: no-store');
+            header('Location: /downloads/' . rawurlencode($file) . '?v=' . rawurlencode($hash), true, 302);
+            exit;
+        }
+        @set_time_limit(0);
         while (ob_get_level()) ob_end_clean();
         header('Content-Type: application/octet-stream');
         header('Content-Disposition: attachment; filename="' . $file . '"');
