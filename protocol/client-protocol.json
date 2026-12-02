@@ -1,7 +1,7 @@
 {
  "min_version": "1.0.0",
  "client_version": "1.25.4",
- "fingerprint": "6d690157764e16c9092704c88295b898b8774e687e0de6fe9114baff816333a9",
+ "fingerprint": "35e033bcd3ad6448da727ab544834c2614aab6273a36f6fa751d7d03e7fd5371",
  "routes": [
   "GET /api/ai/procedures AiTaskController::procedures",
   "GET /api/bib/{id}/pdf BibController::pdf",
@@ -303,9 +303,9 @@
   "FactController::assertAcyclic": "8a001987b2a5fcc5920d2e7c60def27b42a048180fd673db66243576e82ae726",
   "FactController::assertQuote": "248476a0adadbd69287e08db01640795df643af79bbd004c0b8c99a2b3e2ff4e",
   "FactController::assertShareable": "feb324c76235b15574264aee996fc3fea1677a0ef325ae30bbc515a0d0762dbd",
-  "FactController::batch": "5cffcf60cb6db87c8e905e80046de4be72aaf1769a325ccb54074a86694fc1c6",
+  "FactController::batch": "bddc02d00d2e3d342962043357784b2089095e4c17b6171c06a06f945b34ea03",
   "FactController::batchNames": "95a9c5d4db1f04f917d22960d53b139d3c475014a71088ff72d2442a9925ef58",
-  "FactController::byExternal": "cf092224dcd4e63edf85295fbee6861225d2905a4bcf967fb9c46af49b33483d",
+  "FactController::byExternal": "3af79e46ec4ad0e2a64e8ff022dd09920100427bea49024cb9e46e7eec86d53b",
   "FactController::checkFormat": "544663280cd0040c40430c42e2acad39436f5b18d2a8470a3adf65aeb0a06e35",
   "FactController::checkLean": "52f05190c7b97ea6449bc85b5594b68ccabb10350e040befef2ade89120d8118",
   "FactController::content": "f5e0c3e75588e8a020460a2fd31cfb20ce7677bccba781778546e4cb0386b2c0",
@@ -315,7 +315,7 @@
   "FactController::credit": "215111b6c3dd8774ef7ee66eafeb1296fc922999d3e0e103657fd0b74bb8f396",
   "FactController::danusNames": "85b2f3c6d45be542e9f29a2a6b8bae45f592db845954fa08d7c1af2068684472",
   "FactController::definitions": "227f3dda761c7279db6ab53ba7a265ee3454b07a622e9070ca802e6bfe5aed8f",
-  "FactController::deps": "96cdde960b0933abc0cf070469a231473faa496f32ea606f043954449f6f4d80",
+  "FactController::deps": "4aab06f4e86d52fd8afd70dd455bfca3105c8dcbb3b25b7b42ca08d8e90eef78",
   "FactController::doubtsStatement": "8905f899253ae7fc0fba941e9c66749cd7cb699edb5d13437a38df2f123e6f84",
   "FactController::excerpt": "5760882b2c592efb91724e6c0a45555ecbe16dd44cec4768fb3c030b1051b7fe",
   "FactController::fromDanus": "c438d41e9a380bffa1c7fa0b59438608768a78ce34eb6a02280154bee0ed01f3",
@@ -2506,6 +2506,18 @@
    "note": "The proving context adds original_statement and original_glossary; older clients ignore them.",
    "changed": [
     "FactController::provingFacts"
+   ]
+  },
+  {
+   "date": "2026-12-02",
+   "decision": "compatible",
+   "client_version": "1.25.4",
+   "min_version": "1.0.0",
+   "note": "A Danus fact sent again after it was merged into another is skipped and names the fact that remains, instead of refusing the batch; clients already handle skipped items.",
+   "changed": [
+    "FactController::batch",
+    "FactController::byExternal",
+    "FactController::deps"
    ]
   }
  ]

@@ -198,3 +198,23 @@ test('a Danus import takes its title from Danus\'s summary, links the facts it n
   const third = await app.call(key, 'POST', `/api/projects/${pid}/facts/batch`, { format: 'danus', ai_model: 'claude-fable-5-2', facts: [{ fact_id: '1111222233334444', statement: S1, proof: 'A complete proof.' }] });
   assert.equal(third.data.created.length, 1);
 });
+
+// Regression (live, 2 December 2026): a proof search sends again the facts of earlier runs, and the platform skips those it has. One
+// the consolidation had merged into another fact as the same result kept its id, so the platform refused it as "already exists", and
+// the whole batch with it: the run's new facts could not be sent.
+test('a Danus fact sent again after it was merged into another names the fact it was merged into', async () => {
+  const S2 = '(Gap sums modulo 2.) Every gap-sum colouring has a full-match computable in the jump.';
+  const r = await app.call(key, 'POST', `/api/projects/${pid}/facts/batch`, { format: 'danus', ai_model: 'claude-fable-5-2', facts: [
+    { fact_id: 'd885987a700dd53d', statement: S2, proof: 'P.' }, { fact_id: '96bbf88e81d3e245', statement: `${S2} Moreover it is sharp.`, proof: 'Q.' }] });
+  const [copy, kept] = r.data.created.map((x) => x.id);
+  const c = await app.call(key, 'POST', `/api/projects/${pid}/consolidation`, { ai_model: 'claude-opus-5-5', suggestions: [{ kind: 'same', fact: String(kept), other_fact: String(copy), confidence: 'low', reason: 'The same result.' }] });
+  const sid = c.data.created[0].id ?? c.data.created[0];
+  assert.ok((await app.call(ann, 'POST', `/api/fact-suggestions/${sid}/accept`, {})).status < 300);
+  assert.equal((await get(copy)).id, kept, 'merged');
+  const again = await app.call(key, 'POST', `/api/projects/${pid}/facts/batch`, { format: 'danus', ai_model: 'claude-fable-5-2', facts: [
+    { fact_id: 'd885987a700dd53d', statement: S2, proof: 'P.' },
+    { fact_id: '5555666677778888', statement: '(A new result.) Every gap-sum colouring of three colours is fine.', proof: 'By it.', predecessors: ['d885987a700dd53d'] }] });
+  assert.equal(again.status, 201, JSON.stringify(again.data));
+  assert.deepEqual(again.data.skipped, [{ ref: 'd885987a700dd53d', id: kept }]);
+  assert.deepEqual((await get(again.data.created[0].id)).deps.map((d) => d.id ?? d), [kept]);
+});

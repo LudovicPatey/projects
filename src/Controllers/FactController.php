@@ -578,7 +578,8 @@ final class FactController
             foreach ($order as $i) {
                 $it = $norm[$i];
                 $ext = self::s($it, 'external_id');
-                $old = $ext !== '' ? self::byExternal($pid, $ext) : null;
+                // Sent before, and since merged into another fact as the same result: that fact is the one it names.
+                $old = $ext !== '' ? self::byExternal($pid, $ext, true) : null;
                 if ($old) { $refs[$it['ref']] = (int)$old; $skipped[] = ['ref' => $it['ref'], 'id' => (int)$old]; continue; }
                 try {
                     $it = self::batchNames($it, $refs);
@@ -1460,7 +1461,11 @@ final class FactController
     {
         $row = Db::one('SELECT id, deleted_at, merged_into FROM facts WHERE project_id = ? AND external_id = ?', [$pid, $ext]);
         if ($row && $row['deleted_at'] === null) return (int)$row['id'];
-        if ($row && $merged && $row['merged_into']) return (int)$row['merged_into'];
+        // A fact merged into one that was itself merged later: the one that remains.
+        for ($hops = 0; $row && $merged && $row['merged_into'] && $hops < 20; $hops++) {
+            $row = Db::one('SELECT id, deleted_at, merged_into FROM facts WHERE id = ?', [(int)$row['merged_into']]);
+            if ($row && $row['deleted_at'] === null) return (int)$row['id'];
+        }
         $alias = Db::value('SELECT a.fact_id FROM fact_external_aliases a JOIN facts f ON f.id = a.fact_id AND f.deleted_at IS NULL WHERE a.project_id = ? AND a.external_id = ?', [$pid, $ext]);
         return $alias ? (int)$alias : null;
     }
@@ -1767,7 +1772,7 @@ final class FactController
                 if (!is_scalar($ref)) throw new HttpError(422, 'Invalid dependency.');
                 $key = (string)$ref;
                 $row = $refs[$key]
-                    ?? self::byExternal($pid, $key)
+                    ?? self::byExternal($pid, $key, true)
                     ?: (ctype_digit($key)
                         ? Db::value('SELECT id FROM facts WHERE project_id = ? AND id = ? AND deleted_at IS NULL', [$pid, (int)$key])
                         : Db::value('SELECT id FROM facts WHERE project_id = ? AND label = ? AND deleted_at IS NULL', [$pid, $key]));
