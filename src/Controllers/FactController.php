@@ -566,17 +566,28 @@ final class FactController
         $order = self::order($norm);
 
         $dry = (bool)$r->input('dry_run');
-        $refs = []; $created = []; $skipped = []; $errors = [];
+        $refs = []; $created = []; $skipped = []; $errors = []; $known = null;
         $pdo = Db::pdo();
         $pdo->beginTransaction();
         try {
             foreach ($order as $i) {
                 $it = $norm[$i];
                 $ext = self::s($it, 'external_id');
-                $old = $ext !== '' ? Db::value('SELECT id FROM facts WHERE project_id = ? AND external_id = ? AND deleted_at IS NULL', [$pid, $ext]) : null;
+                $old = $ext !== '' ? self::byExternal($pid, $ext) : null;
                 if ($old) { $refs[$it['ref']] = (int)$old; $skipped[] = ['ref' => $it['ref'], 'id' => (int)$old]; continue; }
                 try {
                     $it = self::batchNames($it, $refs);
+                    if ($format === 'danus') {
+                        $it = self::danusNames($pid, $it, $refs);
+                        // Danus proves again, under a new id, a fact it had to set aside: the project has it already.
+                        $same = self::sameStatement($pid, $it, $known);
+                        if ($same) {
+                            $refs[$it['ref']] = $same; $skipped[] = ['ref' => $it['ref'], 'id' => $same, 'reason' => 'same_statement'];
+                            $alias = mb_substr(self::s($it, 'external_id'), 0, 64);
+                            if ($alias !== '') Db::run('INSERT INTO fact_external_aliases (project_id, external_id, fact_id, created_at) VALUES (?, ?, ?, ?)', [$pid, $alias, $same, Db::now()]);
+                            continue;
+                        }
+                    }
                     $id = self::ingest($pid, $it, $refs);
                     $refs[$it['ref']] = $id;
                     $created[] = ['ref' => $it['ref'], 'id' => $id, 'label' => Db::value('SELECT label FROM facts WHERE id = ?', [$id])];
@@ -1346,7 +1357,7 @@ final class FactController
         $statement = trim((string)($f['statement'] ?? ''));
         $id = self::s($f, 'fact_id');
         if (!preg_match('/^[0-9a-f]{8,64}$/', $id)) throw new HttpError(422, 'A Danus fact needs a hexadecimal fact_id.');
-        $title = self::s($f, 'title') ?: preg_replace('/\s+/u', ' ', mb_substr($statement, 0, 90));
+        $title = self::s($f, 'title') ?: \App\FactMigration::titleFor($statement);
         return [
             'ref' => $id, 'external_id' => $id, 'title' => $title, 'kind' => self::s($f, 'kind') ?: 'lemma',
             'labels' => $f['labels'] ?? ['conclusion'],
@@ -1411,6 +1422,63 @@ final class FactController
         }
         if ($named) $it['depends_on'] = array_values(array_unique(array_merge(array_map('strval', (array)($it['depends_on'] ?? [])), $named)));
         return $it;
+    }
+
+    /**
+     * Danus names facts by their 16-digit ids ("fact 40bf7c1178ed97bb"). Those the batch or the project has become references to the
+     * platform fact, as other names do; a fact merged into another names the one it was merged into.
+     */
+    private static function danusNames(int $pid, array $it, array $refs): array
+    {
+        $named = [];
+        foreach (['statement_text', 'proof_text', 'intuition_text'] as $k) {
+            if (!is_string($it[$k] ?? null) || $it[$k] === '') continue;
+            $it[$k] = preg_replace_callback('/(?<![0-9A-Za-z{:@\/-])([0-9a-f]{16})(?![0-9A-Za-z}])/', function ($m) use ($pid, $refs, $k, &$named) {
+                $id = $refs[$m[1]] ?? null;
+                if (!$id) {
+                    $id = self::byExternal($pid, $m[1], true);
+                }
+                if (!$id) return $m[0];
+                if ($k === 'proof_text') $named[] = (string)$id;
+                return '@{fact:' . $id . '}';
+            }, $it[$k]) ?? $it[$k];
+        }
+        if ($named) $it['depends_on'] = array_values(array_unique(array_merge(array_map('strval', (array)($it['depends_on'] ?? [])), $named)));
+        return $it;
+    }
+
+    /**
+     * The fact an external id (a Danus fact_id) names: the fact with that id, or the one the platform recognised it as. With `$merged`,
+     * a fact merged into another names the one it was merged into.
+     */
+    private static function byExternal(int $pid, string $ext, bool $merged = false): ?int
+    {
+        $row = Db::one('SELECT id, deleted_at, merged_into FROM facts WHERE project_id = ? AND external_id = ?', [$pid, $ext]);
+        if ($row && $row['deleted_at'] === null) return (int)$row['id'];
+        if ($row && $merged && $row['merged_into']) return (int)$row['merged_into'];
+        $alias = Db::value('SELECT a.fact_id FROM fact_external_aliases a JOIN facts f ON f.id = a.fact_id AND f.deleted_at IS NULL WHERE a.project_id = ? AND a.external_id = ?', [$pid, $ext]);
+        return $alias ? (int)$alias : null;
+    }
+
+    /**
+     * A current fact of the project with this very statement, that no review found wanting: the same result, so the batch names it
+     * instead of adding a copy. `$known` caches the project's statements for the rest of the batch.
+     */
+    private static function sameStatement(int $pid, array $it, ?array &$known): ?int
+    {
+        $text = is_string($it['statement_text'] ?? null) ? trim($it['statement_text']) : '';
+        if ($text === '') return null;
+        $key = fn(string $html) => preg_replace('/\s+/u', ' ', trim($html)) ?? $html;
+        if ($known === null) {
+            $known = [];
+            foreach (Db::all("SELECT f.id, r.statement_html FROM facts f JOIN fact_revisions r ON r.fact_id = f.id AND r.revision_no = f.current_revision
+                              WHERE f.project_id = ? AND f.deleted_at IS NULL AND f.retracted_at IS NULL
+                                AND NOT EXISTS (SELECT 1 FROM fact_reviews v WHERE v.fact_id = f.id AND v.revision_no = f.current_revision AND v.verdict <> 'correct')
+                              ORDER BY f.id", [$pid]) as $f) {
+                $known[$key((string)$f['statement_html'])] ??= (int)$f['id'];
+            }
+        }
+        return $known[$key(Sanitizer::clean(Sanitizer::textToHtml($text, $pid))['html'])] ?? null;
     }
 
     /** A fact the platform writes for an AI, as an AI client's batch would: a counterexample two AIs agreed on. */
@@ -1694,7 +1762,7 @@ final class FactController
                 if (!is_scalar($ref)) throw new HttpError(422, 'Invalid dependency.');
                 $key = (string)$ref;
                 $row = $refs[$key]
-                    ?? Db::value('SELECT id FROM facts WHERE project_id = ? AND external_id = ? AND deleted_at IS NULL', [$pid, $key])
+                    ?? self::byExternal($pid, $key)
                     ?: (ctype_digit($key)
                         ? Db::value('SELECT id FROM facts WHERE project_id = ? AND id = ? AND deleted_at IS NULL', [$pid, (int)$key])
                         : Db::value('SELECT id FROM facts WHERE project_id = ? AND label = ? AND deleted_at IS NULL', [$pid, $key]));
@@ -1887,7 +1955,7 @@ final class FactController
             unset($s['data_json'], $s['undo_json']);
             return $s;
         }, Db::all("SELECT s.id, s.kind, s.status, s.fact_id, s.other_fact_id, s.data_json, s.undo_json, s.reason_text, s.confidence, s.auto_applied, s.ai_model,
-                           s.decided_at, s.undone_at, d.name AS decided_by_name, ub.name AS undone_by_name, a.label AS fact_label, b.label AS other_label
+                           s.second_verdict, s.second_reason, s.second_ai_model, s.decided_at, s.undone_at, d.name AS decided_by_name, ub.name AS undone_by_name, a.label AS fact_label, b.label AS other_label
                     FROM fact_suggestions s LEFT JOIN users d ON d.id = s.decided_by LEFT JOIN users ub ON ub.id = s.undone_by
                     LEFT JOIN facts a ON a.id = s.fact_id LEFT JOIN facts b ON b.id = s.other_fact_id
                     WHERE (s.fact_id = ? OR s.other_fact_id = ?) AND s.status IN ('accepted', 'undone') ORDER BY s.decided_at DESC, s.id DESC LIMIT 100", [$id, $id]));

@@ -34,15 +34,49 @@ final class FactMigration
     public static function betterTitle(string $title, string $statement): ?string
     {
         $clean = fn(string $x) => trim(preg_replace('/\s+/u', ' ', $x) ?? $x);
-        $t = $clean($title); $all = $clean($statement);
+        $t = rtrim($clean($title), '…'); $all = $clean($statement);
         if (mb_strlen($t) < 60 || $all === $t || !str_starts_with($all, $t)) return null;
-        $shown = preg_match('/(?:^|[\n.]\s+)((?:Main )?(?:Theorem|Lemma|Proposition|Corollary)\b.*)/su', $statement, $m) ? $clean($m[1]) : $all;
-        if (mb_strlen($shown) > self::TITLE_MAX) {
-            $cut = mb_substr($shown, 0, self::TITLE_MAX);
-            $at = mb_strrpos($cut, ' ');
-            $shown = rtrim($at !== false && $at > 60 ? mb_substr($cut, 0, $at) : $cut, ',;:') . '…';
-        }
+        $shown = self::titleFor($statement);
         return $shown !== $title ? $shown : null;
+    }
+
+    /**
+     * The title of a fact whose writer gave none. Danus opens most statements with its own summary in parentheses: that summary is the
+     * title. Otherwise the main result ("Theorem. …"), or the statement. A long one is cut between words, never inside a formula.
+     */
+    public static function titleFor(string $statement): string
+    {
+        $clean = fn(string $x) => trim(preg_replace('/\s+/u', ' ', $x) ?? $x);
+        $all = $clean($statement);
+        $summary = self::openingSummary($all);
+        if ($summary !== null) $shown = rtrim($summary, ' .');
+        elseif (preg_match('/(?:^|[\n.]\s+)((?:Main )?(?:Theorem|Lemma|Proposition|Corollary)\b.*)/su', $statement, $m)) $shown = $clean($m[1]);
+        else $shown = $all;
+        if (mb_strlen($shown) <= self::TITLE_MAX) return $shown;
+        $cut = mb_substr($shown, 0, self::TITLE_MAX);
+        $at = mb_strrpos($cut, ' ');
+        $cut = $at !== false && $at > 60 ? mb_substr($cut, 0, $at) : $cut;
+        // An odd number of dollars: the cut is inside a formula, so the title ends before it.
+        if (substr_count(str_replace('\$', '', $cut), '$') % 2 === 1) $cut = rtrim(mb_substr($cut, 0, (int)mb_strrpos($cut, '$')));
+        return rtrim($cut, ',;:( ') . '…';
+    }
+
+    /** "(Summary.) Statement…": the summary, when its parentheses close before the statement goes on. */
+    private static function openingSummary(string $all): ?string
+    {
+        if (!str_starts_with($all, '(')) return null;
+        $depth = 0; $math = false;
+        $chars = preg_split('//u', $all, -1, PREG_SPLIT_NO_EMPTY) ?: [];
+        foreach ($chars as $i => $c) {
+            if ($c === '$' && ($chars[$i - 1] ?? '') !== '\\') $math = !$math;
+            if ($math) continue;
+            if ($c === '(') $depth++;
+            elseif ($c === ')' && --$depth === 0) {
+                $inner = trim(implode('', array_slice($chars, 1, $i - 1)));
+                return mb_strlen($inner) >= 10 && $i < count($chars) - 1 ? $inner : null;
+            }
+        }
+        return null;
     }
 
     /** What would change. Reads only. */

@@ -70,6 +70,10 @@ final class ProofRepair
         // One repair per review: a settled one is not started again by the same review.
         $done = Db::value("SELECT id FROM proof_repairs WHERE kind = 'proof' AND review_id = ? AND revision_no = ?", [$v['id'], $v['revision_no']]);
         if ($done && $by === null) return (int)$done;
+        // Both sides already agreed this statement is false, with a counterexample: the review that says so is that repair's conclusion,
+        // not a new objection. Repairing again wrote the same counterexample twice (facts 1861 and 1862 against 1853).
+        $refuted = Db::value("SELECT id FROM proof_repairs WHERE kind = 'proof' AND fact_id = ? AND revision_no = ? AND state = 'refuted'", [$v['fact_id'], $v['revision_no']]);
+        if ($refuted && $by === null) return (int)$refuted;
         $who = $v['reviewer_kind'] === 'human' ? (string)Db::value('SELECT name FROM users WHERE id = ?', [$v['reviewer_id']]) : null;
         $first = ['step' => 'review', 'model' => $v['reviewer_kind'] === 'human' ? null : $v['ai_model'], 'person' => $who, 'verdict' => $v['verdict'],
             'text' => Sanitizer::toText((string)$v['body_html']), 'at' => Db::now()];

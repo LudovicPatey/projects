@@ -286,6 +286,10 @@ h1 { font-size: 24px; } h2 { font-size: 16px; } h3 { font-size: 15px; } h4 { fon
 .tl-head { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; }
 .tl-head > .muted { white-space: nowrap; }
 .tl-notes { margin-top: 6px; }
+/* Why a change was made: the proposal and, when there was one, the second reading that applied it. */
+.tl-why { margin: 6px 0 0; display: grid; gap: 2px 0; }
+.tl-why dt { font-size: .8rem; font-weight: 600; color: var(--muted); display: flex; flex-wrap: wrap; align-items: center; gap: 0 6px; }
+.tl-why dd { margin: 0 0 6px; }
 .tl-actions { display: flex; gap: 6px; margin-top: 8px; flex-wrap: wrap; }
 .backlink { display: flex; gap: 8px; align-items: center; padding: 8px 10px; border-radius: 6px; color: var(--text); }
 .backlink:hover { background: var(--line-2); text-decoration: none; }

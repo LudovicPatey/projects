@@ -12,6 +12,8 @@ import { startApp } from './harness.mjs';
 
 const ANN = '0000-0002-1825-0097';
 const CUT = ['{"key": "AS-LLL"', 'authors": ["Alon', '"Spencer"]', 'title": "The Probabilistic Method', '"year": 2016', '"cited_for": "Lovász Local Lemma', 'general case (Lemma 5.1.1)"}', '{"key": "CarlsonRM"', "title\": \"The reverse mathematics of Carlson's theorem", 'arxiv": "2208.03152', '"cited_for": "Definition 3.4', 'the half-match terminology"}'];
+// An import as older clients made them: the title is the first 90 characters of the statement. Each has its own statement, since
+// a batch that repeats a statement of the project names the fact it already has.
 const STATEMENT = `Conventions. FIN is the set of nonempty finite subsets of ω, identified with ω through a fixed computable bijection.\n\nTheorem.\n(a) For every f and every infinite block sequence X, there are a finite F and an infinite block sequence Y, computable from f and X, with F<Y.`;
 let app; let ann; let key; let pid; let n = 0;
 
@@ -19,7 +21,7 @@ const php = (...args) => spawnSync('php', ['bin/migrate-facts.php', ...args], { 
 const hex = () => { n += 1; return String(n).padStart(16, 'a'); };
 const danus = async (over = {}) => {
   const fact_id = hex();
-  const r = await app.call(key, 'POST', `/api/projects/${pid}/facts/batch`, { format: 'danus', ai_model: 'claude-opus-5-5', facts: [{ fact_id, statement: STATEMENT, proof: 'A complete proof of (a).', external_refs: CUT, ...over }] });
+  const r = await app.call(key, 'POST', `/api/projects/${pid}/facts/batch`, { format: 'danus', ai_model: 'claude-opus-5-5', facts: [{ fact_id, statement: `${STATEMENT} (Case ${n}.)`, title: STATEMENT.slice(0, 90), proof: 'A complete proof of (a).', external_refs: CUT, ...over }] });
   assert.equal(r.status, 201, JSON.stringify(r.data));
   return r.data.created[0].id;
 };
@@ -163,4 +165,36 @@ esac
     fs.writeFileSync(path.join(dir, 'empty'), ''); r = go('APPLY\n'); assert.ok(!r.applied); assert.match(r.stdout, /Nothing to apply/); fs.rmSync(path.join(dir, 'empty'));
     fs.writeFileSync(path.join(dir, 'down'), ''); r = go('APPLY\n'); assert.ok(!r.applied); assert.equal(r.status, 255);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+// Regression (live, 2 December 2026): titles were the first 90 characters of the statement, cut inside a word ("…for every number
+// of colour"); statements named facts by Danus ids ("fact 40bf7c1178ed97bb") instead of linking them; and a fact Danus proved again
+// under a new id, with the very same statement, became a second copy (1837, 1839, 1840, 1842 would have come back).
+test('a Danus import takes its title from Danus\'s summary, links the facts it names, and recognises a fact the project has', async () => {
+  const S1 = '(Convergent colourings satisfy the uniform bound with one jump, for every number of colours.) Let $D\\subseteq\\mathbb N$ and let $f$ be convergent.';
+  const first = await app.call(key, 'POST', `/api/projects/${pid}/facts/batch`, { format: 'danus', ai_model: 'claude-fable-5-2', facts: [{ fact_id: '4ffa63fe9717c8d5', statement: S1, proof: 'P.' }] });
+  assert.equal(first.status, 201, JSON.stringify(first.data));
+  const a = first.data.created[0].id;
+  assert.equal((await get(a)).title, 'Convergent colourings satisfy the uniform bound with one jump, for every number of colours');
+  const again = await app.call(key, 'POST', `/api/projects/${pid}/facts/batch`, { format: 'danus', ai_model: 'claude-fable-5-2', facts: [
+    { fact_id: '6af28d2ac48c058d', statement: `${S1}\n`, proof: 'Another wording of the proof.' },
+    { fact_id: '88a6717de1615792', statement: '(A consequence of convergence, by fact 6af28d2ac48c058d.) Every convergent colouring is fine.', proof: 'By fact 4ffa63fe9717c8d5 and fact 6af28d2ac48c058d.', predecessors: ['6af28d2ac48c058d'] },
+  ] });
+  assert.equal(again.status, 201, JSON.stringify(again.data));
+  assert.deepEqual(again.data.skipped, [{ ref: '6af28d2ac48c058d', id: a, reason: 'same_statement' }], 'the copy is the fact the project has');
+  const b = await get(again.data.created[0].id);
+  assert.match(b.statement_html, new RegExp(`by fact <span class="mention" data-type="fact" data-id="${a}"`)); assert.doesNotMatch(b.statement_text, /6af28d2ac48c058d/);
+  assert.equal(b.proof_text, 'By fact @{fact:danus:4ffa63fe9717c8d5} and fact @{fact:danus:4ffa63fe9717c8d5}.', 'both name the fact the project has'); assert.deepEqual(b.deps.map((d) => d.id ?? d), [a]);
+  // A later batch, as an older client sends it, may depend on the copy's id, or send the copy again: both name the fact.
+  const later = await app.call(key, 'POST', `/api/projects/${pid}/facts/batch`, { format: 'danus', ai_model: 'claude-fable-5-2', facts: [
+    { fact_id: '6af28d2ac48c058d', statement: S1, proof: 'Sent again.' },
+    { fact_id: '9a8732bd1450a48e', statement: '(Built on the copy.) Convergent colourings of three colours are fine.', proof: 'Use it.', predecessors: ['6af28d2ac48c058d'] },
+  ] });
+  assert.equal(later.status, 201, JSON.stringify(later.data));
+  assert.deepEqual(later.data.skipped, [{ ref: '6af28d2ac48c058d', id: a }]);
+  assert.deepEqual((await get(later.data.created[0].id)).deps.map((d) => d.id ?? d), [a]);
+  // A fact a review found wanting is not taken for the new one: a new proof of it may be what Danus brings.
+  await app.call(ann, 'POST', `/api/facts/${a}/reviews`, { verdict: 'gap', body_text: 'Step 2 is missing.' });
+  const third = await app.call(key, 'POST', `/api/projects/${pid}/facts/batch`, { format: 'danus', ai_model: 'claude-fable-5-2', facts: [{ fact_id: '1111222233334444', statement: S1, proof: 'A complete proof.' }] });
+  assert.equal(third.data.created.length, 1);
 });

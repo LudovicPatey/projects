@@ -25,6 +25,10 @@ class FactGraph:
     def __init__(self, root):
         self.facts = pathlib.Path(root) / "fact_graph" / "facts"; self.revoked = pathlib.Path(root) / "fact_graph" / "_revoked"
     def exists(self, fid): return (self.facts / f"{fid}.md").exists()
+    def get_raw(self, fid):
+        if not self.exists(fid): return None
+        d = json.loads((self.facts / f"{fid}.md").read_text())
+        return f"---\\nfact_id: {fid}\\n---\\n\\n## statement\\n\\n{d['statement']}\\n\\n## proof\\n\\n{d['proof']}\\n"
     def add(self, *, problem_id, author, statement, proof, predecessors=None, glossary_introduces=None, external_refs=None, intuition=""):
         for p in predecessors or []:
             if (self.revoked / f"{p}.md").exists(): raise ValueError("predecessor_revoked: " + p)
@@ -107,6 +111,32 @@ test('the merge puts established facts in the graph, the others in memory as cla
   assert.equal(third.revoked, 2); assert.equal(third.building_on, 0); assert.equal(third.claims, 1, 'the fact above becomes a claim to check');
 });
 
+// Regression (live, 1 and 2 December 2026): every new proof, added dependency or relink of a platform fact took its Danus fact back,
+// with all Danus had proved from it (35, then 43, then 67 facts). The agents proved them again under new ids, which reached the
+// platform as duplicates of facts it had (1833 and 1846, 1844 and 1845).
+test('a new proof or new links keep the Danus fact and what was built on it; a new statement takes them back', async () => {
+  const ctx = (await app.call(key, 'GET', `/api/projects/${pid}/proving-context?question=${qid}`)).data;
+  const root = path.join(tmp, 'keep'); fs.mkdirSync(path.join(root, 'oq1q1'), { recursive: true });
+  const run = (data) => {
+    const r = python(`${LOAD}\nimport subprocess, os\np = subprocess.run([sys.executable, "-c", oq.DANUS_MERGE, "oq1q1"], input=${JSON.stringify(JSON.stringify(data))}, capture_output=True, text=True, env={**os.environ, "PYTHONPATH": ${JSON.stringify(path.join(tmp, 'stub'))}, "DANUS_AGENTS_ROOT": ${JSON.stringify(root)}})\nprint(p.stdout.strip() or p.stderr)`);
+    assert.equal(r.status, 0, r.stderr); return JSON.parse(r.stdout.trim().split('\n').pop());
+  };
+  const mapOf = () => JSON.parse(fs.readFileSync(path.join(root, 'oq1q1/platform_map.json'))).facts;
+  run({ facts: ctx.facts, strategies: [] });
+  const before = mapOf();
+  // An older map has no statement digest: the statement in the graph decides.
+  const old = { facts: Object.fromEntries(Object.entries(before).map(([k, e]) => { const { s: _, ...rest } = e; return [k, rest]; })), strategies: {} };
+  fs.writeFileSync(path.join(root, 'oq1q1/platform_map.json'), JSON.stringify(old));
+  const reproved = ctx.facts.map((f) => (f.id === id.base ? { ...f, proof: 'A repaired proof.', deps: [id.doubt], revision: 2 } : f));
+  const kept = run({ facts: reproved, strategies: [] });
+  assert.equal(kept.revoked, 0, 'nothing taken back'); assert.equal(kept.kept, 1); assert.equal(kept.building_on, 2);
+  assert.equal(mapOf()[id.base].danus, before[id.base].danus); assert.equal(mapOf()[id.above].danus, before[id.above].danus);
+  assert.equal(run({ facts: reproved, strategies: [] }).kept, undefined, 'then nothing new');
+  const restated = reproved.map((f) => (f.id === id.base ? { ...f, statement: 'S base, for triples.' } : f));
+  const changed = run({ facts: restated, strategies: [] });
+  assert.equal(changed.revoked, 2, 'the fact and the one built on it'); assert.notEqual(mapOf()[id.base].danus, before[id.base].danus);
+});
+
 test('a merge on the real Danus, when this computer has it', { skip: !fs.existsSync(path.join(os.homedir(), '.config/open-questions/danus-native/danus/runtime/venv/bin/python')) }, async () => {
   const ctx = (await app.call(key, 'GET', `/api/projects/${pid}/proving-context?question=${qid}`)).data;
   const home = path.join(os.homedir(), '.config/open-questions/danus-native/danus');
@@ -181,4 +211,23 @@ print("source_id" in oq.DANUS_DATABASE_NOTE and "do not prove them again" in oq.
   const src = fs.readFileSync(CLIENT, 'utf8');
   assert.match(src, /name = f"oq\{s\['project_id'\]\}q\{qid\}" if qid else f"oq\{s\['project_id'\]\}"/);
   assert.match(src, /self\.merge\(api, dm, vm, s, name\)\n\s+p = dm\.sh\(vm, f"cd \{DANUS_HOME\} && bin\/danus start/, 'every start merges first, resumes included');
+});
+
+// Regression (live, 2 December 2026): statements named platform facts merged into Danus by their Danus ids, which mean nothing on
+// the platform, and the client forgot which copies the platform had recognised, so facts built on them could not name them.
+test('sending names platform facts in the text, and remembers the copies the platform already had', () => {
+  const g = path.join(tmp, 'alias/fact_graph/facts'); fs.mkdirSync(g, { recursive: true });
+  const fact = (fid, author, preds, st) => fs.writeFileSync(path.join(g, `${fid}.md`), `---\nfact_id: ${fid}\nauthor: ${author}\npredecessors: [${preds.join(', ')}]\n---\n\n## statement\n\n${st}\n\n## proof\n\nBy fact aaaaaaaaaaaaaaaa.\n\n`);
+  fact('aaaaaaaaaaaaaaaa', 'platform', [], 'Merged.'); fact('dddddddddddddddd', 'w1', ['aaaaaaaaaaaaaaaa'], 'As fact aaaaaaaaaaaaaaaa says.');
+  const r = python(`${LOAD}
+class Api:
+    posts = []
+    def post(self, path, body=None): self.posts.append(body); return {"created": [], "skipped": [{"ref": "dddddddddddddddd", "id": 9, "reason": "same_statement"}]}
+api = Api(); aliases = {}
+oq.danus_push(api, pathlib.Path(${JSON.stringify(path.join(tmp, 'alias/fact_graph'))}), 1, "m", False, translate={"aaaaaaaaaaaaaaaa": 7}, aliases=aliases)
+f = api.posts[0]["facts"][0]
+print(json.dumps([f["statement"], f["proof"], aliases]))
+`);
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(JSON.parse(r.stdout.trim()), ['As fact @{fact:7} says.', 'By fact @{fact:7}.', { dddddddddddddddd: 9 }]);
 });

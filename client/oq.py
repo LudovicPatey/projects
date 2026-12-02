@@ -53,7 +53,7 @@ import webbrowser
 import zipfile
 import zlib
 
-VERSION = "1.25.2"
+VERSION = "1.25.3"
 API_LEVEL = 3  # raise with the server's AiTaskController::API_LEVEL when a client needs new server features
 GITHUB_REPO = "LudovicPatey/projects"
 KINDS = ["extract", "ask", "bib", "derive", "review", "lean", "notation", "consolidate", "latex"]
@@ -1922,17 +1922,22 @@ def danus_order(facts):
     return [by_id[i] for i in queue]
 
 
-def danus_push(api, graph, project, model, dry, skip=(), translate=None):
+def danus_push(api, graph, project, model, dry, skip=(), translate=None, aliases=None):
     """Sends the facts of a Danus graph. `skip`: facts not to send (sent already, or merged from the platform).
-    `translate`: Danus ids of facts that are platform facts, so that what relies on them relies on the platform fact."""
+    `translate`: Danus ids of facts that are platform facts, so that what relies on them, and what names them, is the platform fact.
+    `aliases`, filled in: facts the platform already had with the same statement, by Danus id."""
     files = sorted(p for p in (graph / "facts").glob("*.md") if not p.name.startswith("."))
     if not files:
         raise Stop(f"No facts found in {graph / 'facts'}. Give the path of the fact_graph folder.")
     translate = translate or {}
     parsed = [parse_danus(p) for p in files if p.stem not in skip and p.stem not in translate]
     parsed = [f for f in parsed if f["author"] != "platform" and f["fact_id"] not in translate]
+    names = re.compile(r"(?<![0-9A-Za-z{:@/-])(" + "|".join(map(re.escape, translate)) + r")(?![0-9A-Za-z}])") if translate else None
     for f in parsed:
         f["predecessors"] = [str(translate.get(x, x)) for x in f["predecessors"]]
+        for k in ("statement", "proof", "intuition"):
+            if names and isinstance(f.get(k), str):
+                f[k] = names.sub(lambda m: "@{fact:%s}" % translate[m.group(1)], f[k])
     if not parsed:
         return [], 0
     facts = danus_order(parsed)
@@ -1951,6 +1956,8 @@ def danus_push(api, graph, project, model, dry, skip=(), translate=None):
             raise Stop(f"The platform refused this batch: {e}. {detail}")
         created += [x.get("id") for x in d["created"]]
         skipped += len(d["skipped"])
+        if aliases is not None:
+            aliases.update({x["ref"]: x["id"] for x in d["skipped"] if x.get("reason") == "same_statement" and x.get("id")})
     return created, skipped
 
 
@@ -2463,6 +2470,11 @@ def refs_text(f):
     refs = [r for r in f.get("external_refs") or [] if isinstance(r, dict)]
     return "; ".join(", ".join(str(r[k]) for k in ("authors", "title", "year", "cited_for") if r.get(k)) for r in refs) or "a reference of the project"
 
+def statement_of(fid):
+    raw = fg.get_raw(fid) or ""
+    part = raw.split("\n## statement\n", 1)
+    return part[1].split("\n## ", 1)[0].strip() if len(part) == 2 else None
+
 def revoke(fid, why):
     if fid and fg.exists(fid):
         out["revoked"] += len(fg.revoke(fid, why))
@@ -2495,9 +2507,17 @@ for pid in order:
         continue
     if old.get("h") == h and (not old.get("danus") or fg.exists(old["danus"])) and not old.get("own"):
         continue
+    # A new proof, new links or a reworded explanation leave the statement Danus builds on as it was: its fact stays, with all that
+    # Danus proved from it. Only a changed statement or definition, or a fact no longer established, takes it back.
+    sh = digest(f["statement"], gloss, f["trusted"])
+    if (not bad and f["trusted"] and old.get("danus") and not old.get("own") and fg.exists(old["danus"])
+            and (old["s"] == sh if old.get("s") else statement_of(old["danus"]) == f["statement"].strip())):
+        facts[pid] = {**old, "h": h, "s": sh, "revision": f["revision"]}
+        out["kept"] = out.get("kept", 0) + 1
+        continue
     if old.get("danus") and old["danus"] != ext:
         revoke(old["danus"], "changed, or no longer established, on the platform")
-    entry = {"h": h, "revision": f["revision"], "danus": None, "gm": old.get("gm"), "gm_h": old.get("gm_h")}
+    entry = {"h": h, "s": sh, "revision": f["revision"], "danus": None, "gm": old.get("gm"), "gm_h": old.get("gm_h")}
     if bad:
         facts[pid] = entry
         continue
@@ -3183,6 +3203,16 @@ def show(line):
             print(f"[result{' error' if block.get('is_error') else ''}] {text[:4000]}", flush=True)
 
 
+def started(line):
+    """The exact model of Claude's opening message ("system", "init"), or None."""
+    try:
+        event = json.loads(line)
+    except ValueError:
+        return None
+    model = event.get("model") if isinstance(event, dict) and event.get("type") == "system" and event.get("subtype") == "init" else None
+    return model if isinstance(model, str) and model.startswith("claude-") else None
+
+
 def main(argv):
     if argv[:1] == ["--version"]:
         print("danus-claude-adapter")
@@ -3198,9 +3228,16 @@ def main(argv):
             proc.stdin.close()
             final = None
             tail = ""
+            role, named = p["mcp"]["env"].get("DANUS_ROLE") or "", False
             for line in proc.stdout:
                 tail = (line if line.strip() else tail)[-400:]
                 final = show(line) or final
+                # Claude names its exact model when it starts: said at once, so that the run sends its facts without waiting
+                # for the end of this call, which may last a whole round.
+                if not named and '"init"' in line:
+                    named = started(line)
+                    if named:
+                        report(role=role, started=True, model=named)
             code = proc.wait()
             usage = (final or {}).get("modelUsage") or {}
             failed = bool(code) or final is None or bool(final.get("is_error"))
@@ -3208,7 +3245,7 @@ def main(argv):
             # A refusal by the safeguards ends with its category ("Details: `[reasoning_extraction]`"): kept, as the long text is cut.
             kind = re.search(r"Details: `\[?([a-z_]+)", said)
             error = said.strip().split("\n")[0][:300] + (f" (category: {kind.group(1)})" if kind else "") if kind else said[:400]
-            report(role=p["mcp"]["env"].get("DANUS_ROLE") or "", failed=failed, error=error if failed else "",
+            report(role=role, failed=failed, error=error if failed else "",
                    # The model asked for, not Claude Code's own helper model (Haiku, reading web pages), which may write more.
                    model=max([k for k in usage if k == model or f"-{model}-" in f"-{k}-"] or list(usage), key=lambda k: (usage[k] or {}).get("outputTokens", 0)) if usage else None,
                    tokens=sum(int((m or {}).get(k) or 0) for m in usage.values() for k in ("inputTokens", "outputTokens", "cacheCreationInputTokens")))
@@ -4033,6 +4070,10 @@ class DanusRun:
                 continue
             if not isinstance(ev, dict):
                 continue
+            if ev.get("started"):  # a call that has just begun: its model, and nothing yet of its outcome
+                if ev.get("role") == "worker" and str(ev.get("model") or "").startswith("claude-"):
+                    self.write(model=ev["model"])
+                continue
             Ledger().add(tokens=max(0, int(ev.get("tokens") or 0)))
             if ev.get("role") == "worker" and str(ev.get("model") or "").startswith("claude-"):
                 self.write(model=ev["model"])
@@ -4067,10 +4108,12 @@ class DanusRun:
                 # Facts merged from the platform, and those its verifier checked again, are the platform's: never sent back.
                 translate = {e["danus"]: int(pid) for pid, e in pmap.items() if e.get("danus")}
                 translate.update(self.checks(api, graph, pmap, s))
+                aliases = dict(self.read().get("aliases") or {})
+                translate.update({k: int(v) for k, v in aliases.items()})
                 sent = set(self.read().get("sent") or [])
                 present = {p.stem for p in (graph / "fact_graph" / "facts").glob("*.md") if not p.name.startswith(".")}
-                ids, _ = danus_push(api, graph / "fact_graph", s["project_id"], s["model"], False, skip=sent, translate=translate)
-                self.write(sent=sorted(sent | present))
+                ids, _ = danus_push(api, graph / "fact_graph", s["project_id"], s["model"], False, skip=sent, translate=translate, aliases=aliases)
+                self.write(sent=sorted(sent | present), aliases=aliases)
                 if ids:
                     self.write(facts=list(dict.fromkeys((self.read().get("facts") or []) + ids)))
                 self.share_strategy(api, graph, s, name)

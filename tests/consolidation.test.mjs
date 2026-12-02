@@ -188,3 +188,17 @@ print(json.dumps({"is_error": False, "result": "", "structured_output": out, "mo
   const done = (await app.call(ann, 'GET', `/api/projects/${pid}/ai`)).data.tasks.find((t) => t.kind === 'consolidate' && t.status === 'done');
   assert.match(done.summary_text, /1 change proposed/);
 });
+
+// Regression (live, fact 1812): a probable merge that a second AI reading applied showed only the proposal's reason, "so a person
+// should confirm", as if the AI had merged against its own advice.
+test('a change a second reading applied shows both readings, labelled', async () => {
+  const { changeDecision } = await import('../public/assets/js/consolidation-model.js');
+  const h = { auto_applied: true, confidence: 'medium', reason_text: 'The same lemma, so a person should confirm.', ai_model: 'claude-opus-5-5', second_verdict: 'apply', second_reason: 'Part (2) states the same two implications.', second_ai_model: 'gpt-6.1-sol' };
+  const d = changeDecision(h);
+  assert.equal(d.by, 'Applied by the AI'); assert.equal(d.how, 'after a second reading agreed');
+  assert.deepEqual(d.parts.map((p) => [p.label, p.model, p.note]), [['Proposal', 'claude-opus-5-5', 'Probable'], ['Second reading', 'gpt-6.1-sol', 'applied it']]);
+  assert.equal(changeDecision({ ...h, second_verdict: null, confidence: 'high' }).parts[0].label, 'Reason');
+  assert.equal(changeDecision({ ...h, auto_applied: false, decided_by_name: 'Ann' }).by, 'Accepted by Ann');
+  const src = (await import('node:fs')).readFileSync('src/Controllers/FactController.php', 'utf8');
+  assert.match(src, /s\.second_verdict, s\.second_reason, s\.second_ai_model, s\.decided_at/, 'the fact page receives the second reading');
+});

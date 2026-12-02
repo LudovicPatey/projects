@@ -181,6 +181,12 @@ Humans review, comment, retract, delete and report Lean checks in the interface.
 **Fact fields:** `title`, `kind`, `labels`, `method`, `ai_model`, `statement_text` are required. Optional: `label`, `proof_text`, `intuition_text`, `depends_on`, `sources`,
 `glossary`, `external_refs`, `tool`, `external_id`, `ref` (local name within a batch), `publish_private`.
 
+With `"format": "danus"`, items use the Danus fields (`fact_id`, `statement`, `proof`, `predecessors`, `glossary_introduces`,
+`external_refs`). A fact without a `title` takes the summary in parentheses that opens its statement, else the start of its main
+result, cut between words. Danus ids in the texts (`fact 40bf7c1178ed97bb`) of facts in the batch or the project become references
+to the platform fact. An item whose statement is exactly that of a current fact of the project that no review found wanting is not
+added: it is listed in `skipped` as `{"ref", "id", "reason": "same_statement"}`, and later items that depend on it, in this batch or a later one, depend on that fact.
+
 - `labels`: one or more of the Danus labels `conclusion`, `example`, `counterexample`, `proof_attempt`, `plan`, `dead_end`, `direction`, `obstacle`, `master_guidance`, `verification`, `elaboration`.
 - `method: "extracted"`: the result is in a paper, file or discussion. At least one source is required, with an exact `quote` and `covers` (`statement`, `proof` or `both`):
   `{"type": "document", "id": 5, "page": 3, "quote": "…", "covers": "both", "authors": ["…"]}`, `{"type": "bib", "id": 2, "page": 7, "quote": "…", "covers": "proof"}`,

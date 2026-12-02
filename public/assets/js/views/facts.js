@@ -10,7 +10,7 @@ import { asMath, checkedByAi, rephrasingState, shownRephrasing } from '../notati
 import { factNotation } from '../notation-marks.js';
 import { NotationPanel } from './notation.js';
 import { ConsolidationPanel } from './consolidation.js';
-import { CONFIDENCE, historyText, parseTopics, topicFilter, undoLabel } from '../consolidation-model.js';
+import { CONFIDENCE, changeDecision, historyText, parseTopics, topicFilter, undoLabel } from '../consolidation-model.js';
 import { GRAPH_VIEWS, bestCenter, defaultView, keyGraph, neighborhood } from '../graph-views.js';
 
 const VERDICTS = {
@@ -741,10 +741,11 @@ export const FactsView = {
         <div v-if="x.change" class="tl-item tl-change" :class="{undone: x.change.status === 'undone'}">
           <div class="tl-dot"></div><div class="tl-body">
             <div class="tl-head"><b>{{ historyText(x.change, fact.id) }}</b><span v-if="x.change.status === 'undone'" class="tag">undone</span><span class="grow"></span><span class="muted small">{{ fullDate(x.change.decided_at) }}</span></div>
-            <div class="small"><template v-if="x.change.auto_applied"><span class="tag">Applied by the AI</span> <ai-meta compact :model="x.change.ai_model"/><span v-if="x.change.confidence" class="muted"> · {{ confidenceLabels[x.change.confidence] }}</span></template>
-              <template v-else>Accepted by <b>{{ x.change.decided_by_name }}</b>, proposed by <ai-meta compact :model="x.change.ai_model"/></template>
+            <template v-for="d in [changeDecision(x.change)]" :key="'d' + x.change.id">
+            <div class="small"><span v-if="x.change.auto_applied" class="tag">{{ d.by }}</span><b v-else>{{ d.by }}</b><span v-if="d.how" class="muted"> {{ d.how }}</span>
               <template v-if="x.change.status === 'undone'"> · undone by {{ x.change.undone_by_name }}, {{ timeAgo(x.change.undone_at) }}</template></div>
-            <div class="tl-notes"><math-text :text="x.change.reason_text"/></div>
+            <dl class="tl-why"><template v-for="p in d.parts" :key="p.label"><dt>{{ p.label }}<span v-if="p.note" class="muted"> · {{ p.note }}</span> <ai-meta compact :model="p.model"/></dt><dd><math-text :text="p.text"/></dd></template></dl>
+            </template>
             <div v-if="x.change.can_undo && (x.change.auto_applied || isOwner || !['same', 'question'].includes(x.change.kind))" class="tl-actions"><button class="btn xs" :title="explain(x.change.kind === 'same' ? 'cons.undo.same' : 'fact.undoChange')" @click="undoChange(x.change)"><icon name="restore" :size="13"/> {{ undoLabel(x.change) }}</button></div>
           </div></div>
         <div v-else class="tl-item" :class="{current: x.rev.revision_no === fact.current_revision}"><template v-for="r in [x.rev]" :key="r.id">
@@ -943,7 +944,7 @@ export const FactsView = {
       if (this.endorsed) await this.refresh(await attempt(() => api.del(`${url}/${this.myReview.id}`), 'Endorsement withdrawn'));
       else await this.refresh(await attempt(() => api.post(url, { verdict: 'correct', body_html: this.myReview?.body_html || '' }), 'Fact endorsed'));
     },
-    historyText, undoLabel,
+    historyText, undoLabel, changeDecision,
     async undoChange(h) {
       if (h.kind === 'same' && !confirm(`Unmerge ${h.other_label}? It comes back as its own fact, with its sources, dependencies, proof and stars.`)) return;
       const r = await attempt(() => api.post(`api/fact-suggestions/${h.id}/undo`, {}), h.kind === 'same' ? 'Unmerged' : 'Undone');

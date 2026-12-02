@@ -88,3 +88,16 @@ export function historyText(h, factId) {
 
 /** The undo button says what it does. */
 export const undoLabel = (s) => (s.kind === 'same' ? 'Unmerge' : 'Undo');
+
+/**
+ * Who decided a change and on what grounds, in labelled parts. A probable proposal that a second AI reading applied shows both
+ * reasons: the proposal's alone ("a person should confirm") read as if nobody had.
+ */
+export function changeDecision(h) {
+  const proposal = { label: 'Proposal', text: h.reason_text || '', model: h.ai_model, note: CONFIDENCE[h.confidence] ?? null };
+  if (h.second_verdict === 'apply' && h.auto_applied) {
+    return { by: 'Applied by the AI', how: 'after a second reading agreed', parts: [proposal, { label: 'Second reading', text: h.second_reason || '', model: h.second_ai_model, note: 'applied it' }] };
+  }
+  if (h.auto_applied) return { by: 'Applied by the AI', parts: [{ ...proposal, label: 'Reason' }] };
+  return { by: `Accepted by ${h.decided_by_name || 'a member'}`, parts: [proposal] };
+}

@@ -1016,3 +1016,14 @@ CREATE TABLE IF NOT EXISTS login_tokens (
   KEY idx_login_user (user_id),
   FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- A fact an AI client sent again under a new id (a Danus fact_id) with the very statement of a fact the project has: the import named
+-- that fact instead of adding a copy. Later facts that depend on the new id depend on that fact.
+CREATE TABLE IF NOT EXISTS fact_external_aliases (
+  project_id INT UNSIGNED NOT NULL,
+  external_id VARCHAR(64) NOT NULL,
+  fact_id INT UNSIGNED NOT NULL,
+  created_at DATETIME NOT NULL,
+  PRIMARY KEY (project_id, external_id),
+  FOREIGN KEY (fact_id) REFERENCES facts(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

@@ -1,7 +1,7 @@
 {
  "min_version": "1.0.0",
- "client_version": "1.25.2",
- "fingerprint": "edd168c56cae32cc8f1b55ef305243aab05b22ed1c69f9b3e86c2dc49223624d",
+ "client_version": "1.25.3",
+ "fingerprint": "10322c0f15b767e0a72b1253305c24404f1821d199bc60eb2cdf890ff174f007",
  "routes": [
   "GET /api/ai/procedures AiTaskController::procedures",
   "GET /api/bib/{id}/pdf BibController::pdf",
@@ -303,8 +303,9 @@
   "FactController::assertAcyclic": "8a001987b2a5fcc5920d2e7c60def27b42a048180fd673db66243576e82ae726",
   "FactController::assertQuote": "248476a0adadbd69287e08db01640795df643af79bbd004c0b8c99a2b3e2ff4e",
   "FactController::assertShareable": "feb324c76235b15574264aee996fc3fea1677a0ef325ae30bbc515a0d0762dbd",
-  "FactController::batch": "f4fa9f6790720fc531b0056e9801bfb653010b1465da9204ed920c835bafa878",
+  "FactController::batch": "5cffcf60cb6db87c8e905e80046de4be72aaf1769a325ccb54074a86694fc1c6",
   "FactController::batchNames": "95a9c5d4db1f04f917d22960d53b139d3c475014a71088ff72d2442a9925ef58",
+  "FactController::byExternal": "cf092224dcd4e63edf85295fbee6861225d2905a4bcf967fb9c46af49b33483d",
   "FactController::checkFormat": "544663280cd0040c40430c42e2acad39436f5b18d2a8470a3adf65aeb0a06e35",
   "FactController::checkLean": "52f05190c7b97ea6449bc85b5594b68ccabb10350e040befef2ade89120d8118",
   "FactController::content": "f5e0c3e75588e8a020460a2fd31cfb20ce7677bccba781778546e4cb0386b2c0",
@@ -312,11 +313,12 @@
   "FactController::createCited": "ea5159b692993b86a98b5987ca5b32c71b6179b52a257b2c5f0c5e3d2649e02e",
   "FactController::createForAi": "14cacdfdeff4bbbc3bafe718a78a1ffe5de1e6e94814ab839fdd3393b7720a96",
   "FactController::credit": "215111b6c3dd8774ef7ee66eafeb1296fc922999d3e0e103657fd0b74bb8f396",
+  "FactController::danusNames": "85b2f3c6d45be542e9f29a2a6b8bae45f592db845954fa08d7c1af2068684472",
   "FactController::definitions": "227f3dda761c7279db6ab53ba7a265ee3454b07a622e9070ca802e6bfe5aed8f",
-  "FactController::deps": "97e51f43dde1619bc50a0b989a4f285a973b4a4762c6653675f40e9ead74cf68",
+  "FactController::deps": "96cdde960b0933abc0cf070469a231473faa496f32ea606f043954449f6f4d80",
   "FactController::doubtsStatement": "8905f899253ae7fc0fba941e9c66749cd7cb699edb5d13437a38df2f123e6f84",
   "FactController::excerpt": "5760882b2c592efb91724e6c0a45555ecbe16dd44cec4768fb3c030b1051b7fe",
-  "FactController::fromDanus": "db2168a954fe33348139699071eff83059e44ad510715b6555be38262039e9b4",
+  "FactController::fromDanus": "c438d41e9a380bffa1c7fa0b59438608768a78ce34eb6a02280154bee0ed01f3",
   "FactController::graph": "65262f72f692d496f14d98ef53c1befeae1e704e76b0e7e7def497b1756874ec",
   "FactController::graphFact": "901ba9d2fca8dddd22883cec08918fefa5abc57f926d1c4a932d2770ce813027",
   "FactController::ingest": "268a96c4f79d7663ec862e57fc97f3050dfad203c876dc3e64989e81658495da",
@@ -335,7 +337,7 @@
   "FactController::mark": "c24694fd1001cbb1e3e8a6eaa171eef7cbbe6d7e0048312d1a618d90611f6ebc",
   "FactController::notifyMentions": "815bedeb8165cf7198bf00f6b60bf31748671febeb28d1442a72e420dbf7567d",
   "FactController::order": "e2261ef07490b848925439c25b3c143f618ab44d84cb5d0c5f75935d1da55acd",
-  "FactController::present": "5012458e277cd4922a9e6292015fac637d1005bed580cca02d36708b53b93fb6",
+  "FactController::present": "d4399e1988c9216c092d140b2cd21636faa60f95c5103d644ca8f35742c78a80",
   "FactController::presentSources": "517d072f6729ce1c3f5b709c4fb3ed3a279781cc921b6c042e633ed5a7af603a",
   "FactController::proof": "d7e3d8c35694e57b80ffe49a074be6df196d3cb67dfbcc5a60f7bc8e212d2f1c",
   "FactController::proposeProof": "5fac4e0914d1988066dda73e48a190264f969627db75b7de0afdbf38ade18953",
@@ -350,6 +352,7 @@
   "FactController::reviewProof": "aa15af7bd28e1291d76a15e3e5108446b95d8e974848ba21e9e633f7d41dbbfc",
   "FactController::s": "68061f9d99edae799f19bcd25646539c03f43b5fb6fabb6611cb205203d53c2c",
   "FactController::sameModel": "76b10a43b872c70b9da6d5b4079f6825376a3aaaa4bfeaf021be797fd6a2704b",
+  "FactController::sameStatement": "b035325349b2773cad8fa6a7c876646f647fd6cd50408d9d291f6ae7c297348e",
   "FactController::setDeps": "93620b7056b5bcee4e9b582a0a5d4538f465d7453bce961f87808daa94fe4a89",
   "FactController::show": "85de7cb59a32d8803079260e2aa6902d5cdc37809f7e3180241913ee83b58b19",
   "FactController::source": "624efb323bcbd132816ced2b8557f477b1a778afc5d11d887c5f49403107b21c",
@@ -364,7 +367,10 @@
   "FactController::writable": "88a1ed918849e4519508fd93a66b8f48dfef56d8ba195d4ca0c07d2b7f796d90",
   "FactKind::PRIORITY": "973c58ba930cbdd83f3cc0cbb71a346ba3606bfaa0854a6852ca7feaaf24aae3",
   "FactKind::of": "6c9426190c4849802ccb0febd1b361fb60772b47bfa568e2461327cc377acac4",
+  "FactMigration::TITLE_MAX": "9f3eb435ea47492ee2576acc9479d65317cbc8b23d9fef71522335f4386dedf4",
+  "FactMigration::openingSummary": "04abe50e0c7a0aec1125463593fa3337a7931ad5163f6982281941bf4477c174",
   "FactMigration::repairRefs": "46c970e93573e5ef774a30d26e02cac04476d7ab20d1d03dab3bb9d4d1f81d96",
+  "FactMigration::titleFor": "364ebb032a5de10560100520ee50d786e28adf13d58aad7cca015231494fe623",
   "FactRefs::PREFIX": "89833d096974f9819c14f2ff3571a765d5ba2f726b048c5fcb4828b28f7f05d3",
   "FactRefs::WORDS": "58041966e21203666184e79f454a6117e280d5cba9bb03e77d01cda1892a36a1",
   "FactRefs::batchRefs": "e780155352bb875289d27d1b8202a62ee7834347eb20afc1225e0a15e0465a2d",
@@ -524,7 +530,7 @@
   "ProofRepair::reviewOriginal": "2689325ffbf2dd9f977a2ea65984b8f4c592d7ebb5d216353b846b70e9dc4f83",
   "ProofRepair::reviewProof": "56233f4535a641c36cb4d57dfac98d16e6b2bef9b5aed39ab9087671ad8e1855",
   "ProofRepair::sourceKey": "8dcafd2f5f2286b5ddf4a8db6092b8d11b3b0cc6837fbb19a9e32282489593a0",
-  "ProofRepair::start": "1719782984dc29bfa7ee251f0dd5b8651acc5f516d75c19c58c7b55a794a7caa",
+  "ProofRepair::start": "79ebb3ce1a3fdc07823775f1f9443c65eedc95cb51def3a97984f6a7b699b620",
   "ProofRepair::taskItems": "f2e3bdb506060a8ee7e14f71dfa668bb71c707e66e86d3f4da32c6837fe791a2",
   "Provenance::agentModel": "5db96fa4e573802a8531b0af6017329eefac8f26271e65547a087b78eb6c306f",
   "Provenance::milliseconds": "6ef2dd7baa41d9f361dc1ddb47b518073600b710292370662877e8f925ca1ea1",
@@ -2459,6 +2465,37 @@
     "+StatementFix::autoDecide",
     "+StatementFix::dependents",
     "+StatementFix::unblocks"
+   ]
+  },
+  {
+   "date": "2026-12-02",
+   "decision": "compatible",
+   "client_version": "1.25.3",
+   "min_version": "1.0.0",
+   "note": "A Danus batch may now list a skipped item with reason same_statement and its platform id; older clients count skipped items and ignore the reason, and their facts that depend on it in the same batch resolve on the server. Titles and links are made on the server. A repair no longer restarts on its own refutation review.",
+   "changed": [
+    "FactController::batch",
+    "FactController::fromDanus",
+    "FactController::present",
+    "ProofRepair::start",
+    "+FactController::danusNames",
+    "+FactController::sameStatement",
+    "+FactMigration::TITLE_MAX",
+    "+FactMigration::openingSummary",
+    "+FactMigration::titleFor"
+   ]
+  },
+  {
+   "date": "2026-12-02",
+   "decision": "compatible",
+   "client_version": "1.25.3",
+   "min_version": "1.0.0",
+   "note": "The platform now remembers the Danus ids it recognised as existing facts, so later batches of any client may depend on them; the fact page receives the second reading of a change. Nothing a released client sends or reads changes meaning.",
+   "changed": [
+    "FactController::batch",
+    "FactController::danusNames",
+    "FactController::deps",
+    "+FactController::byExternal"
    ]
   }
  ]

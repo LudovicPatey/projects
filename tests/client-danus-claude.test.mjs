@@ -149,3 +149,25 @@ run.sync(None, Graph(), vm, "x", pathlib.Path("g"), s, final=True); assert calls
 run.sync(None, Graph(), vm, "x", pathlib.Path("g"), {**s, "model": "claude-opus-5-5"}); assert len(calls) == 2
 `);
 });
+
+// Regression (live, 2 December 2026): a run on "fable" verified facts at 10:16 and 10:24 but sent none. Its facts waited for the exact
+// model, which the adapter reported only when the Claude call ended, and one call lasts a whole round (40 minutes and more).
+test('the exact model is known as soon as a Claude call starts, without counting as a finished call', () => {
+  python(fresh(), `
+m, vm = installed(); m.apply_engine(vm); a = adapter(vm)
+fake = vm.tools / "fake-claude"
+init = {"type": "system", "subtype": "init", "model": "claude-fable-5-2", "tools": []}
+# A call still running: it has said who it is, and nothing else yet.
+fake.write_text("#!/bin/sh\\ncat > /dev/null\\necho '" + json.dumps(init) + "'\\nexit 1\\n"); fake.chmod(0o755)
+(vm.tools / "danus-claude.json").write_text(json.dumps({"bin": str(fake), "model": "fable", "effort": "high"}))
+with tempfile.TemporaryDirectory() as w:
+    argv = ["exec","--model","fable","-C",w,"--skip-git-repo-check","--sandbox","workspace-write","-c",'mcp_servers.danus.command="/py"',"-c",'mcp_servers.danus.args=["-m","danus.gateway"]',"-c",'mcp_servers.danus.env.DANUS_ROLE="worker"',"prove it"]
+    a.main(argv)
+lines = (vm.tools / "danus-claude-events.jsonl").read_text().splitlines()
+first = json.loads(lines[0]); assert first == {"role": "worker", "started": True, "model": "claude-fable-5-2"}, first
+(vm.tools / "danus-claude-events.jsonl").write_text(lines[0] + "\\n")
+run = oq.DanusRun(); run.write(status="running", engine="claude", model="fable", project_id=1, claude_failures=2)
+run.collect(vm)
+assert run.read()["model"] == "claude-fable-5-2" and run.read()["claude_failures"] == 2, "a start is neither a success nor a failure"
+`);
+});

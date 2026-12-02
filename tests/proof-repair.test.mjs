@@ -304,6 +304,29 @@ test('a counterexample both sides agree on becomes a fact, and the refuted fact 
   assert.ok(!actions.some((x) => x.kind === 'disputed' && x.link.id === id.claim), 'nor listed as a disputed fact nobody handles');
 });
 
+// Regression (live, fact 1853, 2 December 2026): the review that records an agreed refutation, written by a checker of another model
+// than the first reviewer, was taken for a new objection. A second repair started on it and wrote the same counterexample again
+// (facts 1861 and 1862).
+test('the review that records an agreed counterexample does not start a repair of its own', async () => {
+  const pid = await project('Refuted once');
+  const id = await facts(pid, [F('claim', { statement_text: 'Every group of order $p^2$ is cyclic.', proof_text: 'By Lagrange, done.' })]);
+  await review(id.claim, 'gpt-5.5', 'incorrect', 'False: $\\mathbb Z_p\\times\\mathbb Z_p$ is not cyclic.');
+  let t = (await claim(pid, 'proof_repair', 'claude-opus-5-5')).data.task;
+  const rid = t.context.repairs[0].repair_id;
+  await answer(t, 'claude-opus-5-5', { summary: '', repairs: [{ repair_id: rid, outcome: 'false_statement', proof: null, explanation: 'The review is right.',
+    counterexample: { title: 'A non-cyclic group of order $p^2$', statement: 'For every prime $p$, $\\mathbb Z_p\\times\\mathbb Z_p$ is not cyclic.', proof: 'No element has order $p^2$.' } }] });
+  t = (await claim(pid, 'repair_check', 'gpt-5.6-sol')).data.task;
+  assert.ok(t, 'a checker of the reviewer\'s side, another model');
+  await answer(t, 'gpt-5.6-sol', { summary: '', checks: [{ repair_id: rid, verdict: 'correct', explanation: 'Right.' }] });
+  await app.call(ann, 'GET', `/api/projects/${pid}/ai`);
+  const f = await fact(id.claim);
+  assert.equal(f.reviews.length, 2, 'the checker\'s conclusion is a review of its own');
+  assert.deepEqual(f.repairs.map((r) => r.state), ['refuted'], 'and no second repair');
+  assert.equal((await claim(pid, 'proof_repair', 'claude-opus-5-5')).data.task, null);
+  const all = (await app.call(ann, 'GET', `/api/projects/${pid}/facts`)).data;
+  assert.equal((all.facts ?? all).filter((x) => x.kind === 'counterexample').length, 1);
+});
+
 // A fact whose chain is flagged names the fact that causes it, even several levels down (fact 1039 on the live project).
 test('a flagged chain names its cause, however deep', async () => {
   const pid = await project('Deep cause');
