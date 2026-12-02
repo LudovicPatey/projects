@@ -1434,6 +1434,15 @@ final class FactController
      * Danus names facts by their 16-digit ids ("fact 40bf7c1178ed97bb"). Those the batch or the project has become references to the
      * platform fact, as other names do; a fact merged into another names the one it was merged into.
      */
+    /** Danus ids (16 hexadecimal digits) in a text, written by an AI, as references to the project's facts they name. */
+    public static function linkExternalIds(int $pid, string $text): string
+    {
+        return preg_replace_callback('/(?<![0-9A-Za-z{:@\/-])([0-9a-f]{16})(?![0-9A-Za-z}])/', function ($m) use ($pid) {
+            $id = self::byExternal($pid, $m[1], true);
+            return $id ? '@{fact:' . $id . '}' : $m[0];
+        }, $text) ?? $text;
+    }
+
     private static function danusNames(int $pid, array $it, array $refs): array
     {
         $named = [];

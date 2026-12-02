@@ -307,6 +307,7 @@ final class Db
         // Pieces of symbols cut at a LaTeX thin space, X\\ out of X\\,\\tilde\\in\\,U, before the cut was fixed.
         \App\Controllers\NotationController::repairCut();
         \App\Sanitizer::repairMathMarkup();
+        \App\Sanitizer::repairStoredControls();
         \App\ProofRepair::reopenWithPapers();
         \App\StatementFix::sameStatementsAsProofs();
         \App\ProofRepair::dropRetractedAll();

@@ -43,6 +43,42 @@ final class Sanitizer
      * Rich text from a request: either `body_html` (web UI) or `body_text` (agents).
      * Returns null when neither field was sent.
      */
+    /**
+     * Control characters have no place in text. An AI's JSON once turned the backslash of a formula into one ("$\x05emptyset'$",
+     * shown as a box and a red error): one followed by a letter stands for that backslash; any other goes. Tabs and line breaks stay.
+     */
+    public static function repairControls(string $s): string
+    {
+        if (!preg_match('/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/', $s)) return $s;
+        $s = preg_replace('/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F](?=[A-Za-z])/', '\\\\', $s) ?? $s;
+        return preg_replace('/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/', '', $s) ?? $s;
+    }
+
+    /** Reasons already stored with a control character (fact_suggestions 72 on the live project): repaired once. Idempotent. */
+    public static function repairStoredControls(): int
+    {
+        $codes = array_merge(range(1, 8), [11, 12], range(14, 31), [127]);
+        $n = 0;
+        foreach (['fact_suggestions' => ['reason_text', 'second_reason'], 'facts' => ['highlight_reason']] as $table => $cols) {
+            foreach ($cols as $col) {
+                $where = implode(' OR ', array_map(fn($c) => "$col LIKE ?", $codes));
+                foreach (Db::all("SELECT id, $col AS v FROM $table WHERE $where", array_map(fn($c) => '%' . chr($c) . '%', $codes)) as $row) {
+                    $fixed = self::repairControls((string)$row['v']);
+                    if ($fixed !== $row['v']) { Db::update($table, [$col => $fixed], 'id = :id', ['id' => $row['id']]); $n++; }
+                }
+            }
+        }
+        return $n;
+    }
+
+    /** Every string of a decoded request, repaired. */
+    public static function repairControlsDeep(mixed $x): mixed
+    {
+        if (is_string($x)) return self::repairControls($x);
+        if (is_array($x)) { foreach ($x as $k => $v) $x[$k] = self::repairControlsDeep($v); }
+        return $x;
+    }
+
     public static function fromRequest(Request $r, int $projectId): ?array
     {
         if ($r->input('body_html') !== null) return self::clean($r->str('body_html'));

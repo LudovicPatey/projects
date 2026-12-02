@@ -218,3 +218,18 @@ test('a Danus fact sent again after it was merged into another names the fact it
   assert.deepEqual(again.data.skipped, [{ ref: 'd885987a700dd53d', id: kept }]);
   assert.deepEqual((await get(again.data.created[0].id)).deps.map((d) => d.id ?? d), [kept]);
 });
+
+// Regression (live, 2 December 2026): the proof search's strategy on question 10 named facts by Danus ids ("fact 5e26e9d86ff95a8d",
+// which is 1905), which mean nothing to a reader.
+test('a strategy an AI writes links the facts it names by Danus id', async () => {
+  const f = await app.call(key, 'POST', `/api/projects/${pid}/facts/batch`, { format: 'danus', ai_model: 'claude-fable-5-2', facts: [{ fact_id: '5e26e9d86ff95a8d', statement: '(Client forcing.) Reservoirs have extensions.', proof: 'P.' }] });
+  const id = f.data.created[0].id;
+  const q = (await app.call(ann, 'POST', `/api/projects/${pid}/questions`, { title: 'Q?' })).data.id;
+  const s = await app.call(key, 'POST', `/api/questions/${q}/strategies`, { title: 'Proof search with Danus', body_text: 'VERIFIED BASE: fact 5e26e9d86ff95a8d. Unknown: fact 0123456789abcdef.', status: 'active', ai_model: 'claude-fable-5-2' });
+  assert.equal(s.status, 201, JSON.stringify(s.data));
+  const st = s.data.question.strategies.find((x) => x.id === s.data.id);
+  assert.match(st.body_html, new RegExp(`fact <span class="mention" data-type="fact" data-id="${id}"`));
+  assert.match(st.body_html, /fact 0123456789abcdef\./, 'an id the project does not have stays as written');
+  const u = await app.call(key, 'PATCH', `/api/strategies/${s.data.id}`, { body_text: 'Now: fact 5e26e9d86ff95a8d again.', ai_model: 'claude-fable-5-2' });
+  assert.match(u.data.question.strategies.find((x) => x.id === s.data.id).body_html, new RegExp(`data-id="${id}"`));
+});

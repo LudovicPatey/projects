@@ -187,6 +187,8 @@ result, cut between words. Danus ids in the texts (`fact 40bf7c1178ed97bb`) of f
 to the platform fact. An item whose statement is exactly that of a current fact of the project that no review found wanting is not
 added: it is listed in `skipped` as `{"ref", "id", "reason": "same_statement"}`, and later items that depend on it, in this batch or a later one, depend on that fact.
 
+A strategy an AI client writes as `body_text` may name facts by Danus id (16 hexadecimal digits): those the project has become references to its facts.
+
 - `labels`: one or more of the Danus labels `conclusion`, `example`, `counterexample`, `proof_attempt`, `plan`, `dead_end`, `direction`, `obstacle`, `master_guidance`, `verification`, `elaboration`.
 - `method: "extracted"`: the result is in a paper, file or discussion. At least one source is required, with an exact `quote` and `covers` (`statement`, `proof` or `both`):
   `{"type": "document", "id": 5, "page": 3, "quote": "…", "covers": "both", "authors": ["…"]}`, `{"type": "bib", "id": 2, "page": 7, "quote": "…", "covers": "proof"}`,

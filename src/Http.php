@@ -45,7 +45,7 @@ final class Request
         if ($this->json === null) {
             $ct = $_SERVER['CONTENT_TYPE'] ?? '';
             if (str_contains($ct, 'application/json')) {
-                $this->json = json_decode(file_get_contents('php://input') ?: '[]', true) ?: [];
+                $this->json = Sanitizer::repairControlsDeep(json_decode(file_get_contents('php://input') ?: '[]', true) ?: []);
             } else {
                 $this->json = $_POST;
             }

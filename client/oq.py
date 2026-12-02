@@ -53,7 +53,7 @@ import webbrowser
 import zipfile
 import zlib
 
-VERSION = "1.25.6"
+VERSION = "1.25.7"
 API_LEVEL = 3  # raise with the server's AiTaskController::API_LEVEL when a client needs new server features
 GITHUB_REPO = "LudovicPatey/projects"
 KINDS = ["extract", "ask", "bib", "derive", "review", "lean", "notation", "consolidate", "latex"]
@@ -4019,7 +4019,7 @@ class DanusRun:
         qid = danus_question(s)
         if not qid:
             return
-        def latest(*kinds):
+        def own(*kinds):
             rows = []
             for kind in kinds:
                 path = graph / "global_memory" / f"{kind}.jsonl"
@@ -4031,12 +4031,16 @@ class DanusRun:
                     # The team's own strategies, merged in as directions, are not the search's state.
                     if isinstance(row, dict) and row.get("author") != "platform":
                         rows.append(row)
-            return max(rows, key=lambda r: str(r.get("timestamp_utc") or "")) if rows else None
+            return sorted(rows, key=lambda r: str(r.get("timestamp_utc") or ""))
+        latest = lambda *kinds: (own(*kinds) or [None])[-1]
         # The agents write the state of the search as an elaboration or, more often, as a direction that supersedes the last one.
         e, g = latest("elaboration", "direction"), latest("master_guidance")
         if not e and not g:
             return
+        # What they found against it since: a state that a later counterexample refutes must not stand alone.
+        since = [r for r in own("counterexample", "dead_end", "obstacle") if e and str(r.get("timestamp_utc") or "") > str(e.get("timestamp_utc") or "")][-3:]
         body = "\n\n".join(x for x in [f"**State of the search**\n\n{e.get('claim') or ''}\n\n{e.get('evidence') or ''}" if e else "",
+                                        "**Found since**\n\n" + "\n\n".join(f"{r.get('claim') or ''}" for r in since) if since else "",
                                         f"**Next steps**\n\n{g.get('claim') or ''}\n\n{g.get('evidence') or ''}" if g else ""] if x)[:20000]
         memo = danus_memo(name)
         h = hashlib.sha256(body.encode("utf-8")).hexdigest()[:16]

@@ -132,12 +132,24 @@ final class QuestionController
 
     // ---------------- strategies ----------------
 
+    /**
+     * The text of a strategy. An AI's plain text names facts by Danus ids, as a proof search writes its state: those the project has
+     * become links to its facts.
+     */
+    private static function strategyBody(Request $r, int $pid): ?array
+    {
+        if (Auth::isAi() && $r->input('body_html') === null && $r->input('body_text') !== null) {
+            return Sanitizer::clean(Sanitizer::textToHtml(FactController::linkExternalIds($pid, (string)$r->input('body_text')), $pid));
+        }
+        return Sanitizer::fromRequest($r, $pid);
+    }
+
     public static function createStrategy(Request $r): never
     {
         $q = Access::question($r->int('id'));
         $pid = (int)$q['project_id'];
         $title = self::title($r);
-        $body = Sanitizer::fromRequest($r, $pid) ?? ['html' => '', 'text' => '', 'mentions' => []];
+        $body = self::strategyBody($r, $pid) ?? ['html' => '', 'text' => '', 'mentions' => []];
         $status = self::choice($r, 'status', self::STRATEGY_STATUSES, 'idea');
         self::guardResult($status, null, self::HUMAN_ONLY_STRATEGY, 'mark a strategy as successful');
         $model = Provenance::agentModel($r);
@@ -167,7 +179,7 @@ final class QuestionController
         $title = $r->input('title') !== null ? self::title($r) : $s['title'];
         $status = self::choice($r, 'status', self::STRATEGY_STATUSES, $s['status']);
         self::guardResult($status, $s['status'], self::HUMAN_ONLY_STRATEGY, 'mark a strategy as successful');
-        $body = Sanitizer::fromRequest($r, $pid);
+        $body = self::strategyBody($r, $pid);
         $html = $body['html'] ?? $cur['body_html'];
         if ($title === $s['title'] && $status === $s['status'] && $html === $cur['body_html']) {
             Response::json(['id' => (int)$s['id'], 'question' => self::present(Access::question((int)$s['question_id']))]);

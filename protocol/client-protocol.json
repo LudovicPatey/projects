@@ -1,7 +1,7 @@
 {
  "min_version": "1.0.0",
- "client_version": "1.25.4",
- "fingerprint": "35e033bcd3ad6448da727ab544834c2614aab6273a36f6fa751d7d03e7fd5371",
+ "client_version": "1.25.7",
+ "fingerprint": "3602a7f7622b90d706cf9a8fe3b6c3ed04f844974d6815fa403704d789a02ee0",
  "routes": [
   "GET /api/ai/procedures AiTaskController::procedures",
   "GET /api/bib/{id}/pdf BibController::pdf",
@@ -332,6 +332,7 @@
   "FactController::leanIncomplete": "ef7de1f148263693ae2b604a6ccd95450199c32a0f7be156d0cc3026f66af398",
   "FactController::leanState": "4bd5ab5b16bf3fb75bf9ac94afc944618104ef3b6aa3d84adbe6ca198e037361",
   "FactController::linkComment": "b6f15829a6e4e32d95ff286800199a4b1a494fec49a8d669aafcc6aab4846e94",
+  "FactController::linkExternalIds": "8392a46fa00117426d30d23a69abb703957f1eb0802147d1200bcf79a65fb355",
   "FactController::list": "01463751e735b16e440b4a10f136f79f057324c8e02eac9f9b77032df2eaa6de",
   "FactController::listVersion": "cc3e23d6677c8edc5d52aabc6d40448904745fa209f776207d7dc3cf4cc7e7b6",
   "FactController::mark": "c24694fd1001cbb1e3e8a6eaa171eef7cbbe6d7e0048312d1a618d90611f6ebc",
@@ -583,7 +584,7 @@
   "QuestionController::choice": "db01249b660f97cc9870812fdd5fe2fe5eedba35243001c1e361ff8572619727",
   "QuestionController::close": "58bd2fb5cbd9c4072d4cc80ab58e305f472a2c28a3d8184d12442577de155964",
   "QuestionController::create": "b46ba4c35b9748aa75dd06d291ac68372c40f1cea170c40a745f39640b2c6ec9",
-  "QuestionController::createStrategy": "fbde446a98341b97b909168a942e6b172c7fc151875d28612fda9fb85518b51b",
+  "QuestionController::createStrategy": "ff1586fe179b68db523b461d536db44eaf5a0defea99af5fb3a304741e9c426a",
   "QuestionController::currentRevision": "77e77e1372d186dc310c38d9e887ed8f5d1f7a827727bb5ab0e0e3bcbbf128c9",
   "QuestionController::describe": "00e0f9ecedabac1fc939595c1787a81cd074e7af97a89beb69cd08ce976cfdc4",
   "QuestionController::factChanged": "eed5e4e1563a327cc3cabe1e5661f60d472ded3780efe551b64d387a48b29a40",
@@ -601,13 +602,14 @@
   "QuestionController::revision": "442f75b6a0e80d3f418955ca619d94de050bf9dada807718b3a39bda4d44b3e7",
   "QuestionController::show": "5fc8faeb841564031a272e4fab7930b34e0682f46ce0d0c94663496baffe99cc",
   "QuestionController::showStrategy": "7a56705da74d8ba2dc441f07df7ea043dc26c61cf51621adf21f6f9d4f519158",
+  "QuestionController::strategyBody": "4ad46b9495cef3984e845abcc4b0462da042d9fc4c31c0667a1d00a6c096ae4e",
   "QuestionController::strategyLink": "ff485c72dbde3e77faffbcd2b4941b9434ce82bdbee5b35d905b7f4e9d6fcc1f",
   "QuestionController::summary": "0aa7a383c80cb62f4b133281f89e6035632de93392352adb41c8435ff3ffb087",
   "QuestionController::support": "f35e4d47318a0904f74a680c20caeedd61e48314bd3feb61f437e09bfd2d1d86",
   "QuestionController::tell": "bf815c268affecb05aa2b727764805c75b30163b7d1c991245020c5f437613bd",
   "QuestionController::title": "93f36130e4d1bda6e514992b62fea403e5029ac7d61eeea518196335797a8769",
   "QuestionController::update": "7dc8a8fccc90657602bcc9b38fbe145491c523b62f858c960a4b6c973178c311",
-  "QuestionController::updateStrategy": "cb164d17979b69e30a7040ea05b99b25a13faf22a855c5f07940832e47fdc7a4",
+  "QuestionController::updateStrategy": "b2dbd39723e552e07e7609042e0a82b3e0fb27f1a7a9a2200f58272ebb14ea11",
   "QuestionController::withdrawAnswer": "68e19a722add6224f2c9922fd3e2949dcb456950e62e7c3d1248b3256cecd2ed",
   "References::COMMENT_TARGETS": "79465f55dc258d90100d64c53b0214f899fbc74cfdb8e49b1d8a7254f775a8e5",
   "References::MAX_RESOLVE": "217e5e8a6e857634449b68c689a3892d576d6eee0d54c1e65d44e2acc7ec3e26",
@@ -2518,6 +2520,19 @@
     "FactController::batch",
     "FactController::byExternal",
     "FactController::deps"
+   ]
+  },
+  {
+   "date": "2026-12-02",
+   "decision": "compatible",
+   "client_version": "1.25.7",
+   "min_version": "1.0.0",
+   "note": "Strategies written by AI clients link Danus fact ids the project has; the request format is unchanged.",
+   "changed": [
+    "QuestionController::createStrategy",
+    "QuestionController::updateStrategy",
+    "+FactController::linkExternalIds",
+    "+QuestionController::strategyBody"
    ]
   }
  ]

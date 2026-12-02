@@ -306,3 +306,28 @@ test('a merge records the written statement of the facts that did not change, so
   assert.equal(run({ facts: rewritten, strategies: [] }).revoked, 0, 'another rewrite keeps the fact');
   assert.equal(JSON.parse(fs.readFileSync(file)).facts[id.base].danus, before);
 });
+
+// Regression (live, 2 December 2026, client 1.25.5): the strategy showed "NEW ROUTE TO A POSITIVE ANSWER OF Q10 WITH n = 3" as the
+// state of the search, although five minutes later the agent had recorded, as a counterexample, that the lemma it rested on is false.
+test('the shared state carries what the agents found since against it, and not what came before', () => {
+  const g = path.join(tmp, 'since'); fs.mkdirSync(path.join(g, 'global_memory'), { recursive: true });
+  const line = (x) => `${JSON.stringify(x)}\n`;
+  fs.writeFileSync(path.join(g, 'global_memory/direction.jsonl'), line({ timestamp_utc: '2026-12-02T10:33:53', author: 'high', claim: 'NEW ROUTE with n = 3.', evidence: '' }));
+  fs.writeFileSync(path.join(g, 'global_memory/counterexample.jsonl'), line({ timestamp_utc: '2026-12-02T09:00:00', author: 'high', claim: 'An older refutation.' }) + line({ timestamp_utc: '2026-12-02T10:38:36', author: 'high', claim: 'CORRECTION: the flat extension lemma is FALSE.' }));
+  fs.writeFileSync(path.join(g, 'global_memory/dead_end.jsonl'), line({ timestamp_utc: '2026-12-02T10:40:00', author: 'platform', claim: 'A strategy of the team.' }));
+  const r = python(`${LOAD}
+oq.load_config = lambda: {"url": "https://example.test"}
+class Api:
+    calls = []
+    def post(self, p, body=None): self.calls.append(["POST", p, body]); return {"id": 41}
+    def patch(self, p, body=None): self.calls.append(["PATCH", p, body]); return {}
+api = Api(); run = oq.DanusRun()
+s = run.write(model="claude-fable-5-2", question_id=10, project_id=1)
+run.share_strategy(api, pathlib.Path(${JSON.stringify(g)}), s, "oq1q10since")
+print(json.dumps(api.calls[0][2]["body_text"]))
+`);
+  assert.equal(r.status, 0, r.stderr);
+  const body = JSON.parse(r.stdout.trim());
+  assert.match(body, /NEW ROUTE with n = 3\.[\s\S]*\*\*Found since\*\*\n\nCORRECTION: the flat extension lemma is FALSE\./);
+  assert.doesNotMatch(body, /An older refutation|A strategy of the team/);
+});
