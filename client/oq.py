@@ -53,7 +53,7 @@ import webbrowser
 import zipfile
 import zlib
 
-VERSION = "1.25.8"
+VERSION = "1.25.9"
 API_LEVEL = 3  # raise with the server's AiTaskController::API_LEVEL when a client needs new server features
 GITHUB_REPO = "LudovicPatey/projects"
 KINDS = ["extract", "ask", "bib", "derive", "review", "lean", "notation", "consolidate", "latex"]
@@ -3928,6 +3928,10 @@ class DanusRun:
                 self.write(active_seconds=round(s.get("active_seconds", 0) + spent, 1))
                 self.collect(vm)
                 s = self.read()
+                # Every agent stopped on errors (a model the AI refuses, a broken setup): the run says so instead of seeming to work.
+                failed = danus_agents_failed(dm.sh(vm, f"cat {DANUS_HOME}/runtime/projects/{name}/workers/*/.status.json 2>/dev/null", timeout=60).stdout)
+                if failed:
+                    raise RuntimeError(f"Every agent stopped: {failed}. The last round logs are in the Danus project {name}.")
                 try:
                     if dm.sh(vm, f"[ -f {hb} ] && touch {hb}", timeout=30).returncode != 0:
                         running = False  # the watchdog stopped the workers, for example during a sleep
@@ -3986,6 +3990,9 @@ class DanusRun:
             for worker in danus_workers(status.stdout):
                 dm.sh(vm, f"cd {DANUS_HOME} && bin/danus assign {name}/{q(worker)} --stdin", input_text=goal)
         self.merge(api, dm, vm, s, name)
+        p = dm.sh(vm, f"cd {DANUS_HOME} && python3 -c {q(DANUS_SET_MODEL)} runtime/projects/{name} {q(s['model'])}", timeout=60)
+        if p.returncode != 0:
+            raise RuntimeError("The model of the proof search could not be set: " + (p.stderr or p.stdout)[-300:])
         p = dm.sh(vm, f"cd {DANUS_HOME} && bin/danus start {name}")
         if p.returncode != 0:
             raise RuntimeError("The proof search could not start: " + (p.stderr or p.stdout)[-300:])
@@ -4276,6 +4283,33 @@ def clean_run(raw):
             "minutes": number("minutes", 0, 43200, 120), "stop_session": number("stop_session", 1, 100, limits["max_session_percent"]),
             "stop_weekly": number("stop_weekly", 1, 100, limits["max_weekly_percent"]), "on_limit": on_limit,
             "workers": number("workers", 1, 7, limits["danus_workers"]), "finish_round": raw.get("finish_round", True) not in (False, 0, "0", "false", "no")}
+
+
+# Each agent of a Danus project keeps its model in its .role file, written when the project was made: it overrides every setting.
+# A run sets it to its own model before starting, or a project made with Claude ("fable") would ask ChatGPT for a Claude model.
+DANUS_SET_MODEL = r'''
+import pathlib, re, sys
+root, model = pathlib.Path(sys.argv[1]), sys.argv[2]
+for role in sorted(root.glob("workers/*/.role")):
+    text = role.read_text(encoding="utf-8")
+    new = re.sub(r"(?m)^MODEL=.*$", "MODEL=" + model, text) if re.search(r"(?m)^MODEL=", text) else "MODEL=" + model + "\n" + text
+    if new != text:
+        role.write_text(new, encoding="utf-8")
+        print(role.parent.name)
+'''
+
+
+def danus_agents_failed(statuses):
+    """The error that stopped every agent, from their .status.json files, or None while one of them can still work."""
+    states = []
+    for m in re.finditer(r"\{[^{}]*\}", statuses or ""):
+        try:
+            states.append(json.loads(m.group(0)))
+        except ValueError:
+            continue
+    if states and all(x.get("state") == "error" for x in states):
+        return str(states[0].get("error") or "an error")
+    return None
 
 
 def danus_rounds_running(statuses):

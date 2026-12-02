@@ -238,7 +238,7 @@ print("source_id" in oq.DANUS_DATABASE_NOTE and "do not prove them again" in oq.
   assert.deepEqual(r.stdout.trim().split('\n'), ['4 6 None', 'True']);
   const src = fs.readFileSync(CLIENT, 'utf8');
   assert.match(src, /name = f"oq\{s\['project_id'\]\}q\{qid\}" if qid else f"oq\{s\['project_id'\]\}"/);
-  assert.match(src, /self\.merge\(api, dm, vm, s, name\)\n\s+p = dm\.sh\(vm, f"cd \{DANUS_HOME\} && bin\/danus start/, 'every start merges first, resumes included');
+  assert.match(src, /self\.merge\(api, dm, vm, s, name\)\n(?:.*\n){0,3}\s+p = dm\.sh\(vm, f"cd \{DANUS_HOME\} && bin\/danus start/, 'every start merges first, resumes included');
 });
 
 // Regression (live, 2 December 2026): statements named platform facts merged into Danus by their Danus ids, which mean nothing on
@@ -330,4 +330,29 @@ print(json.dumps(api.calls[0][2]["body_text"]))
   const body = JSON.parse(r.stdout.trim());
   assert.match(body, /NEW ROUTE with n = 3\.[\s\S]*\*\*Found since\*\*\n\nCORRECTION: the flat extension lemma is FALSE\./);
   assert.doesNotMatch(body, /An older refutation|A strategy of the team/);
+});
+
+// Regression (live, 2 December 2026): a run on ChatGPT failed five rounds in a row within 40 seconds ("The 'fable' model is not
+// supported when using Codex with a ChatGPT account") and then showed "running" for an hour with nothing at work. The Danus project
+// had been made by a run on Claude, and each agent's .role file, which overrides every setting, still named Claude's model.
+test('each run gives every agent its own model, and a run whose agents all failed stops and says why', () => {
+  const root = path.join(tmp, 'roles/oq1q10'); fs.mkdirSync(path.join(root, 'workers/high'), { recursive: true }); fs.mkdirSync(path.join(root, 'workers/xhigh'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'workers/high/.role'), 'MODEL=fable\nREASONING_EFFORT=high\nROLE=high\n');
+  fs.writeFileSync(path.join(root, 'workers/xhigh/.role'), 'ROLE=xhigh\n');
+  const r = python(`${LOAD}
+import subprocess
+p = subprocess.run([sys.executable, "-c", oq.DANUS_SET_MODEL, ${JSON.stringify(root)}, "gpt-6-astra"], capture_output=True, text=True)
+print(json.dumps([p.returncode, p.stdout.split()]))
+print(json.dumps([oq.danus_agents_failed('{"state": "error", "error": "5 consecutive failed rounds"}\\n{"state": "error", "error": "x"}'),
+                  oq.danus_agents_failed('{"state": "error"}{"state": "running"}'), oq.danus_agents_failed('')]))
+`);
+  assert.equal(r.status, 0, r.stderr);
+  const [[code, changed], failed] = r.stdout.trim().split('\n').map((l) => JSON.parse(l));
+  assert.equal(code, 0); assert.deepEqual(changed, ['high', 'xhigh']);
+  assert.equal(fs.readFileSync(path.join(root, 'workers/high/.role'), 'utf8'), 'MODEL=gpt-6-astra\nREASONING_EFFORT=high\nROLE=high\n');
+  assert.equal(fs.readFileSync(path.join(root, 'workers/xhigh/.role'), 'utf8'), 'MODEL=gpt-6-astra\nROLE=xhigh\n');
+  assert.deepEqual(failed, ['5 consecutive failed rounds', null, null]);
+  const src = fs.readFileSync(CLIENT, 'utf8');
+  assert.match(src, /DANUS_SET_MODEL\)\} runtime\/projects\/\{name\} \{q\(s\['model'\]\)\}[\s\S]{0,300}bin\/danus start \{name\}/, 'set before every start');
+  assert.match(src, /failed = danus_agents_failed\(/, 'checked while the run goes on');
 });
