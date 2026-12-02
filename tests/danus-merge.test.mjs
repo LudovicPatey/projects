@@ -259,3 +259,27 @@ print(json.dumps([f["statement"], f["proof"], aliases]))
   assert.equal(r.status, 0, r.stderr);
   assert.deepEqual(JSON.parse(r.stdout.trim()), ['As fact @{fact:7} says.', 'By fact @{fact:7}.', { dddddddddddddddd: 9 }]);
 });
+
+// Regression (live, 2 December 2026): the strategy "Proof search with Danus" still showed an elaboration of the evening before, a
+// correction of attribution, while the agents had written three newer states of the search, as directions that supersede the last.
+test('the shared state of the search is the latest summary, elaboration or direction, never the team\'s own strategies', () => {
+  const g = path.join(tmp, 'state'); fs.mkdirSync(path.join(g, 'global_memory'), { recursive: true });
+  const line = (x) => `${JSON.stringify(x)}\n`;
+  fs.writeFileSync(path.join(g, 'global_memory/elaboration.jsonl'), line({ timestamp_utc: '2026-12-01T22:50:45', author: 'high', claim: 'Correction of attribution.', evidence: '' }));
+  fs.writeFileSync(path.join(g, 'global_memory/direction.jsonl'), line({ timestamp_utc: '2026-12-02T09:19:13', author: 'high', claim: 'Q10 state at the end of round 19.', evidence: 'Open problems.' }) + line({ timestamp_utc: '2026-12-02T10:00:00', author: 'platform', claim: 'Use ultrafilters (a strategy of the team, active)', evidence: '' }));
+  const r = python(`${LOAD}
+oq.load_config = lambda: {"url": "https://example.test"}
+class Api:
+    calls = []
+    def post(self, p, body=None): self.calls.append(["POST", p, body]); return {"id": 40}
+    def patch(self, p, body=None): self.calls.append(["PATCH", p, body]); return {}
+api = Api(); run = oq.DanusRun()
+s = run.write(model="claude-fable-5-2", question_id=10, project_id=1)
+run.share_strategy(api, pathlib.Path(${JSON.stringify(g)}), s, "oq1q10state")
+print(json.dumps(api.calls[0][2]["body_text"]))
+`);
+  assert.equal(r.status, 0, r.stderr);
+  const body = JSON.parse(r.stdout.trim());
+  assert.match(body, /State of the search\*\*\n\nQ10 state at the end of round 19\.\n\nOpen problems\./);
+  assert.doesNotMatch(body, /Correction of attribution|Use ultrafilters/);
+});

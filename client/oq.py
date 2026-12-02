@@ -53,7 +53,7 @@ import webbrowser
 import zipfile
 import zlib
 
-VERSION = "1.25.4"
+VERSION = "1.25.5"
 API_LEVEL = 3  # raise with the server's AiTaskController::API_LEVEL when a client needs new server features
 GITHUB_REPO = "LudovicPatey/projects"
 KINDS = ["extract", "ask", "bib", "derive", "review", "lean", "notation", "consolidate", "latex"]
@@ -4016,15 +4016,21 @@ class DanusRun:
         qid = danus_question(s)
         if not qid:
             return
-        def latest(kind):
+        def latest(*kinds):
             rows = []
-            for line in (graph / "global_memory" / f"{kind}.jsonl").read_text(encoding="utf-8", errors="replace").splitlines() if (graph / "global_memory" / f"{kind}.jsonl").exists() else []:
-                try:
-                    rows.append(json.loads(line))
-                except ValueError:
-                    pass
-            return rows[-1] if rows else None
-        e, g = latest("elaboration"), latest("master_guidance")
+            for kind in kinds:
+                path = graph / "global_memory" / f"{kind}.jsonl"
+                for line in path.read_text(encoding="utf-8", errors="replace").splitlines() if path.exists() else []:
+                    try:
+                        row = json.loads(line)
+                    except ValueError:
+                        continue
+                    # The team's own strategies, merged in as directions, are not the search's state.
+                    if isinstance(row, dict) and row.get("author") != "platform":
+                        rows.append(row)
+            return max(rows, key=lambda r: str(r.get("timestamp_utc") or "")) if rows else None
+        # The agents write the state of the search as an elaboration or, more often, as a direction that supersedes the last one.
+        e, g = latest("elaboration", "direction"), latest("master_guidance")
         if not e and not g:
             return
         body = "\n\n".join(x for x in [f"**State of the search**\n\n{e.get('claim') or ''}\n\n{e.get('evidence') or ''}" if e else "",
@@ -4138,7 +4144,7 @@ class DanusRun:
                     pass
         if s.get("task_id") and s.get("lease") and status != "cancelled":
             url = f"/api/ai/tasks/{s['task_id']}"
-            summary = f"Proof search: {len(facts)} new fact(s) in {round(s.get('active_seconds', 0) / 60)} min. Stopped at {reason}."[:1000]
+            summary = f"Proof search: {len(facts)} new fact(s) in {round(s.get('active_seconds', 0) / 60)} min. Stopped at {reason.rstrip('. ')}."[:1000]
             try:
                 if status == "failed" and not facts:
                     api.post(url + "/fail", {"lease": s["lease"], "error": reason[:900], "final": True, "generation_seconds": round(s.get("active_seconds", 0), 3)})
@@ -4147,7 +4153,7 @@ class DanusRun:
             except ApiError as e:
                 say(f"The platform could not record the end of the run: {e}")
         self.write(status=status, stop_reason=reason, finished_at=time.time(), wait_reason=None, retry_at=None, lease=None)
-        say(f"{time.strftime('%H:%M:%S')}  The proof search stopped at {reason}. {len(facts)} new fact(s).")
+        say(f"{time.strftime('%H:%M:%S')}  The proof search stopped at {reason.rstrip('. ')}. {len(facts)} new fact(s).")
 
 
 def danus_question(s):
@@ -5508,7 +5514,7 @@ def cmd_danus_managed(a):
         except KeyboardInterrupt:
             run.flag.write_text("stop", encoding="utf-8")
         final = run.public()
-        print(f"Result: {final['status']}, {final['fact_count']} new fact(s), stopped at {final.get('stop_reason')}.")
+        print(f"Result: {final['status']}, {final['fact_count']} new fact(s), stopped at {str(final.get('stop_reason') or '').rstrip('. ')}.")
         return 1 if final["status"] == "failed" else 0
     if a.action == "stop":
         print("Stopping the proof search." if run.request_stop() else "No proof search is in progress.")
