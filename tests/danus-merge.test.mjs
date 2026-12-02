@@ -132,9 +132,37 @@ test('a new proof or new links keep the Danus fact and what was built on it; a n
   assert.equal(kept.revoked, 0, 'nothing taken back'); assert.equal(kept.kept, 1); assert.equal(kept.building_on, 2);
   assert.equal(mapOf()[id.base].danus, before[id.base].danus); assert.equal(mapOf()[id.above].danus, before[id.above].danus);
   assert.equal(run({ facts: reproved, strategies: [] }).kept, undefined, 'then nothing new');
-  const restated = reproved.map((f) => (f.id === id.base ? { ...f, statement: 'S base, for triples.' } : f));
+  const restated = reproved.map((f) => (f.id === id.base ? { ...f, statement: 'S base, for triples.', original_statement: 'S base, for triples.' } : f));
   const changed = run({ facts: restated, strategies: [] });
   assert.equal(changed.revoked, 2, 'the fact and the one built on it'); assert.notEqual(mapOf()[id.base].danus, before[id.base].danus);
+});
+
+// Regression (live, 2 December 2026, client 1.25.3): six platform facts nobody had edited were taken back at the start of a run, with
+// what Danus had built on them. The proof search reads each statement in the project notation, and that rewrite came or went as the
+// notation changed ("colorings" and "colourings"): the wording changed, not the result.
+test('a rewrite in the project notation that comes or goes keeps the Danus fact; a new written statement does not', async () => {
+  const ctx = (await app.call(key, 'GET', `/api/projects/${pid}/proving-context?question=${qid}`)).data;
+  const base = ctx.facts.find((f) => f.id === id.base);
+  assert.equal(base.original_statement, 'S base.', 'the platform sends the fact as written'); assert.ok('original_glossary' in base);
+  const root = path.join(tmp, 'rewrite'); fs.mkdirSync(path.join(root, 'oq1q1'), { recursive: true });
+  const run = (data) => {
+    const r = python(`${LOAD}\nimport subprocess, os\np = subprocess.run([sys.executable, "-c", oq.DANUS_MERGE, "oq1q1"], input=${JSON.stringify(JSON.stringify(data))}, capture_output=True, text=True, env={**os.environ, "PYTHONPATH": ${JSON.stringify(path.join(tmp, 'stub'))}, "DANUS_AGENTS_ROOT": ${JSON.stringify(root)}})\nprint(p.stdout.strip() or p.stderr)`);
+    assert.equal(r.status, 0, r.stderr); return JSON.parse(r.stdout.trim().split('\n').pop());
+  };
+  const mapOf = () => JSON.parse(fs.readFileSync(path.join(root, 'oq1q1/platform_map.json'))).facts;
+  const rewritten = ctx.facts.map((f) => (f.id === id.base ? { ...f, statement: 'S base, in the project notation.', glossary: { S: 'the project symbol' } } : f));
+  run({ facts: rewritten, strategies: [] });
+  const before = mapOf()[id.base].danus;
+  assert.equal(run({ facts: ctx.facts, strategies: [] }).revoked, 0, 'the rewrite went: same result'); assert.equal(mapOf()[id.base].danus, before);
+  assert.equal(run({ facts: rewritten, strategies: [] }).revoked, 0, 'and came back'); assert.ok(mapOf()[id.above].danus);
+  // A map written before the written statement was known: Danus's text matches the rewrite or the written statement.
+  const old = JSON.parse(fs.readFileSync(path.join(root, 'oq1q1/platform_map.json')));
+  for (const e of Object.values(old.facts)) delete e.o;
+  fs.writeFileSync(path.join(root, 'oq1q1/platform_map.json'), JSON.stringify(old));
+  const reproved = rewritten.map((f) => (f.id === id.base ? { ...f, proof: 'Another proof.' } : f));
+  assert.equal(run({ facts: reproved, strategies: [] }).revoked, 0, 'Danus has the text of the rewrite it was given');
+  const edited = ctx.facts.map((f) => (f.id === id.base ? { ...f, statement: 'S base, for triples.', original_statement: 'S base, for triples.' } : f));
+  assert.equal(run({ facts: edited, strategies: [] }).revoked, 2, 'a new written statement takes it back, with what rests on it');
 });
 
 test('a merge on the real Danus, when this computer has it', { skip: !fs.existsSync(path.join(os.homedir(), '.config/open-questions/danus-native/danus/runtime/venv/bin/python')) }, async () => {

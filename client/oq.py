@@ -53,7 +53,7 @@ import webbrowser
 import zipfile
 import zlib
 
-VERSION = "1.25.3"
+VERSION = "1.25.4"
 API_LEVEL = 3  # raise with the server's AiTaskController::API_LEVEL when a client needs new server features
 GITHUB_REPO = "LudovicPatey/projects"
 KINDS = ["extract", "ask", "bib", "derive", "review", "lean", "notation", "consolidate", "latex"]
@@ -2508,16 +2508,19 @@ for pid in order:
     if old.get("h") == h and (not old.get("danus") or fg.exists(old["danus"])) and not old.get("own"):
         continue
     # A new proof, new links or a reworded explanation leave the statement Danus builds on as it was: its fact stays, with all that
-    # Danus proved from it. Only a changed statement or definition, or a fact no longer established, takes it back.
+    # Danus proved from it. Only a changed statement or definition, or a fact no longer established, takes it back. The fact as
+    # written decides, not its rewrite in the project notation, which comes and goes as the notation changes.
     sh = digest(f["statement"], gloss, f["trusted"])
+    written = f.get("original_statement", f["statement"])
+    oh = digest(written, f.get("original_glossary", f.get("glossary")) or {}, f["trusted"])
     if (not bad and f["trusted"] and old.get("danus") and not old.get("own") and fg.exists(old["danus"])
-            and (old["s"] == sh if old.get("s") else statement_of(old["danus"]) == f["statement"].strip())):
-        facts[pid] = {**old, "h": h, "s": sh, "revision": f["revision"]}
+            and (old["o"] == oh if old.get("o") else statement_of(old["danus"]) in (f["statement"].strip(), written.strip()))):
+        facts[pid] = {**old, "h": h, "s": sh, "o": oh, "revision": f["revision"]}
         out["kept"] = out.get("kept", 0) + 1
         continue
     if old.get("danus") and old["danus"] != ext:
         revoke(old["danus"], "changed, or no longer established, on the platform")
-    entry = {"h": h, "s": sh, "revision": f["revision"], "danus": None, "gm": old.get("gm"), "gm_h": old.get("gm_h")}
+    entry = {"h": h, "s": sh, "o": oh, "revision": f["revision"], "danus": None, "gm": old.get("gm"), "gm_h": old.get("gm_h")}
     if bad:
         facts[pid] = entry
         continue
@@ -3455,7 +3458,11 @@ class DanusManager:
             vm = pick_vm()
             return vm.missing() if getattr(vm, "native", False) else "Proving with Claude runs directly on a Mac."
         if not shutil.which("codex"):
-            return "Proving with ChatGPT needs a ChatGPT account. Install it on the Accounts page, or choose Claude."
+            # The engine is a choice of its own on the Prove new facts page: the models chosen under Work do not change it.
+            if sys.platform == "darwin":
+                return ("Proof searches use ChatGPT, which is not installed. To prove with Claude, choose Claude under AI engine on this "
+                        "page; or install ChatGPT on the Accounts page.")
+            return "Proof searches need ChatGPT here: install it on the Accounts page. Proving with Claude is only available on a Mac for now."
         vm = pick_vm()
         if not vm:
             return "This computer needs Docker or Podman to isolate the proof search."

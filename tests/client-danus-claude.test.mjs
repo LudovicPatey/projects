@@ -171,3 +171,18 @@ run.collect(vm)
 assert run.read()["model"] == "claude-fable-5-2" and run.read()["claude_failures"] == 2, "a start is neither a success nor a failure"
 `);
 });
+
+// Regression (a member, 2 December 2026): with only Claude installed, Prove new facts said "Proving with ChatGPT needs a ChatGPT
+// account … or choose Claude", without saying where; the member had chosen Opus under Work, which does not change the engine. On
+// Windows or Linux the message offered Claude, which is not available there.
+test('without ChatGPT, the message says where to choose Claude, and offers it only on a Mac', () => {
+  python(fresh(), `
+oq.shutil.which = lambda name, *a, **k: "/bin/echo" if name == "claude" else None
+m = oq.DanusManager()
+said = m.unavailable_reason()
+assert "choose Claude under AI engine on this page" in said, said
+oq.sys.platform = "linux"
+said = m.unavailable_reason()
+assert "only available on a Mac" in said and "choose Claude" not in said, said
+`);
+});

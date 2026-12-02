@@ -1,7 +1,7 @@
 {
  "min_version": "1.0.0",
- "client_version": "1.25.3",
- "fingerprint": "10322c0f15b767e0a72b1253305c24404f1821d199bc60eb2cdf890ff174f007",
+ "client_version": "1.25.4",
+ "fingerprint": "6d690157764e16c9092704c88295b898b8774e687e0de6fe9114baff816333a9",
  "routes": [
   "GET /api/ai/procedures AiTaskController::procedures",
   "GET /api/bib/{id}/pdf BibController::pdf",
@@ -343,7 +343,7 @@
   "FactController::proposeProof": "5fac4e0914d1988066dda73e48a190264f969627db75b7de0afdbf38ade18953",
   "FactController::provenance": "ee075c6f9668905f148a9797b608c2908934fbbecbcf3131d0a0f3ea4fe5ae7b",
   "FactController::provingContext": "1982b5b1394c2e03e24574e2044fe6617e45ea39d8469f35923577da1a58a204",
-  "FactController::provingFacts": "c7cd7873113316073834037b216bf20b117392aff5a6e32286dc022ff603209d",
+  "FactController::provingFacts": "2f5938e871c35e16802cdd563bbf828b0abe18ae1b987acac4477e8547a335fa",
   "FactController::recordReview": "5461fda5a3175a31c33af767d985b501810d82a3c4ee9031287a5cfeccc90933",
   "FactController::replaceDependency": "aa6d45a4bc4c2cb3636e0844800577349360a6a11a416e648ab8fa78cba10dc6",
   "FactController::requireAi": "93402e521b4ce6bcc9fe56d4629494537eef316f6651ed64125cbbf5b6f8217b",
@@ -2496,6 +2496,16 @@
     "FactController::danusNames",
     "FactController::deps",
     "+FactController::byExternal"
+   ]
+  },
+  {
+   "date": "2026-12-02",
+   "decision": "compatible",
+   "client_version": "1.25.4",
+   "min_version": "1.0.0",
+   "note": "The proving context adds original_statement and original_glossary; older clients ignore them.",
+   "changed": [
+    "FactController::provingFacts"
    ]
   }
  ]

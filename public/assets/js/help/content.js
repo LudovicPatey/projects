@@ -941,7 +941,7 @@ export const ARTICLES = [
       h('It builds on the project'),
       p('A proof search does not start from scratch. **Before every start, and every resume, the client merges the project\'s facts** into it, so that it builds on what the team, its papers and earlier searches already have, and adds only what changed since the last merge.'),
       table(['On the platform', 'In the proof search'],
-        ['Established: checked by a person or an independent AI, or a citation a member accepted, and the same for everything it relies on', 'A fact the agents build on and cite, without proving it again. A new proof, new links or a new explanation leave it, and what the agents proved from it, in place; only a new statement or definition takes them back'],
+        ['Established: checked by a person or an independent AI, or a citation a member accepted, and the same for everything it relies on', 'A fact the agents build on and cite, without proving it again. A new proof, new links, a new explanation or a rewrite in the project notation leave it, and what the agents proved from it, in place; only a new statement or definition as written takes them back'],
         ['Not checked yet', 'A claim with its proof, which the agents may send to their verifier before using it. The verifier\'s verdict comes back as a review of that fact.'],
         ['Disputed or retracted', 'Left out. If it had been merged, it is withdrawn, with what was built on it.'],
         ['Strategies of the question', 'Directions to explore, and dead ends for those abandoned']),

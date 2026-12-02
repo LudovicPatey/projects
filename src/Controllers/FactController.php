@@ -345,19 +345,24 @@ final class FactController
         };
         $usable = self::usable($byId);
         $use = fn(int $id): bool => $usable[$id] ?? false;
+        $gloss = function (?string $json): ?array {
+            $g = json_decode((string)$json, true);
+            return is_array($g) ? array_map(fn($v) => is_string($v) ? $v : json_encode($v, JSON_UNESCAPED_UNICODE), $g) : null;
+        };
         $facts = [];
         foreach ($byId as $id => $f) {
             $x = $rev[$id] ?? null;
             if (!$x) continue;
             $n = $notation[$id] ?? null;
-            $glossary = json_decode((string)($n['local_json'] ?? $x['glossary_json']), true);
             $facts[] = ['id' => $id, 'label' => $f['label'], 'title' => $f['title'], 'kind' => $f['display_kind'], 'revision' => (int)$x['revision_no'],
                 'basis' => $f['basis'], 'status' => $f['status'], 'chain' => $f['chain'], 'incomplete' => $f['incomplete'], 'trusted' => $ok($id), 'usable' => $use($id),
                 'ai_model' => $f['ai_model'], 'tool' => $f['tool'], 'external_id' => $f['external_id'], 'deps' => array_map('intval', $f['deps']),
                 'statement' => Sanitizer::toText((string)($n['statement_html'] ?? $x['statement_html'])),
                 'proof' => Sanitizer::toText((string)($n ? ($n['proof_html'] ?: $x['proof_html']) : $x['proof_html'])),
-                'glossary' => is_array($glossary) ? array_map(fn($v) => is_string($v) ? $v : json_encode($v, JSON_UNESCAPED_UNICODE), $glossary) : null,
-                'external_refs' => json_decode((string)$x['external_refs_json'], true) ?: null, 'in_project_notation' => $n !== null];
+                'glossary' => $gloss($n['local_json'] ?? $x['glossary_json']),
+                'external_refs' => json_decode((string)$x['external_refs_json'], true) ?: null, 'in_project_notation' => $n !== null,
+                // The fact as written, whatever its rewrite: a proof search tells a changed result from a rewrite that came or went.
+                'original_statement' => Sanitizer::toText((string)$x['statement_html']), 'original_glossary' => $gloss($x['glossary_json'])];
         }
         return $facts;
     }
