@@ -1,6 +1,6 @@
 // Proof search on Claude: an explicit choice, with no shell, scoped files, and its own limits.
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -36,16 +36,119 @@ ${body}
 before(() => { tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'oq-claude-engine-')); });
 after(() => fs.rmSync(tmp, { recursive: true, force: true }));
 
-test('ChatGPT stays the default, and Claude needs consent on a Mac', () => {
+test('ChatGPT stays the default; Claude needs consent on the Mac, or a token in the isolated machine', () => {
   python(fresh(), `
-assert oq.danus_engine() == "chatgpt"
-m = oq.DanusManager(); refused(m.choose_engine, "claude"); assert oq.danus_engine() == "chatgpt"
+assert oq.danus_engine() == "chatgpt" and oq.danus_mode() == "isolated"
+m = oq.DanusManager()
 refused(m.choose_engine, "other", True)
-m.choose_engine("claude", True); assert oq.danus_engine() == "claude" and oq.danus_mode() == "native"
-refused(m.choose_mode, "isolated")
+# In the isolated machine Claude needs no consent, but cannot prove before it is connected with a token.
+m.choose_engine("claude"); assert oq.danus_engine() == "claude" and oq.danus_mode() == "isolated"
+assert not oq.danus_claude_ready()
+refused(m.setup, print)
+# Directly on the Mac: the consent, given once.
+m.choose_engine("claude", True); assert oq.danus_mode() == "native" and oq.danus_claude_ready()
+m.choose_mode("isolated"); assert oq.danus_engine() == "claude" and oq.danus_mode() == "isolated", "Claude may now run isolated"
 m.choose_engine("chatgpt"); assert oq.danus_engine() == "chatgpt"
 oq.sys.platform = "linux"; refused(oq.DanusManager().choose_engine, "claude", True)
 `);
+});
+
+// Claude in the isolated machine: the machine cannot use the sign-in kept in the Mac's keychain, so Claude signs in there with a
+// long-lived token the member creates with claude setup-token. It is stored privately and never printed.
+test('the Claude token is checked, stored privately, never printed, and removable', () => {
+  const env = fresh();
+  python(env, `
+refused(oq.save_claude_token, "not a token")
+assert oq.read_claude_token() is None and not oq.danus_claude_ready()
+tok = "sk-ant-oat01-" + "A" * 60
+oq.save_claude_token("  " + tok + "\\n")
+p = oq.claude_token_path()
+assert oq.read_claude_token() == tok and stat.S_IMODE(p.stat().st_mode) == 0o600
+oq.DanusManager().choose_engine("claude")
+assert oq.danus_claude_ready() and oq.DanusManager().unavailable_reason() is None
+oq.remove_claude_token(); assert oq.read_claude_token() is None
+`);
+  const tok = `sk-ant-oat01-${'B'.repeat(60)}`;
+  const r = spawnSync('python3', [CLIENT, 'danus', 'claude-token'], { env, input: `${tok}\n`, encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  assert.ok(!r.stdout.includes(tok) && !r.stderr.includes(tok), 'never printed');
+  assert.match(r.stdout, /Claude is connected to the isolated machine/);
+  assert.equal(fs.readFileSync(path.join(env.OQ_CONFIG_DIR, 'claude_token'), 'utf8').trim(), tok);
+  const rm = spawnSync('python3', [CLIENT, 'danus', 'claude-token', '--remove-token'], { env, encoding: 'utf8' });
+  assert.equal(rm.status, 0, rm.stderr); assert.ok(!fs.existsSync(path.join(env.OQ_CONFIG_DIR, 'claude_token')));
+});
+
+test('in the isolated machine, Claude Code, the adapter, its settings and the token are set up inside it, out of the agents\' reach', () => {
+  python(fresh(), `
+tok = "sk-ant-oat01-" + "C" * 60
+oq.save_claude_token(tok)
+m = oq.DanusManager(); m.choose_engine("claude")
+class Vm:
+    native = False
+    name = "test machine"
+files = {"/opt/danus/config/danus.env": "KEEP=1\\n"}
+scripts = []
+def sh(self, vm, script, timeout=600, input_text=None):
+    scripts.append(script)
+    if script.startswith("cat /opt/danus/config/danus.env"):
+        return subprocess.CompletedProcess([], 0, files["/opt/danus/config/danus.env"], "")
+    if script == oq.CLAUDE_VM_INSTALL:
+        return subprocess.CompletedProcess([], 0, "/home/u\\n/home/u/.local/share/claude/versions/" + oq.CLAUDE_CODE_VERSION + "\\n", "")
+    target = script.split("cat > ")[1].split(" ")[0] if "cat > " in script else None
+    if target:
+        files[target] = input_text
+    return subprocess.CompletedProcess([], 0, "", "")
+oq.DanusManager.sh = sh
+assert m.apply_engine(Vm(), "claude-fable-5-2") is True
+d = oq.OQ_CLAUDE_DIR
+assert files[d + "/token"].strip() == tok
+assert all(tok not in x for x in scripts), "the token travels on the input, never in a command"
+assert any("umask 077" in x and "chmod 600 " + d + "/token" in x for x in scripts)
+assert files[d + "/danus-claude"].startswith("#!/usr/bin/env python3") and "def child_env" in files[d + "/danus-claude"]
+conf = json.loads(files[d + "/danus-claude.json"])
+assert conf == {"bin": "/home/u/.local/share/claude/versions/" + oq.CLAUDE_CODE_VERSION, "model": "claude-fable-5-2", "effort": "high", "home": "/home/u", "token_file": d + "/token"}, conf
+env = files["/opt/danus/config/danus.env"]
+assert env.startswith("KEEP=1\\n# oq-claude-begin\\nDANUS_CODEX_BIN=" + d + "/danus-claude\\n") and "DANUS_WORKER_MODEL=claude-fable-5-2" in env
+assert not d.startswith(("/opt/danus/runtime/projects", "/opt/danus/agents")), "the agents read only their project and the Danus instructions"
+assert m.apply_engine(Vm(), "claude-fable-5-2") is False, "unchanged: no restart"
+m.choose_engine("chatgpt"); assert m.apply_engine(Vm()) is True and files["/opt/danus/config/danus.env"] == "KEEP=1\\n", "back to ChatGPT, the block goes"
+m.choose_engine("claude"); oq.remove_claude_token(); refused(m.apply_engine, Vm(), "fable")
+`);
+});
+
+test('the adapter gives the machine\'s token to Claude alone', () => {
+  python(fresh(), `
+m, vm = installed(); m.apply_engine(vm); a = adapter(vm)
+token_file = vm.tools / "tok"; token_file.write_text("sk-ant-oat01-" + "D" * 60 + "\\n")
+conf = vm.tools / "danus-claude.json"
+c = json.loads(conf.read_text()); c["token_file"] = str(token_file); conf.write_text(json.dumps(c))
+e = a.child_env({"PATH": "/bin", "CLAUDE_CODE_OAUTH_TOKEN": "from the session", "ANTHROPIC_API_KEY": "x"})
+assert e["CLAUDE_CODE_OAUTH_TOKEN"] == "sk-ant-oat01-" + "D" * 60 and "ANTHROPIC_API_KEY" not in e
+del c["token_file"]; conf.write_text(json.dumps(c))
+assert "CLAUDE_CODE_OAUTH_TOKEN" not in a.child_env({"PATH": "/bin", "CLAUDE_CODE_OAUTH_TOKEN": "from the session"}), "on the Mac, its own sign-in"
+c["token_file"] = str(vm.tools / "missing"); conf.write_text(json.dumps(c))
+try:
+    a.child_env({}); raise SystemExit("accepted")
+except a.Refused:
+    pass
+`);
+});
+
+test('a run in the isolated machine reads Claude\'s reports through the machine, and restarts only its services', () => {
+  python(fresh(), `
+class Vm:
+    native = False
+def sh(self, vm, script, timeout=600, input_text=None):
+    assert oq.OQ_CLAUDE_DIR in script and "danus-claude-events" in script
+    return subprocess.CompletedProcess([], 0, json.dumps({"role": "worker", "started": True, "model": "claude-fable-5-2"}) + "\\n", "")
+oq.DanusManager.sh = sh
+run = oq.DanusRun(); run.write(status="running", engine="claude", model="fable", project_id=1)
+run.collect(Vm()); assert run.read()["model"] == "claude-fable-5-2"
+`);
+  const src = fs.readFileSync(CLIENT, 'utf8');
+  assert.match(src, /if getattr\(vm, "native", False\):\n\s+vm\.stop\(\)\n\s+else:\n\s+dm\.sh\(vm, f"cd \{DANUS_HOME\} && bash scripts\/services\.sh down all"/, 'stopping the isolated machine would stop the machine');
+  assert.match(src, /const claudeConnect=d=>/); assert.match(src, /data-a=claudetokenterm/); assert.match(src, /type=password/);
+  assert.match(src, /if\(S\.danus\.mode!=='native'\)\{msg='Connect Claude to the isolated machine first/, 'set up asks for the token first');
 });
 
 test('switching the engine changes only its own settings', () => {
@@ -247,4 +350,23 @@ except ValueError:
     refused_tool = True
 assert refused_tool, "a hold always names its AI"
 `);
+});
+
+// Regression (live, 3 December 2026): Claude's 5-hour limit failed five rounds within seconds ("You've hit your 5-hour limit ·
+// resets 10am"). The client read it as Claude's limit, but the check for agents that all stopped ran first and ended the run as
+// "Every agent stopped: 5 consecutive failed rounds" — and a run set to wait for the reset would have ended too.
+test('agents stopped by a usage limit are the limit\'s work, not a broken setup', () => {
+  python(fresh(), `
+m, vm = installed(); run = oq.DanusRun(); run.write(status="running", engine="claude", model="claude-fable-5-2", project_id=1, on_limit="resume")
+oq.tool_signed_in = lambda name: True; oq.billing_problem = lambda *a: None
+events = vm.tools / "danus-claude-events.jsonl"
+events.write_text(json.dumps({"role": "worker", "failed": True, "error": "You've hit your 5-hour limit · resets 10am (Europe/Paris)", "tokens": 0}) + "\\n")
+run.collect(vm)
+statuses = '{"state": "error", "error": "5 consecutive failed rounds"}'
+assert oq.danus_agents_failed(statuses) == "5 consecutive failed rounds"
+b = oq.danus_block(run.read())
+assert b and b[0].startswith("Claude reports that its limit"), b
+`);
+  const src = fs.readFileSync(CLIENT, 'utf8');
+  assert.match(src, /failed = danus_agents_failed\([^\n]*\n\s+if failed and not danus_block\(s\):/, 'the limit is handled first, as the run chose: end or wait');
 });
