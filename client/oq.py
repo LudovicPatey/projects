@@ -35,6 +35,7 @@ import os
 import pathlib
 import platform
 import random
+import runpy
 import re
 import secrets
 import shlex
@@ -53,7 +54,10 @@ import webbrowser
 import zipfile
 import zlib
 
-VERSION = "1.25.9"
+VERSION = "1.26.0"
+# The oldest desktop app this engine runs in. Raise it, with the app's version, only when the app itself must change (main.js,
+# engine.js, or a module the packaged build lacks): its users then get the full installer instead of an engine update.
+MIN_SHELL_VERSION = "1.26.0"
 API_LEVEL = 3  # raise with the server's AiTaskController::API_LEVEL when a client needs new server features
 GITHUB_REPO = "LudovicPatey/projects"
 KINDS = ["extract", "ask", "bib", "derive", "review", "lean", "notation", "consolidate", "latex"]
@@ -5379,12 +5383,11 @@ def make_handler(service, token, port):
             elif path == "/api/update/check":
                 check_update(force=True)
             elif path == "/api/update/apply":
-                if service.running():
-                    raise Stop("Stop the client first, then update.")
-                version = apply_update()
+                version = install_update(service, port, token)
                 if version:
-                    threading.Thread(target=restart_app, args=(port, token), daemon=True).start()
-                    return {"ok": True, "restarting": True, "version": version}
+                    return {"ok": True, "restarting": True, "version": version, "reopen": is_packaged() and not read_update()["restarts"]}
+            elif path == "/api/update/auto":
+                save_prefs(auto_update=b.get("on") is True)
             elif path == "/api/danus/run":
                 service.danus.start(b)
             elif path == "/api/danus/stop":
@@ -5453,11 +5456,17 @@ def cmd_app(a):
         webbrowser.open(url)
     def keep_checking():
         while True:
+            wait = 1800
             try:
-                check_update()
+                state = check_update()
+                if auto_updates_on(load_prefs()) and state["available"] and state["mode"] == "engine":
+                    wait = 300  # waiting for the work under way to end
+                    blocker = update_blocker(dict(NOW), service.danus.alive(), any(v.get("running") for v in service.jobs.values()), bool(BACKUP_NOW["project"]))
+                    if auto_update_due(load_prefs(), state, blocker):
+                        install_update(service, port, token)
             except Exception:
                 pass
-            time.sleep(1800)
+            time.sleep(wait)
 
     threading.Thread(target=keep_checking, daemon=True).start()
     threading.Thread(target=backup_scheduler, daemon=True).start()
@@ -5466,9 +5475,10 @@ def cmd_app(a):
             service.danus.resume_after_restart()
         except (Stop, ApiError):
             pass
-    if load_prefs().get("autostart") and load_config().get("key"):
+    resume = take_resume()
+    if (resume or load_prefs().get("autostart")) and load_config().get("key"):
         try:
-            service.start(load_prefs().get("provider"))
+            service.start((resume or {}).get("provider") or load_prefs().get("provider"))
         except Stop:
             pass
     try:
@@ -5732,25 +5742,167 @@ def fetch_release():
     return read_release()[0]
 
 
-def evaluate_update(current, info, packaged, system, release=None):
-    """What this copy of the client can do with the published versions."""
+def evaluate_update(current, info, packaged, system, release=None, engine=False):
+    """What this copy of the client can do with the published versions. `engine`: a packaged client whose app can take a new
+    oq.py without being reinstalled (mode "engine"); the installer of the same release is kept beside it, for when the new engine
+    needs a newer app."""
     info = info or {}
-    options = []
+    scripts, installers = [], []
     # A release that needs a newer server than the connected platform is not offered.
     if release and release["requires_api"] <= int(info.get("api_level") or 1) and is_newer(release["version"], current):
-        asset = release["assets"].get(INSTALLER_NAMES.get(system) if packaged else "oq.py")
-        if asset:
-            options.append({"available": True, "latest": release["version"], "mode": "installer" if packaged else "script", "source": "github", "asset_url": asset["url"], "sha256": asset["sha256"]})
+        script = release["assets"].get("oq.py")
+        if script and (engine or not packaged):
+            scripts.append({"available": True, "latest": release["version"], "mode": "script", "source": "github", "asset_url": script["url"], "sha256": script["sha256"]})
+        setup = release["assets"].get(INSTALLER_NAMES.get(system)) if packaged else None
+        if setup:
+            installers.append({"available": True, "latest": release["version"], "mode": "installer", "source": "github", "asset_url": setup["url"], "sha256": setup["sha256"]})
     if packaged:
         found = next((x for x in info.get("installers") or [] if x.get("system") == system), None)
         if found and is_newer(found.get("version"), current):
-            options.append({"available": True, "latest": found["version"], "mode": "installer", "source": "platform"})
-    elif is_newer(info.get("version"), current) and re.fullmatch(r"[0-9a-f]{64}", str(info.get("script_sha256") or "")):
-        options.append({"available": True, "latest": info["version"], "mode": "script", "source": "platform", "sha256": info["script_sha256"]})
-    if options:
-        return max(options, key=lambda o: version_tuple(o["latest"]))
+            installers.append({"available": True, "latest": found["version"], "mode": "installer", "source": "platform"})
+    if (engine or not packaged) and is_newer(info.get("version"), current) and re.fullmatch(r"[0-9a-f]{64}", str(info.get("script_sha256") or "")):
+        scripts.append({"available": True, "latest": info["version"], "mode": "script", "source": "platform", "sha256": info["script_sha256"]})
+    newest = lambda xs: max(xs, key=lambda o: version_tuple(o["latest"])) if xs else None
+    script, setup = newest(scripts), newest(installers)
+    if not packaged:
+        choice = script
+    elif script and not (setup and is_newer(setup["latest"], script["latest"])):
+        choice = {**script, "mode": "engine", "installer": setup}
+    else:
+        choice = setup
+    if choice:
+        return choice
     latest = info.get("version") if not packaged and version_tuple(info.get("version")) else current
     return {"available": False, "latest": latest, "mode": None}
+
+
+# Engine updates of the desktop app. Reinstalling the app changes its signature on macOS (it is signed ad hoc), and macOS then asks
+# again for every permission it had. So a packaged engine stores a newer oq.py in the client's data folder, and runs it from then on;
+# the app itself is reinstalled only when a new engine needs a newer app (MIN_SHELL_VERSION).
+ENGINE_RESTART_CODE = 75  # the engine exits with it after an update: the desktop app (main.js) starts it again
+SHELL_RESTARTS_SINCE = "1.26.0"  # the first desktop app that restarts its engine on that code; older ones quit
+
+
+def shell_version():
+    """The version of the desktop app this engine runs in (main.js passes it), or None outside it or in an app too old to say."""
+    v = os.environ.get("OQ_SHELL_VERSION")
+    return v if is_packaged() and version_tuple(v) else None
+
+
+def shell_fits(needed, shell):
+    """Whether the desktop app `shell` can run an engine that needs `needed` (its MIN_SHELL_VERSION; none: any app that updates)."""
+    return bool(version_tuple(shell)) and not (version_tuple(needed) and is_newer(needed, shell))
+
+
+def engine_dir():
+    return data_dir() / "engine"
+
+
+def file_constant(text, name):
+    m = re.search(rf'^{name} = "([^"]+)"', text, re.M)
+    return m.group(1) if m else None
+
+
+def engine_log(message):
+    """Why the stored engine was not used: kept in its folder and shown in the app, never fatal."""
+    try:
+        engine_dir().mkdir(parents=True, exist_ok=True)
+        with (engine_dir() / "engine.log").open("a", encoding="utf-8") as f:
+            f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {message}\n")
+    except OSError:
+        pass
+    print(message, file=sys.stderr, flush=True)
+
+
+def stored_engine(bundled=VERSION, folder=None):
+    """The newer engine an update stored, if it can be trusted: (path, version), else None. It must be newer than the engine of the
+    app (a newer app makes it obsolete), and its file must still have the checksum and the version recorded when it was stored."""
+    folder = pathlib.Path(folder) if folder else engine_dir()
+    try:
+        meta = json.loads((folder / "engine.json").read_text(encoding="utf-8"))
+        data = (folder / "oq.py").read_bytes()
+    except (OSError, ValueError):
+        return None
+    version = str(meta.get("version") or "")
+    if not is_newer(version, bundled):
+        return None
+    if hashlib.sha256(data).hexdigest() != meta.get("sha256"):
+        engine_log(f"The stored engine {version} was changed since its update: the engine of the app ({bundled}) runs instead.")
+        return None
+    if file_constant(data.decode("utf-8", "replace"), "VERSION") != version:
+        return None
+    return folder / "oq.py", version
+
+
+def store_engine(data, version, folder=None):
+    """Keeps a verified oq.py as the engine of the next start. The file is written before its record, so that a stop in between
+    leaves a record that no longer matches, and the engine of the app runs."""
+    folder = pathlib.Path(folder) if folder else engine_dir()
+    folder.mkdir(parents=True, exist_ok=True)
+    tmp = folder / "oq.py.new"
+    tmp.write_bytes(data)
+    os.replace(str(tmp), str(folder / "oq.py"))
+    (folder / "engine.json").write_text(json.dumps({"version": version, "sha256": hashlib.sha256(data).hexdigest(), "stored_at": time.time()}), encoding="utf-8")
+
+
+def load_newest_engine(bundled=VERSION, folder=None):
+    """In the packaged app: the main() of the newer stored engine, loaded, or None to run this one. A stored engine that cannot be
+    loaded (a module the app lacks, a broken file) is set aside with its reason, and the engine of the app runs. While it loads,
+    OQ_ENGINE_LOADING is set, so that the stored copy never loads a stored copy in turn."""
+    if not is_packaged() or os.environ.get("OQ_ENGINE_LOADING"):
+        return None
+    found = stored_engine(bundled, folder)
+    if not found:
+        return None
+    path, version = found
+    os.environ["OQ_ENGINE_LOADING"] = version
+    try:
+        module = runpy.run_path(str(path), run_name="oq_engine")
+        entry = module["main"]
+        if module.get("VERSION") != version or not callable(entry):
+            raise ImportError("it does not define this version's main()")
+    except Exception as e:
+        engine_log(f"The updated engine {version} could not start ({type(e).__name__}: {e}): the engine of the app ({bundled}) runs instead.")
+        return None
+    finally:
+        os.environ.pop("OQ_ENGINE_LOADING", None)
+    return entry
+
+
+def engine_problem():
+    """The last reason the stored engine was not used, when it is still the one stored."""
+    try:
+        lines = (engine_dir() / "engine.log").read_text(encoding="utf-8").strip().splitlines()
+        stored = json.loads((engine_dir() / "engine.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    last = lines[-1] if lines else ""
+    return last[20:] if stored.get("version") and f" {stored['version']} " in last and is_newer(stored["version"], VERSION) else None
+
+
+def update_blocker(task, danus_alive, jobs_busy, backup_busy):
+    """Why the client cannot restart for an update now, or None. Between two tasks it can: the work resumes after the restart."""
+    if danus_alive:
+        return "A proof search is running. The update waits until it ends."
+    if task:
+        return "A task is under way. The update waits until it is done."
+    if jobs_busy:
+        return "An installation is under way. The update waits until it is done."
+    if backup_busy:
+        return "A backup is under way. The update waits until it is done."
+    return None
+
+
+def auto_updates_on(prefs):
+    """Engine updates install themselves unless their user turned this off (Accounts, Install updates automatically)."""
+    return (prefs or {}).get("auto_update", True) is not False
+
+
+def auto_update_due(prefs, state, blocker):
+    """Whether to install an update without asking: on unless its user turned it off, only an engine update (never the installer of
+    the app), and only when nothing is under way."""
+    # A stored engine that could not start is not installed again by itself: it would restart the app in a loop.
+    return bool(auto_updates_on(prefs) and state.get("available") and state.get("mode") == "engine" and not blocker and not state.get("engine_problem"))
 
 
 def update_path():
@@ -5768,7 +5920,9 @@ def read_update():
     minimum = d.get("min_version") if version_tuple(d.get("min_version")) else None
     return {"current": VERSION, "required": bool(minimum and is_newer(minimum, VERSION)), "min_version": minimum,
             "available": bool(d.get("available")), "latest": d.get("latest"), "mode": d.get("mode"), "checked_at": d.get("checked_at"),
-            "error": d.get("error"), "source": d.get("source"), "download_url": d.get("asset_url") or (f"{url}/#/client" if url else None), "packaged": is_packaged()}
+            "error": d.get("error"), "source": d.get("source"), "download_url": d.get("asset_url") or (f"{url}/#/client" if url else None), "packaged": is_packaged(),
+            "needs_app": d.get("needs_app"), "shell": shell_version(), "engine_problem": engine_problem() if is_packaged() else None,
+            "auto": auto_updates_on(load_prefs()), "restarts": is_packaged() and shell_fits(SHELL_RESTARTS_SINCE, shell_version())}
 
 
 def check_update(force=False):
@@ -5790,11 +5944,40 @@ def check_update(force=False):
         if force and failure:
             print(f"Update check failed: {failure}", file=sys.stderr) if not SINKS else say("The update check failed.")
     else:
-        result.update(evaluate_update(VERSION, info, is_packaged(), installer_system(), release))
+        result.update(engine_or_installer(evaluate_update(VERSION, info, is_packaged(), installer_system(), release, bool(shell_version())), url))
     result["min_version"] = (info or {}).get("min_version") or state.get("min_version")
     data_dir().mkdir(parents=True, exist_ok=True)
     update_path().write_text(json.dumps(result), encoding="utf-8")
     return read_update()
+
+
+def download_update(choice, url):
+    """The verified oq.py of `choice`: from its GitHub release, or from the platform with the checksum it published."""
+    if choice["source"] == "platform" and not safe_update_url(url):
+        raise Stop("Updates are only installed over a secure (https) connection.")
+    if choice["source"] == "github" and not valid_asset_url(choice["asset_url"]):
+        raise Stop("The update does not come from the expected address. Nothing was changed.")
+    try:
+        data = fetch_url(choice["asset_url"] if choice["source"] == "github" else f"{url}/api/client/oq.py")
+    except (OSError, ValueError) as e:
+        raise Stop(f"The update could not be downloaded: {e}")
+    return data, verify_client_file(data, {"version": choice["latest"], "script_sha256": choice["sha256"]}, VERSION)
+
+
+def engine_or_installer(choice, url):
+    """An engine update that needs a newer app than this one becomes the app's installer (read from the new engine itself). Offline,
+    the engine update stays offered: installing it checks again."""
+    if choice.get("mode") != "engine":
+        return {k: v for k, v in choice.items() if k != "installer"}
+    try:
+        data, _ = download_update(choice, url)
+    except Stop:
+        return {k: v for k, v in choice.items() if k != "installer"}
+    needed = file_constant(data.decode("utf-8"), "MIN_SHELL_VERSION")
+    if shell_fits(needed, shell_version()):
+        return {k: v for k, v in choice.items() if k != "installer"}
+    setup = choice.get("installer") or {"available": True, "latest": choice["latest"], "mode": "installer", "source": "platform"}
+    return {**setup, "needs_app": needed}
 
 
 def remember_required(minimum):
@@ -5830,7 +6013,10 @@ def verify_client_file(data, info, current):
 
 
 def apply_update():
-    if is_packaged():
+    """Installs the newest version: replaces oq.py, or, in the desktop app, stores the new engine beside it (store_engine).
+    Returns the new version, or None when there is none."""
+    packaged = is_packaged()
+    if packaged and not shell_version():
         raise Stop("Download the new version of the app from the platform.")
     if DanusRun().alive():
         raise Stop("Stop the proof search first.")
@@ -5839,19 +6025,24 @@ def apply_update():
         info = json.loads(fetch_url(f"{url}/api/client/info", 1024 * 1024).decode("utf-8")) if url else None
     except (OSError, ValueError):
         info = None
-    choice = evaluate_update(VERSION, info, False, installer_system(), fetch_release())
+    choice = evaluate_update(VERSION, info, packaged, installer_system(), fetch_release(), packaged)
     if not choice["available"]:
         check_update(force=True)
         return None
-    if choice["source"] == "platform" and not safe_update_url(url):
-        raise Stop("Updates are only installed over a secure (https) connection.")
-    if choice["source"] == "github" and not valid_asset_url(choice["asset_url"]):
-        raise Stop("The update does not come from the expected address. Nothing was changed.")
-    try:
-        data = fetch_url(choice["asset_url"] if choice["source"] == "github" else f"{url}/api/client/oq.py")
-    except (OSError, ValueError) as e:
-        raise Stop(f"The update could not be downloaded: {e}")
-    version = verify_client_file(data, {"version": choice["latest"], "script_sha256": choice["sha256"]}, VERSION)
+    if choice["mode"] == "installer":
+        raise Stop(f"Version {choice['latest']} is a new app: download it from the platform and install it.")
+    data, version = download_update(choice, url)
+    if packaged:
+        needed = file_constant(data.decode("utf-8"), "MIN_SHELL_VERSION")
+        if not shell_fits(needed, shell_version()):
+            check_update(force=True)
+            raise Stop(f"Version {version} needs version {needed} of the app: download the new app from the platform and install it.")
+        try:
+            store_engine(data, version)
+        except OSError as e:
+            raise Stop(f"The update could not be stored: {e}")
+        update_path().unlink(missing_ok=True)
+        return version
     target = pathlib.Path(__file__).resolve()
     tmp = target.with_name(target.name + ".new")
     try:
@@ -5867,6 +6058,57 @@ def apply_update():
         raise Stop(f"The client file could not be replaced: {e}")
     update_path().unlink(missing_ok=True) if sys.version_info >= (3, 8) else None
     return version
+
+
+UPDATE_PAUSE_WAIT = 15  # seconds for the work loop to stop between two tasks before an update
+
+
+def resume_path():
+    return engine_dir() / "resume.json"
+
+
+def install_update(service, port, token):
+    """The app's "Update now", and its automatic updates: pauses the work between two tasks, installs, and restarts. The work that was
+    running resumes after the restart; a task that starts meanwhile cancels the update, and the work goes on."""
+    blocker = update_blocker(dict(NOW), service.danus.alive(), any(v.get("running") for v in service.jobs.values()), bool(BACKUP_NOW["project"]))
+    if blocker:
+        raise Stop(blocker)
+    was_running, provider = service.running(), service.provider
+    if was_running:
+        service.stop()
+        service.thread.join(UPDATE_PAUSE_WAIT)
+        if service.running():  # it had just taken a task: it goes on with it
+            service.stop_flag.clear()
+            raise Stop("A task started meanwhile. The update waits until it is done.")
+    try:
+        version = apply_update()
+    except Exception:
+        if was_running:
+            service.start(provider)
+        raise
+    if not version:
+        if was_running:
+            service.start(provider)
+        return None
+    if was_running:
+        try:
+            engine_dir().mkdir(parents=True, exist_ok=True)
+            resume_path().write_text(json.dumps({"provider": provider, "at": time.time()}), encoding="utf-8")
+        except OSError:
+            pass
+    say(f"Version {version} is installed. The app restarts.")
+    threading.Thread(target=restart_app, args=(port, token), daemon=True).start()
+    return version
+
+
+def take_resume():
+    """The work an update interrupted, to start again (once, and only just after the update)."""
+    try:
+        d = json.loads(resume_path().read_text(encoding="utf-8"))
+        resume_path().unlink()
+    except (OSError, ValueError):
+        return None
+    return d if time.time() - float(d.get("at") or 0) < 600 else None
 
 
 def cmd_update(a):
@@ -6240,8 +6482,12 @@ def cmd_backup(a):
 
 
 def restart_app(port, token):
-    """Starts the new version on the same address, so that the open page reconnects."""
+    """Starts the new version on the same address, so that the open page reconnects. In the desktop app, the engine exits with
+    ENGINE_RESTART_CODE and the app starts it again (an app too old to do so quits, and is opened again by its user)."""
     time.sleep(0.4)
+    if is_packaged():
+        sys.stdout.flush()
+        os._exit(ENGINE_RESTART_CODE)
     os.environ["OQ_APP_TOKEN"] = token
     os.execv(sys.executable, [sys.executable, str(pathlib.Path(__file__).resolve()), "app", "--no-open", "--port", str(port)])
 
@@ -6430,7 +6676,7 @@ button.link{all:unset;cursor:pointer;color:var(--accent);font-weight:600}button.
 const T='__TOKEN__';const VIEWS=['home','work','limits','danus','backup','account'];let OP={},S=null,view=VIEWS.includes(location.hash.slice(1))?location.hash.slice(1):'home',draft=null,msg='',paint=0,R=null,O={},checking=false,updating=false,BD=null,CF={},connectErr='',connecting=false,pressing=false;
 const e=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const call=async(p,b={})=>{msg='';try{const r=await fetch(p,{method:'POST',headers:{'Content-Type':'application/json','X-OQ-Token':T},body:JSON.stringify(b)});const d=await r.json();if(!r.ok)msg=d.error||'Error';}catch{msg='The app is not responding.'}await load()};
-const load=async()=>{try{const r=await fetch('/api/state',{headers:{'X-OQ-Token':T}});S=await r.json();if(!draft)draft={...S.limits};render()}catch{document.getElementById('m').innerHTML='<div class=err>The app stopped. Close this window and open it again.</div>'}};
+const load=async()=>{try{const r=await fetch('/api/state',{headers:{'X-OQ-Token':T}});S=await r.json();if(!draft)draft={...S.limits};render()}catch{document.getElementById('m').innerHTML=updating?'<div class=note role=status>The new version is starting…</div>':'<div class=err>The app stopped. Close this window and open it again.</div>'}};
 const when=t=>{if(!t)return'';const d=new Date(t*1000);return d.toDateString()===new Date().toDateString()?d.toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'}):d.toLocaleString([],{weekday:'short',hour:'2-digit',minute:'2-digit'})};
 const meter=(l,v,max,txt,cap)=>{const p=max?Math.min(100,100*v/max):0;return`<div class=meter><header><b>${e(l)}</b><small>${e(txt)}</small></header><div class=bar role=img aria-label="${e(l)}: ${e(txt)}"><i class="${p>=100?'high':''}" style="width:${p}%"></i>${cap!=null?`<u style="left:${cap}%"></u>`:''}</div></div>`};
 const hero=()=>{if(!S.connected)return`<section class="panel hero hold"><span class=dot></span><div><b>Connect your account</b><span>Three short steps, no command needed.</span></div><button class="btn primary" data-go=account>Set up</button></section>`;
@@ -6448,7 +6694,11 @@ const usage=()=>{const l=S.limits,d=S.day;let h='<div class=tiles>';
  h+=tile('Computing time',fmtMin(d.seconds/60),l.minutes_per_day?'of '+fmtMin(l.minutes_per_day):'no cap',l.minutes_per_day?100*d.seconds/60/l.minutes_per_day:null,'');
  h+=tile('Tokens',big(d.tokens),l.tokens_per_day?'of '+big(l.tokens_per_day):'no cap',l.tokens_per_day?100*d.tokens/l.tokens_per_day:null,'');
  h+='</div>';if(!S.windows&&S.provider==='claude')h+='<p class=hint>Claude does not report how much of your plan is used: the daily caps apply, and work stops when Claude reports a limit. Keep usage credits off in your Claude settings to avoid extra charges.</p>';return h};
-const updateBanner=()=>{const u=S.update;if(!u?.available&&!u?.required)return'';if(!u.available)return`<section class="panel update" role=alert><div><b>Update required</b><span>The platform needs version ${e(u.min_version)} or later. You have version ${e(u.current)}. No work is done until you update.</span></div>${u.download_url?`<a class="btn primary" href="${e(u.download_url)}" target=_blank rel="noopener noreferrer">Get the update</a>`:''}</section>`;return`<section class="panel update"${u.required?' role=alert':''}><div><b>${u.required?'Update required: ':''}Version ${e(u.latest)} is available</b><span>You have version ${e(u.current)}.${u.required?' The platform no longer accepts it.':''}${u.mode==='installer'?' Download the new app.':S.running||S.danus_run?.active?' Stop the current work to update.':''}</span></div>${u.mode==='installer'?(u.download_url?`<a class="btn primary" href="${e(u.download_url)}" target=_blank rel="noopener noreferrer">Download</a>`:''):`<button class="btn primary" data-a=updateapply ${S.running||S.danus_run?.active||updating?'disabled':''}>${updating?'Updating…':'Update now'}</button>`}</section>`};
+// What keeps an update from restarting the client now (update_blocker in the engine): it is installed between two tasks, never during one.
+const updateWait=()=>S.danus_run?.active?'A proof search is running: the update waits until it ends.':S.current?'A task is under way: the update waits until it is done.':Object.values(S.jobs||{}).some(j=>j?.running)?'An installation is under way: the update waits until it is done.':S.backup?.current?'A backup is under way: the update waits until it is done.':'';
+const updateEffect=u=>u.mode==='engine'?(u.restarts?'The app restarts in a few seconds, and the work that was running resumes. Only its engine changes: the app is not reinstalled, so your computer does not ask again for its permissions.':'The app closes: open it again to use the new version. Only its engine changes: the app is not reinstalled.'):'The client restarts, and the work that was running resumes.';
+const updateBanner=()=>{const u=S.update;if(!u?.available&&!u?.required)return'';if(!u.available)return`<section class="panel update" role=alert><div><b>Update required</b><span>The platform needs version ${e(u.min_version)} or later. You have version ${e(u.current)}. No work is done until you update.</span></div>${u.download_url?`<a class="btn primary" href="${e(u.download_url)}" target=_blank rel="noopener noreferrer">Get the update</a>`:''}</section>`;const w=updateWait();return`<section class="panel update"${u.required?' role=alert':''}><div><b>${u.required?'Update required: ':''}Version ${e(u.latest)} is available</b><span>You have version ${e(u.current)}.${u.required?' The platform no longer accepts it.':''}${u.mode==='installer'?(u.needs_app?` It needs version ${e(u.needs_app)} of the app: download it and install it over this one. On a Mac, the new app asks again for its permissions.`:' Download the new app.'):u.engine_problem?' The last update could not start: '+e(u.engine_problem):w?' '+w+(u.auto&&u.mode==='engine'?' It then installs itself.':''):' '+updateEffect(u)}</span></div>${u.mode==='installer'?(u.download_url?`<a class="btn primary" href="${e(u.download_url)}" target=_blank rel="noopener noreferrer" title="Opens the download in your browser. Nothing changes until you install it.">Download</a>`:''):updateButton(u)}</section>`};
+const updateButton=u=>{const w=updateWait();return`<button class="btn primary" data-a=updateapply ${w||updating?'disabled':''} title="${e(w||'Installs version '+u.latest+'. '+updateEffect(u))}">${updating?'Updating…':'Update now'}</button>`};
 const versionBox=()=>{const u=S.update||{};const label=u.available?`Version ${u.latest} available`:u.error?'Check failed':u.checked_at?'Up to date':'Not checked yet';return`<small>Version ${e(S.version)}</small><small>${e(label)}</small><button data-a=updatecheck ${checking?'disabled':''}>${checking?'Checking…':'Check for updates'}</button><a href="https://github.com/LudovicPatey/projects" target=_blank rel="noopener noreferrer">Source code (AGPL-3.0)</a>`};
 const OUT={done:['Done','good'],failed:['Failed','bad'],released:['Handed back','warn']};
 const fmtSec=x=>x>=3600?fmtMin(x/60):x>=60?Math.round(x/60)+' min':Math.max(1,x|0)+' s';
@@ -6494,7 +6744,9 @@ const limits=()=>{const cur=preset(draft),codex=S.tools?.codex?.signed_in||S.pro
 <section class=panel><h2>Working hours</h2><label class=check>${sw('data-hall',!draft.hours,'All day')} <span><b>All day</b></span></label>${draft.hours?`<div class=hours><label class=f>From<select data-h=0>${hourOpts(h1)}</select></label><label class=f>Until<select data-h=1>${hourOpts(h2)}</select></label></div><p class=hint>Overnight works too, for example from 22:00 until 07:00.</p>`:''}</section>${saveBar()}`};
 const setupBox=()=>{const n=(draft||S.limits).kinds.length,l=preset(S.limits);return`<section class=panel><h2>This computer</h2><div class=row><div><b>Work</b><small>${n} kind${n===1?'':'s'} of work turned on</small></div><button class=btn data-go=work>Change</button></div><div class=row><div><b>Limits</b><small>${l==='custom'?'Custom':PRESETS[l][0]} · ${capText(S.limits.tasks_per_day)} tasks and ${S.limits.minutes_per_day?S.limits.minutes_per_day+' minutes':'no time cap'} a day${S.limits.hours?' · '+e(S.limits.hours.replace('-',':00 to '))+':00':''}</small></div><button class=btn data-go=limits>Change</button></div></section>`};
 const account=()=>{const t=n=>{const x=S.tools[n],j=S.jobs['install-'+n]?.running,g=S.jobs['login-'+n]?.running;return`<div class=row><div><b>${toolName(n)}</b><small>${x.installed?(x.signed_in?'Installed and signed in':'Installed, sign-in needed'):'Not installed'}${x.via_app?' · from Claude for Mac':''}</small></div>${!x.installed?`<button class=btn data-tool=install data-n=${n} ${j?'disabled':''}>${j?'Installing…':'Install'}</button>`:!x.signed_in?`<button class="btn primary" data-tool=login data-n=${n} ${g?'disabled':''}>${g?'Check your browser…':'Sign in'}</button>`:`<button class=btn data-use=${n} ${S.provider===n?'disabled':''}>${S.provider===n?'In use':'Use this'}</button>`}</div>`};
- return`<h1>Accounts</h1><p class=sub>The app uses your own AI account, on this computer.</p><section class=panel><h2>1. Choose your AI</h2>${t('claude')}${t('codex')}</section><section class=panel><h2>2. Connect to the platform</h2>${S.connected?`<div class=row><div><b>Connected</b><small>${e(S.url)}</small></div><button class="btn danger" data-a=disconnect>Disconnect</button></div>`:`<label class=f>Platform address<input type=text id=url data-c=url value="${e(CF.url??(S.url||'https://projects.ludovicpatey.com'))}"></label><label class=f>Personal key<small>Create it on your profile page on the platform, then paste it here.</small><input type=password id=key data-c=key autocomplete=off placeholder="ouk_…" value="${e(CF.key||'')}"></label>${connectErr||S.error?`<div class=err id=cerr role=alert>${e(connectErr||S.error)}</div>`:''}<button class="btn primary" data-a=connect ${connecting?'disabled':''}>${connecting?'Connecting…':'Connect'}</button>`}</section><section class=panel><h2>3. How AI use is paid</h2><p class=sub>For each AI, separately.</p>${[['claude','Claude'],['codex','ChatGPT']].map(([k,n])=>{const v=bill(k);return`<fieldset class=billing><legend>${n}</legend><label class=check><input type=radio name=billing-${k} data-billing="${k}:subscription" ${v==='subscription'?'checked':''}> <span><b>My subscription only</b> (recommended). ${n} API keys on this computer are ignored.</span></label><label class=check><input type=radio name=billing-${k} data-billing="${k}:api" ${v==='api'?'checked':''}> <span><b>Allow a paid API key.</b> The provider charges each use of ${n}.</span></label></fieldset>`}).join('')}<div class=note>If you turned on <b>usage credits</b> in your Claude settings, background work can spend them after your plan limit. Keep them off, or set a monthly cap.</div></section>`};
+ return`<h1>Accounts</h1><p class=sub>The app uses your own AI account, on this computer.</p><section class=panel><h2>1. Choose your AI</h2>${t('claude')}${t('codex')}</section><section class=panel><h2>2. Connect to the platform</h2>${S.connected?`<div class=row><div><b>Connected</b><small>${e(S.url)}</small></div><button class="btn danger" data-a=disconnect>Disconnect</button></div>`:`<label class=f>Platform address<input type=text id=url data-c=url value="${e(CF.url??(S.url||'https://projects.ludovicpatey.com'))}"></label><label class=f>Personal key<small>Create it on your profile page on the platform, then paste it here.</small><input type=password id=key data-c=key autocomplete=off placeholder="ouk_…" value="${e(CF.key||'')}"></label>${connectErr||S.error?`<div class=err id=cerr role=alert>${e(connectErr||S.error)}</div>`:''}<button class="btn primary" data-a=connect ${connecting?'disabled':''}>${connecting?'Connecting…':'Connect'}</button>`}</section><section class=panel><h2>3. How AI use is paid</h2><p class=sub>For each AI, separately.</p>${[['claude','Claude'],['codex','ChatGPT']].map(([k,n])=>{const v=bill(k);return`<fieldset class=billing><legend>${n}</legend><label class=check><input type=radio name=billing-${k} data-billing="${k}:subscription" ${v==='subscription'?'checked':''}> <span><b>My subscription only</b> (recommended). ${n} API keys on this computer are ignored.</span></label><label class=check><input type=radio name=billing-${k} data-billing="${k}:api" ${v==='api'?'checked':''}> <span><b>Allow a paid API key.</b> The provider charges each use of ${n}.</span></label></fieldset>`}).join('')}<div class=note>If you turned on <b>usage credits</b> in your Claude settings, background work can spend them after your plan limit. Keep them off, or set a monthly cap.</div></section>${updatesPanel()}`};
+// Updates: the version, its check, and whether the engine updates itself. The installer of the app is never run by itself.
+const updatesPanel=()=>{const u=S.update||{},engine=!!u.shell;const state=u.available?`Version ${u.latest} is available${u.mode==='installer'?(u.needs_app?': it needs the new app, to download and install.':': download the new app.'):'.'}`:u.error?u.error:u.checked_at?`Up to date. Checked ${when(u.checked_at)}.`:'Not checked yet.';return`<section class=panel><h2>4. Updates</h2><div class=row><div><b>Version ${e(S.version)}${engine&&u.shell!==S.version?` <span class="pill muted" title="The version of the app installed on this computer. Its engine updates without reinstalling it.">app ${e(u.shell)}</span>`:''}</b><small>${e(state)}</small></div><div class=actions>${u.available&&u.mode!=='installer'?updateButton(u):''}<button class=btn data-a=updatecheck ${checking?'disabled':''} title="Asks GitHub and the platform for a newer version. Nothing is installed.">${checking?'Checking…':'Check now'}</button></div></div>${engine?`<div class="row${u.auto?'':' off'}"><div><b>Install updates automatically</b><small>Updates of the engine install themselves, between two tasks and never during a proof search; the app restarts and the work resumes. A new version of the app itself is never installed by itself: you are asked to download it.</small></div><button class=toggle role=switch aria-checked=${!!u.auto} data-a=updateauto title="${u.auto?'Stop installing updates by themselves: the app then shows Update now':'Install engine updates by themselves when no work is under way'}" aria-label="Install updates automatically: ${u.auto?'on':'off'}">${u.auto?'On':'Off'}<i></i></button></div>`:''}${u.engine_problem?`<div class=err>${e(u.engine_problem)}</div>`:''}</section>`};
 const fmtMin=m=>{m=Math.round(m);return m>=60?`${Math.floor(m/60)} h ${String(m%60).padStart(2,'0')}`:`${m} min`};
 const runLabels={starting:['Starting','warn'],running:['Running','good'],finishing:['Finishing the round','good'],waiting:['Waiting for the reset','warn'],stopping:['Stopping','warn'],stopped:['Finished',''],failed:['Failed','bad'],cancelled:['Cancelled',''],interrupted:['Interrupted','warn']};
 // A run that waits for a usage limit to reset continues by itself: say when, that nothing is lost, and what the person need not do.
@@ -6542,7 +6794,7 @@ const backup=()=>{const b=S.backup,s=b.settings,j=S.jobs.backup;BD=BD||{...s};co
 // The page is drawn again every few seconds: a section the user opened stays open (each details element with data-keep is remembered).
 const OPEN=new Set();document.addEventListener('toggle',ev=>{const d=ev.target;if(d?.dataset?.keep){if(d.open)OPEN.add(d.dataset.keep);else OPEN.delete(d.dataset.keep)}},true);
 const render=()=>{if(pressing)return;const a=document.activeElement;if(a&&['INPUT','SELECT','TEXTAREA'].includes(a.tagName)&&view!=='home')return;for(const b of document.querySelectorAll('nav button')){b.classList.toggle('on',b.dataset.v===view);b.setAttribute('aria-current',b.dataset.v===view?'page':'false')}document.getElementById('ver').innerHTML=versionBox();const nd=document.getElementById('navdot');if(nd){nd.className=S.running&&S.allowed&&!S.stopping?'on':S.running?'hold':'';nd.title=S.running?(S.allowed?'Working':'On hold'):'Not running'}const m=document.getElementById('m');const sc=m.querySelector('.log')?.scrollTop;m.innerHTML=topbar()+(msg?`<div class=err role=alert>${e(msg)}</div>`:'')+{home,work,limits,danus,backup,account}[view]();if(sc)m.querySelector('.log').scrollTop=sc};
-document.addEventListener('click',ev=>{const b=ev.target.closest('button');if(!b)return;if(b.dataset.v||b.dataset.go){if(['work','limits'].includes(view)&&dirty()&&!confirm('Discard your unsaved changes?'))return;view=b.dataset.v||b.dataset.go;history.replaceState(null,'','#'+view);msg='';draft={...S.limits};MD=null;MO={};BD=null;return render()}if(b.dataset.pswitch){const q=S.projects.find(p=>p.id===+b.dataset.pswitch);return call('/api/project/pause',{project_id:q.id,paused:!q.paused})}if(b.dataset.tool)return call('/api/tool/'+b.dataset.tool,{tool:b.dataset.n});if(b.dataset.use)return call('/api/limits',{}).then(()=>call('/api/start',{provider:b.dataset.use}));const x=b.dataset.a;if(x==='start')call('/api/start',{provider:S.provider});if(x==='stop'){S.stopping=true;render();call('/api/stop')}if(x==='disconnect'&&confirm('Disconnect this computer?'))call('/api/disconnect');if(x==='connect'&&!connecting){CF={url:document.getElementById('url').value,key:document.getElementById('key').value};connecting=true;connectErr='';render();call('/api/connect',CF).then(()=>{connecting=false;if(msg){connectErr=msg;msg=''}else{CF={};connectErr=''}render();document.getElementById('cerr')?.scrollIntoView({block:'center'})})}if(x==='save')saveAll();if(x==='discard'){draft={...S.limits};MD=null;MO={};render()}if(x==='updatecheck'){checking=true;render();call('/api/update/check').finally(()=>{checking=false;render()})}if(x==='updateapply'&&confirm('Install version '+S.update.latest+' now? The client restarts.')){updating=true;render();call('/api/update/apply').finally(()=>{setTimeout(()=>{updating=false;load()},2500)})}if(x==='backupnow')call('/api/backup/run');if(x==='backupopen')call('/api/backup/open');if(x==='backupsave'){document.activeElement?.blur();call('/api/backup/settings',BD).then(()=>{if(!msg){BD=null;render()}})}if(x==='danus'){if(S.danus.engine==='claude'&&!S.danus.claude_accepted){if(!confirm(CLAUDE_WARNING))return;call('/api/danus/engine',{engine:'claude',accept:true}).then(()=>{if(!msg)call('/api/danus/setup')})}else call('/api/danus/setup')}if(x==='danusmode'){const m=S.danus.mode==='native'?'isolated':'native';if(m==='isolated'||confirm(NATIVE_WARNING))call('/api/danus/mode',{mode:m,accept:m==='native'})}if(x==='danusremoveiso'&&confirm('Remove the isolated machine and free its disk space?'))call('/api/danus/remove',{mode:'isolated'});if(x==='danusstop'&&confirm('Stop the proof search now? Its facts so far are kept.'))call('/api/danus/stop');if(x==='danusrun'){document.activeElement?.blur();const g=R.goal||'',b={project_id:R.project_id,prompt:R.prompt,minutes:R.minutes,stop_session:R.stop_session,stop_weekly:R.stop_weekly,on_limit:R.on_limit,workers:R.workers,finish_round:!!R.finish_round,task_id:g[0]==='t'?+g.slice(1):null,question_id:g[0]==='q'?+g.slice(1):null};if(R.on_limit==='resume'&&!R.minutes&&!confirm('This run continues after every reset until you stop it. Start it?'))return;call('/api/danus/run',b).then(()=>{if(!msg)O={}})}if(x==='danusremove'&&confirm('Remove the prover and its isolated machine?'))call('/api/danus/remove');if(x==='useadvice'){const a=danusAdvice(O[R.project_id]||{},R.goal,S.danus.engine);R.workers=a.workers;R.minutes=a.minutes;render()}});
+document.addEventListener('click',ev=>{const b=ev.target.closest('button');if(!b)return;if(b.dataset.v||b.dataset.go){if(['work','limits'].includes(view)&&dirty()&&!confirm('Discard your unsaved changes?'))return;view=b.dataset.v||b.dataset.go;history.replaceState(null,'','#'+view);msg='';draft={...S.limits};MD=null;MO={};BD=null;return render()}if(b.dataset.pswitch){const q=S.projects.find(p=>p.id===+b.dataset.pswitch);return call('/api/project/pause',{project_id:q.id,paused:!q.paused})}if(b.dataset.tool)return call('/api/tool/'+b.dataset.tool,{tool:b.dataset.n});if(b.dataset.use)return call('/api/limits',{}).then(()=>call('/api/start',{provider:b.dataset.use}));const x=b.dataset.a;if(x==='start')call('/api/start',{provider:S.provider});if(x==='stop'){S.stopping=true;render();call('/api/stop')}if(x==='disconnect'&&confirm('Disconnect this computer?'))call('/api/disconnect');if(x==='connect'&&!connecting){CF={url:document.getElementById('url').value,key:document.getElementById('key').value};connecting=true;connectErr='';render();call('/api/connect',CF).then(()=>{connecting=false;if(msg){connectErr=msg;msg=''}else{CF={};connectErr=''}render();document.getElementById('cerr')?.scrollIntoView({block:'center'})})}if(x==='save')saveAll();if(x==='discard'){draft={...S.limits};MD=null;MO={};render()}if(x==='updatecheck'){checking=true;render();call('/api/update/check').finally(()=>{checking=false;render()})}if(x==='updateapply'&&confirm('Install version '+S.update.latest+' now?\n\n'+updateEffect(S.update)+(S.update.mode==='engine'?' Your settings, accounts and projects are kept.':''))){updating=true;render();call('/api/update/apply').finally(()=>{if(msg){updating=false;render()}else setTimeout(()=>{updating=false;load()},6000)})}if(x==='updateauto')call('/api/update/auto',{on:!S.update.auto});if(x==='backupnow')call('/api/backup/run');if(x==='backupopen')call('/api/backup/open');if(x==='backupsave'){document.activeElement?.blur();call('/api/backup/settings',BD).then(()=>{if(!msg){BD=null;render()}})}if(x==='danus'){if(S.danus.engine==='claude'&&!S.danus.claude_accepted){if(!confirm(CLAUDE_WARNING))return;call('/api/danus/engine',{engine:'claude',accept:true}).then(()=>{if(!msg)call('/api/danus/setup')})}else call('/api/danus/setup')}if(x==='danusmode'){const m=S.danus.mode==='native'?'isolated':'native';if(m==='isolated'||confirm(NATIVE_WARNING))call('/api/danus/mode',{mode:m,accept:m==='native'})}if(x==='danusremoveiso'&&confirm('Remove the isolated machine and free its disk space?'))call('/api/danus/remove',{mode:'isolated'});if(x==='danusstop'&&confirm('Stop the proof search now? Its facts so far are kept.'))call('/api/danus/stop');if(x==='danusrun'){document.activeElement?.blur();const g=R.goal||'',b={project_id:R.project_id,prompt:R.prompt,minutes:R.minutes,stop_session:R.stop_session,stop_weekly:R.stop_weekly,on_limit:R.on_limit,workers:R.workers,finish_round:!!R.finish_round,task_id:g[0]==='t'?+g.slice(1):null,question_id:g[0]==='q'?+g.slice(1):null};if(R.on_limit==='resume'&&!R.minutes&&!confirm('This run continues after every reset until you stop it. Start it?'))return;call('/api/danus/run',b).then(()=>{if(!msg)O={}})}if(x==='danusremove'&&confirm('Remove the prover and its isolated machine?'))call('/api/danus/remove');if(x==='useadvice'){const a=danusAdvice(O[R.project_id]||{},R.goal,S.danus.engine);R.workers=a.workers;R.minutes=a.minutes;render()}});
 document.addEventListener('pointerdown',()=>{pressing=true});for(const n of ['pointerup','pointercancel'])document.addEventListener(n,()=>setTimeout(()=>{pressing=false},0));document.addEventListener('input',ev=>{const t=ev.target;if(t.dataset.c){CF[t.dataset.c]=t.value;connectErr=''}if(t.dataset.b&&BD){const k=t.dataset.b;BD[k]=k==='enabled'?t.checked:k==='folder'?t.value:+t.value;if(t.type==='checkbox'||t.tagName==='SELECT')t.blur()}if(t.dataset.l){draft[t.dataset.l]=t.type==='text'?t.value:+t.value;if(t.type==='range'){t.closest('label').firstChild.textContent=t.closest('label').firstChild.textContent.replace(/\d+%/,t.value+'%')}refreshBar()}if(t.dataset.k){draft.kinds=[...document.querySelectorAll('[data-k]')].filter(x=>x.checked).map(x=>x.dataset.k);t.blur();render()}if('danus'in t.dataset)draft.danus_enabled=t.checked;if(t.dataset.r&&R){const k=t.dataset.r;R[k]=k==='finish_round'?(t.checked?1:0):['goal','prompt','on_limit'].includes(k)?t.value:+t.value;if(['workers','minutes','on_limit','finish_round','stop_session','stop_weekly'].includes(k)&&R.preset!=='custom'){R.preset='custom';OPEN.add('danus-advanced');document.querySelectorAll('[data-rp]').forEach(x=>{x.checked=false;x.closest('.preset')?.classList.remove('on')})}if(k==='goal'&&R.preset!=='custom'){applyChoice(R.preset);t.blur();render()}if(k==='project_id'){R.goal='';t.blur();options();render()}const set=(i,v)=>{const x=document.getElementById(i);if(x)x.textContent=v};if(k==='workers')set('rw',t.value);if(k==='stop_session')set('rs',t.value);if(k==='stop_weekly')set('rk',t.value);const n=document.getElementById('runsum');if(n)n.innerHTML=runSummary(R.minutes?fmtMin(R.minutes):'no time limit');const ad=document.getElementById('adv');if(ad)ad.innerHTML=adviceBox()}});
 document.addEventListener('change',ev=>{const t=ev.target,d=t.dataset||{};if(d.rp&&R){applyChoice(d.rp);t.blur();render();return}if(d.pk){draft.procedures={...(draft.procedures||{}),[d.pk]:t.checked};t.blur();render()}if('autop'in d){draft.auto_procedures=t.checked;t.blur();render()}
  if(d.preset&&d.preset!=='custom'){Object.assign(draft,PRESETS[d.preset][2]);t.blur();render()}if(d.preset==='custom'){t.blur();document.querySelector('[data-l=tasks_per_day]')?.focus()}
@@ -6555,4 +6807,5 @@ load();setInterval(()=>{if(!document.hidden)load()},3000);
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    newer = load_newest_engine()  # the desktop app runs the engine its last update stored, when newer than its own
+    sys.exit(newer() if newer else main())

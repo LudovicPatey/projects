@@ -46,4 +46,21 @@ function startFailure(appPath, platform = process.platform) {
     + 'This removes the download mark from this app only. Then open the app again.';
 }
 
-module.exports = { prepareEngine, startFailure, marked };
+// The engine updates itself without reinstalling the app (a reinstall changes the app's signature, and macOS then asks again for
+// its permissions): it stores the new oq.py in its data folder and exits with this code, and the app starts it again.
+// Equal to ENGINE_RESTART_CODE in client/oq.py.
+const RESTART_CODE = 75;
+
+/** What the app does when its engine exits: start it again after an update (at most a few times a minute), else quit. */
+function afterEngineExit(code, { quitting = false, recent = [], now = Date.now() } = {}) {
+  if (quitting) return 'ignore';
+  if (code !== RESTART_CODE) return 'quit';
+  return recent.filter((t) => now - t < 60000).length >= 3 ? 'quit' : 'restart';
+}
+
+/** The engine's environment: the app's version tells it which updates the app can take (MIN_SHELL_VERSION in oq.py). */
+function engineEnv(env, version) {
+  return { ...env, OQ_SHELL_VERSION: version };
+}
+
+module.exports = { prepareEngine, startFailure, marked, RESTART_CODE, afterEngineExit, engineEnv };

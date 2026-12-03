@@ -16,7 +16,7 @@ COPY client/oq.py /work/client/oq.py
 COPY client/desktop/package.json client/desktop/package-lock.json /work/client/desktop/
 WORKDIR /work/client/desktop
 RUN npm ci --no-audit --no-fund
-COPY client/desktop/main.js client/desktop/build-engine.mjs /work/client/desktop/
+COPY client/desktop/main.js client/desktop/engine.js client/desktop/build-engine.mjs client/desktop/stdlib.mjs /work/client/desktop/
 COPY client/desktop/assets /work/client/desktop/assets
 
 # The engine (PyInstaller cannot build for Linux from a Mac), then the AppImage.

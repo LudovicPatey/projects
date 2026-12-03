@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 const TARGETS = {
-  linux: { file: 'open-questions-ai-linux.AppImage', sources: ['client/oq.py', 'client/desktop/main.js', 'client/desktop/build-engine.mjs', 'client/desktop/assets', 'client/desktop/linux/Dockerfile'] },
+  linux: { file: 'open-questions-ai-linux.AppImage', sources: ['client/oq.py', 'client/desktop/main.js', 'client/desktop/engine.js', 'client/desktop/build-engine.mjs', 'client/desktop/stdlib.mjs', 'client/desktop/assets', 'client/desktop/linux/Dockerfile'] },
 };
 const target = process.argv[2];
 const t = TARGETS[target];

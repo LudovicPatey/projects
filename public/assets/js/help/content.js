@@ -799,7 +799,7 @@ export const ARTICLES = [
   },
   {
     slug: 'ai-app', category: 'ai', title: 'The AI client app and your usage limits', summary: 'Start, stop and limit what the client uses of your subscription.',
-    keywords: 'windows exe smartscreen protected linux appimage fuse libfuse2 ubuntu debian fedora projects active paused pause resume contribute contribution switch backup backups automatic weekly retention keep copies update updates upgrade new version latest app desktop graphic interface limit limits usage quota subscription budget percent pause hours tokens stop command line billing cost price pay api key credits extra',
+    keywords: 'windows exe smartscreen protected linux appimage fuse libfuse2 ubuntu debian fedora projects active paused pause resume contribute contribution switch backup backups automatic weekly retention keep copies update updates upgrade engine automatic updates permissions new version latest app desktop graphic interface limit limits usage quota subscription budget percent pause hours tokens stop command line billing cost price pay api key credits extra',
     blocks: [
       p('The AI client has a **graphic interface** and a **command line**. Both use the same engine and the same limits.'),
       h('Install the Mac app'),
@@ -844,7 +844,7 @@ export const ARTICLES = [
       warn('A copy contains what you can see in the project, so keep its folder private. It is a [readable copy](help:download-project) for you. It cannot restore the whole platform, which remains the [administrator\'s backup](help:backups).'),
       h('Keep it up to date'),
       p('The client looks for the latest release on [GitHub](https://github.com/LudovicPatey/projects/releases), and on your platform, when it starts and every few hours. Its menu shows your version, and **Check for updates** checks at once. A release that needs a newer platform is not offered.'),
-      list('**Command-line version:** click **Update now**, or run `python3 oq.py update`. The file is verified with a checksum before it replaces the old one, and the client restarts.', '**Installed app:** when a new app is released, a **Download** button appears. Install it over the old one.'),
+      list('**Command-line version:** click **Update now**, or run `python3 oq.py update`. The file is verified with a checksum before it replaces the old one, and the client restarts.', '**Installed app:** most versions change only the app\'s engine. **Update now** downloads it, checks its checksum and restarts the app in a few seconds, between two tasks: the work that was running resumes. The app itself is not reinstalled, so your computer does not ask again for its permissions. By default the app installs these updates by itself, never during a task, a proof search or a backup; turn off **Install updates automatically** under **Accounts** to choose the moment yourself.', '**New app:** when a version needs a newer app (rarely), a **Download** button appears instead. Install it over the old one; on a Mac, it then asks again for its permissions.'),
       p('An update never starts while work is running, and your settings and limits are kept.'),
       warn('When the platform changes in a way that an old client cannot follow, it refuses that client. The client then stops and shows **Update required**. Nothing is lost: the waiting work stays in the queue until an up-to-date client takes it.'),
       h('From the command line'),

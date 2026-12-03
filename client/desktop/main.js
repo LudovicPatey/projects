@@ -3,9 +3,9 @@ const { app, BrowserWindow, Menu, Tray, nativeImage, shell } = require('electron
 const { spawn, spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
-const { prepareEngine, startFailure } = require('./engine.js');
+const { prepareEngine, startFailure, afterEngineExit, engineEnv } = require('./engine.js');
 
-let win = null; let tray = null; let engine = null; let pageUrl = null; let quitting = false;
+let win = null; let tray = null; let engine = null; let pageUrl = null; let quitting = false; const restarts = [];
 
 function engineCommand() {
   const packaged = path.join(process.resourcesPath || '', 'engine', process.platform === 'win32' ? 'oq.exe' : 'oq');
@@ -20,7 +20,7 @@ function engineCommand() {
 function startEngine() {
   return new Promise((resolve, reject) => {
     const [cmd, args] = engineCommand();
-    engine = spawn(cmd, args, { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true });
+    engine = spawn(cmd, args, { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true, env: engineEnv(process.env, app.getVersion()) });
     // Twenty seconds without the engine's address: it is stuck, and the user is told how to fix it rather than left waiting.
     const timer = setTimeout(() => { quitting = true; engine?.kill(); reject(new Error(startFailure(app.isPackaged ? path.resolve(process.resourcesPath, '..', '..') : app.getAppPath()))); }, 20000);
     engine.stdout.on('data', (d) => {
@@ -28,8 +28,24 @@ function startEngine() {
       if (m) { clearTimeout(timer); resolve(m[1]); }
     });
     engine.on('error', reject);
-    engine.on('exit', () => { engine = null; if (!quitting) app.quit(); });
+    engine.on('exit', (code) => {
+      engine = null;
+      const next = afterEngineExit(code, { quitting, recent: restarts });
+      if (next === 'restart') { restarts.push(Date.now()); restartEngine(); } else if (next === 'quit') app.quit();
+    });
   });
+}
+
+// After an engine update: the new engine starts, and the window opens its new address.
+async function restartEngine() {
+  try {
+    pageUrl = await startEngine();
+    if (win) win.loadURL(pageUrl);
+  } catch (e) {
+    const { dialog } = require('electron');
+    dialog.showErrorBox('Open Questions AI', e.message);
+    quitting = true; app.quit();
+  }
 }
 
 function showWindow() {
@@ -38,9 +54,8 @@ function showWindow() {
     width: 1040, height: 760, minWidth: 420, minHeight: 520, title: 'Open Questions AI', autoHideMenuBar: true,
     webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true, webviewTag: false },
   });
-  const origin = new URL(pageUrl).origin;
   win.webContents.setWindowOpenHandler(({ url }) => { if (/^https:\/\//.test(url)) shell.openExternal(url); return { action: 'deny' }; });
-  win.webContents.on('will-navigate', (e, url) => { if (new URL(url).origin !== origin) e.preventDefault(); });
+  win.webContents.on('will-navigate', (e, url) => { if (new URL(url).origin !== new URL(pageUrl).origin) e.preventDefault(); }); // the engine's address changes when it restarts
   win.on('close', (e) => { if (!quitting) { e.preventDefault(); win.hide(); } }); // keeps working from the menu-bar icon
   win.on('closed', () => { win = null; });
   win.loadURL(pageUrl);
