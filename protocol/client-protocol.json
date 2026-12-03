@@ -1,7 +1,7 @@
 {
  "min_version": "1.0.0",
- "client_version": "1.26.4",
- "fingerprint": "11794b7eaaca8de3bb2e546b0228e9d642b995f06581bb090763cfa7535f8905",
+ "client_version": "1.26.5",
+ "fingerprint": "6e5481fb65f030e5926de77b9610547a3a60425b4b6d98a20abe3aae768d87f9",
  "routes": [
   "GET /api/ai/procedures AiTaskController::procedures",
   "GET /api/audit/traces AuditController::traces",
@@ -404,7 +404,7 @@
   "Instructions::strategyContext": "814f177f02a3e0b1491c657140c3f15357aad83965e142333aa9ab10e465991d",
   "Instructions::subQuestions": "0c5c7f496983f0708d6eaa9944727e09b453b411d977b1c5bd3c7d5d4497f2b0",
   "Journal::PARENT": "b5a2c8558804a4066d52b6bf2b6dd9b728a284824b95b0690cac2b36aa85f3aa",
-  "Journal::QUIET": "d0cdadfdd8d384f97f35b5d69aebfb7ed5ae2cc2513b0d593101bb804f58f75b",
+  "Journal::QUIET": "0b99ec44e5c262a08623f2fdeec3b35e0e157f466c3e5de591f0f282516e19e7",
   "Journal::SECRET": "b4a477f347b3eb9c4376e0b325c3b3865fdcbd0242e09c294191f93839c93120",
   "Journal::SKIP_TABLES": "ef9140fe25f429af2cf64895e7ff52e628c329c715b2bc3bc997e53b93d2d354",
   "Journal::clean": "bfe2c2eb92d0848b882dc39cb224e3ba7fb4c6a593fff4313ee8280a1e14fd6b",
@@ -420,7 +420,7 @@
   "LatexExport::TEXT_UNICODE": "4117101c8a8a77f907124c69601e2d6827ae6fbbebf3bc6f0468dc5f4e4c081a",
   "LatexExport::UNICODE": "969752ddd894946eee8e3be634600691c5f404eb29de2541bf40a1d5dd7830d0",
   "LatexExport::bibText": "4265173ce40c378dfeaa54a5b56fc4f000741855197eb9525a0ba54762ac127f",
-  "LatexExport::build": "4d505c27d36d018850f5f5948e2d359fbdee4a3f48951a04cbf280af12f55d82",
+  "LatexExport::build": "70871100334b6ddbb7b37d9ccceb8b2318cf561d7b682e33a2f5c6f82314a283",
   "LatexExport::closure": "e347ed1e931430a1dfc6ad404476a934a80e5bb3334e08cba2ae81ccdc5f2286",
   "LatexExport::count": "46b2fc529dbdf446123cfb43a373499010b5f522d91f411b40d20b3f36d2eb56",
   "LatexExport::html": "33967f7a76a0367cbc22911f45cd8a51998a822b347b0eeeafdd5992d0406707",
@@ -429,7 +429,8 @@
   "LatexExport::node": "db2d656d6596c304dcd516de82c802045f448ba308239b575f88d4213c691818",
   "LatexExport::nodes": "cb351d690dfb5942047d4c9a33ac3be6e29c40641946d872d7d2d6d8059130d2",
   "LatexExport::problem": "40ad8513a0900159ba1299c18410ee344b01fc4b9a39a06aafeeb1c033153ac9",
-  "LatexExport::statement": "856a9fb63600459c6872f00ae4bcca68ee47aaeebb3bc08735fc2a4a545ab450",
+  "LatexExport::proof": "cdb38fc15f20d7290bf4efb9fa483accf82a25cd6f6feb01ce35a29eaf8cbf69",
+  "LatexExport::statement": "20fb886f44b110422da622b3cb1cc3dc882004bd741fb1ce58a01415ab47e5bc",
   "LatexExport::text": "8aca90fe1104cf93272ad366a8a271ae45997dd3f8bccddba396192aee6c0a71",
   "ModelOrder::CLAUDE_TIERS": "39e34628b01b2c1ff2580fec6c25a71a81ca5fd11c53df4da6bbd6fe3b42f67f",
   "ModelOrder::atLeast": "d82efbf0a2c4ae3db584365616703f6bc4441c79c260f29a8cc7905d93813580",
@@ -2599,6 +2600,19 @@
     "+AuditController::key",
     "+AuditController::traces",
     "+Auth::audit"
+   ]
+  },
+  {
+   "date": "2026-12-03",
+   "decision": "compatible",
+   "client_version": "1.26.5",
+   "min_version": "1.0.0",
+   "note": "The LaTeX task still sends main.tex and refs.bib to compile, with the accepted proof when the fact's own has a flaw; chat and Mail read markers are not used by clients.",
+   "changed": [
+    "Journal::QUIET",
+    "LatexExport::build",
+    "LatexExport::statement",
+    "+LatexExport::proof"
    ]
   }
  ]

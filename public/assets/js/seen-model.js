@@ -12,13 +12,16 @@ export function lastOwn(messages, isMine) {
 }
 
 /**
- * Who of `readers` has seen `message`. In the live chat a reader saw every message up to `last_read_id`; in Mail, every message
- * written before they last opened the conversation (`seen_at`).
+ * Who of `readers` has seen `message`. In the live chat a reader saw every message up to `last_read_id`; in Mail, every message up to
+ * the last one they fetched (`seen_message_id`). A Mail read recorded before that has only its time (`seen_at`): it covers the messages
+ * written strictly before, since one written in the same second may have come after the read (audit of 3 December).
  * @returns {string[]} their names, in the order given
  */
 export function seenBy(message, readers) {
   if (!message) return [];
-  return readers.filter((r) => (r.last_read_id !== undefined ? r.last_read_id >= message.id : !!r.seen_at && r.seen_at >= message.created_at)).map((r) => r.name);
+  const saw = (r) => (r.last_read_id !== undefined ? r.last_read_id >= message.id
+    : r.seen_message_id != null ? r.seen_message_id >= message.id : !!r.seen_at && r.seen_at > message.created_at);
+  return readers.filter(saw).map((r) => r.name);
 }
 
 /**

@@ -441,7 +441,7 @@ final class FactController
         return $v['statement_verdict'] === 'false' || ($v['statement_verdict'] === null && $v['verdict'] === 'incorrect');
     }
 
-    private static function sameModel(array $f, ?string $model): bool
+    public static function sameModel(array $f, ?string $model): bool
     {
         return (string)$f['ai_model'] !== '' && mb_strtolower(trim((string)$f['ai_model'])) === mb_strtolower(trim((string)$model));
     }

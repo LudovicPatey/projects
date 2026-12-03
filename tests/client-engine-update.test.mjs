@@ -164,6 +164,28 @@ out([f is None, 'OQ_ENGINE_LOADING' in os.environ, st['engine_problem'], m.auto_
   assert.match(fs.readFileSync(path.join(dir, 'engine', 'engine.log'), 'utf8'), /module_this_app_lacks/);
 });
 
+// Audit of 3 December: once a stored engine had failed to start, its line in the log blocked every later automatic update, a working
+// release included, until someone cleared the log by hand.
+test('a stored engine that failed stays blocked, but a later release installs itself', () => {
+  const dir = fs.mkdtempSync(path.join(tmp, 'failed-then-newer-'));
+  const v = bump(VERSION); const later = bump(VERSION, 2);
+  const data = Buffer.from(`import module_this_app_lacks\nVERSION = "${v}"\ndef main(argv=None):\n    return 0\n`);
+  fs.mkdirSync(path.join(dir, 'engine'));
+  fs.writeFileSync(path.join(dir, 'engine', 'oq.py'), data);
+  fs.writeFileSync(path.join(dir, 'engine', 'engine.json'), JSON.stringify({ version: v, sha256: sha(data) }));
+  const offer = (latest) => `json.dump({"current": m.VERSION, "available": True, "latest": "${latest}", "mode": "engine", "checked_at": __import__("time").time()}, open(m.update_path(), "w"))`;
+  const { value } = py(`m.load_newest_engine()
+on = {'auto_update': True}
+${offer(v)}
+same = m.auto_update_due(on, m.read_update(), None)
+${offer(later)}
+st = m.read_update()
+out([same, m.auto_update_due(on, st, None), st['engine_problem']])`, { dir });
+  assert.equal(value[0], false, 'the build that failed is not installed again by itself');
+  assert.equal(value[1], true, 'a later release is');
+  assert.match(value[2], /could not start/, 'and the reason stays shown');
+});
+
 test('the recursion guard: a stored engine never loads a stored engine in turn, and nothing runs outside the packaged app', () => {
   const dir = fs.mkdtempSync(path.join(tmp, 'guard-'));
   const v = bump(VERSION);

@@ -77,6 +77,9 @@ final class LatexExport
         [$in, $params] = Db::in($ids);
         $rev = [];
         foreach (Db::all("SELECT r.fact_id, r.revision_no, r.statement_html, r.proof_html, r.external_refs_json FROM fact_revisions r JOIN facts f ON f.id = r.fact_id AND r.revision_no = f.current_revision WHERE r.fact_id IN $in", $params) as $r) $rev[(int)$r['fact_id']] = $r;
+        // The proof each fact is printed with, and how that proof was checked.
+        $proofs = [];
+        foreach ($ids as $id) if ($byId[$id]['basis'] !== 'cited') $proofs[$id] = self::proof($id, $byId[$id], $rev[$id]);
         $kinds = [];
         foreach ($ids as $id) $kinds[$id] = isset(self::ENVS[$byId[$id]['display_kind']]) ? $byId[$id]['display_kind'] : 'lemma';
 
@@ -103,7 +106,7 @@ final class LatexExport
 
         // The names a text gives the other facts of the document ("lem:full-match-gives-left-match", "Lemma 2.4", "fact 1484") become references.
         self::$names = [];
-        foreach ($ids as $id) foreach (FactRefs::resolve($pid, $id, [Sanitizer::toText((string)$rev[$id]['statement_html']), Sanitizer::toText((string)$rev[$id]['proof_html'])]) as $x) {
+        foreach ($ids as $id) foreach (FactRefs::resolve($pid, $id, [Sanitizer::toText((string)$rev[$id]['statement_html']), Sanitizer::toText($proofs[$id]['html'] ?? (string)$rev[$id]['proof_html'])]) as $x) {
             if (isset($kinds[$x['fact_id']])) self::$names[$x['text']] = self::ENVS[$kinds[$x['fact_id']]] . '~\ref{fact' . $x['fact_id'] . '}';
         }
         foreach ($ids as $id) self::$names['fact ' . $id] = self::$names['Fact ' . $id] = self::ENVS[$kinds[$id]] . '~\ref{fact' . $id . '}';
@@ -114,7 +117,7 @@ final class LatexExport
             $definitions[$d['symbol']][$d['meaning']][] = $id;
         }
 
-        $models = array_values(array_unique(array_filter(array_map(fn($id) => $byId[$id]['ai_model'], $ids))));
+        $models = array_values(array_unique(array_filter(array_merge(array_map(fn($id) => $byId[$id]['ai_model'], $ids), array_column($proofs, 'ai_model')))));
         $main = $byId[$fid];
         $proved = count(array_filter($ids, fn($id) => $byId[$id]['basis'] !== 'cited'));
         $cited = count($ids) - $proved;
@@ -152,7 +155,7 @@ final class LatexExport
             foreach ($ids as $id) if ($byId[$id]['basis'] === 'cited') $tex .= self::statement($id, $byId[$id], $kinds[$id], $rev[$id], $byId, $kinds, $cites[$id] ?? [], $base, $pid);
         }
         $tex .= "\\section{Proofs}\n\n";
-        foreach ($ids as $id) if ($byId[$id]['basis'] !== 'cited') $tex .= self::statement($id, $byId[$id], $kinds[$id], $rev[$id], $byId, $kinds, $cites[$id] ?? [], $base, $pid);
+        foreach ($ids as $id) if ($byId[$id]['basis'] !== 'cited') $tex .= self::statement($id, $byId[$id], $kinds[$id], $rev[$id], $byId, $kinds, $cites[$id] ?? [], $base, $pid, $proofs[$id]);
         $bibText = implode("\n\n", array_merge(array_values($bib), array_values($docs)));
         if ($bibText !== '') $tex .= "\\bibliographystyle{plain}\n\\bibliography{refs}\n\n";
         $tex .= "\\end{document}\n";
@@ -161,7 +164,24 @@ final class LatexExport
         return ['tex' => $tex, 'bib' => $bibText, 'title' => (string)$main['title'], 'facts' => $ids, 'models' => $models, 'sha256' => hash('sha256', $tex . "\0" . $bibText)];
     }
 
-    private static function statement(int $id, array $f, string $kind, array $rev, array $byId, array $kinds, array $cites, string $base, int $pid): string
+    /**
+     * The proof a fact is printed with, and how it was checked. Its own proof, unless a review found a flaw in it and another proof was
+     * accepted on its own (FactController::acceptedOtherProof): the fact is then checked through that proof, which is printed with its
+     * own check. Audit of 3 December: the flawed proof was printed under "Checked by a member of the project".
+     * @return array{html: string, checked: string, ai_model: ?string}
+     */
+    public static function proof(int $id, array $f, array $rev): array
+    {
+        $other = FactController::acceptedOtherProof($id, (int)$rev['revision_no']);
+        if (!$other) return ['html' => (string)$rev['proof_html'], 'checked' => self::CHECKED[$f['status']] ?? 'reviewed as correct', 'ai_model' => null];
+        $rows = Db::all("SELECT reviewer_kind, ai_model FROM fact_proof_reviews WHERE proof_id = ? AND verdict = 'correct'", [$other['id']]);
+        $human = (bool)array_filter($rows, fn($v) => $v['reviewer_kind'] === 'human');
+        $ai = (bool)array_filter($rows, fn($v) => $v['reviewer_kind'] !== 'human' && !FactController::sameModel(['ai_model' => (string)$other['ai_model']], $v['ai_model']));
+        $checked = $human && $ai ? self::CHECKED['double_checked'] : ($human ? self::CHECKED['human_checked'] : self::CHECKED['ai_checked']);
+        return ['html' => $other['body_html'], 'checked' => $checked . '; this proof replaces the one first given, in which a review found a flaw', 'ai_model' => $other['ai_model'] ?: null];
+    }
+
+    private static function statement(int $id, array $f, string $kind, array $rev, array $byId, array $kinds, array $cites, string $base, int $pid, ?array $proof = null): string
     {
         $refs = array_map(fn($c) => '\cite' . ($c['page'] ? '[p.~' . (int)$c['page'] . ']' : '') . '{' . $c['key'] . '}', $cites);
         if ($f['basis'] === 'cited' && !$refs) {
@@ -173,8 +193,9 @@ final class LatexExport
             . self::html((string)$rev['statement_html'], $byId, $kinds) . "\n\\end{" . $kind . "}\n";
         $link = $base !== '' ? '\href{' . str_replace(['#', '%'], ['\#', '\%'], $base) . '/\#/p/' . $pid . '/facts/' . $id . '}{fact ' . $id . '}' : 'fact ' . $id;
         if ($f['basis'] === 'cited') return $out . '\noindent\emph{Cited without proof; in the project: ' . $link . ".}\n\n";
-        if (trim(strip_tags((string)$rev['proof_html'])) !== '') $out .= "\\begin{proof}\n" . self::html((string)$rev['proof_html'], $byId, $kinds) . "\n\\end{proof}\n";
-        return $out . '\noindent\emph{' . ucfirst(self::CHECKED[$f['status']] ?? 'reviewed as correct') . '; in the project: ' . $link . ".}\n\n";
+        $proof ??= ['html' => (string)$rev['proof_html'], 'checked' => self::CHECKED[$f['status']] ?? 'reviewed as correct'];
+        if (trim(strip_tags($proof['html'])) !== '') $out .= "\\begin{proof}\n" . self::html($proof['html'], $byId, $kinds) . "\n\\end{proof}\n";
+        return $out . '\noindent\emph{' . ucfirst($proof['checked']) . '; in the project: ' . $link . ".}\n\n";
     }
 
     private static function count(int $n, string $what): string { return $n . ' ' . $what . ($n === 1 ? '' : 's'); }

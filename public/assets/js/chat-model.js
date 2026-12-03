@@ -27,3 +27,18 @@ export const COPY_COUNTS = [10, 30, 100, 200];
 export function copyDefaults(direct, title) {
   return { subject: direct ? `Chat with ${title}` : 'From the project chat', count: 30 };
 }
+
+/**
+ * Messages merged by id, in the order of their ids: a message both sent here and brought by a poll appears once, in its place.
+ * Audit of 3 December: the poll asked for what came after the last message shown, the one just sent, and skipped an earlier one.
+ */
+export function mergeMessages(list, incoming) {
+  const byId = new Map(list.map((m) => [m.id, m]));
+  for (const m of incoming) byId.set(m.id, m);
+  return [...byId.values()].sort((a, b) => a.id - b.id);
+}
+
+/** The highest id among messages, at least `start`: where the next poll of a room starts. */
+export function lastFetched(messages, start = 0) {
+  return messages.reduce((n, m) => Math.max(n, m.id), start);
+}

@@ -83,6 +83,32 @@ test('the source proves each dependency before it is used, and cites other works
   assert.equal((await app.call(ann, 'GET', `/api/documents/${doc.id}`)).data.versions.length, 2);
 });
 
+// Audit of 3 December: a fact whose own proof a reviewer found a gap in, and whose other proof a member accepted, counts as checked;
+// the export printed the flawed proof under "Checked by a member of the project", and left out the accepted one.
+test('a fact checked through another proof is exported with that proof, and its own check, also as a dependency', async () => {
+  const made = await app.call(key, 'POST', `/api/projects/${pid}/facts/batch`, { format: 'native', ai_model: 'claude-opus-5-5', facts: [
+    { ref: 'g', title: 'Gap lemma', kind: 'lemma', labels: ['conclusion'], method: 'deduced', statement_text: 'Every $Y$ is low.', proof_text: 'FLAWED ARGUMENT by compactness.' }] });
+  const g = made.data.created[0].id;
+  const top = (await app.call(key, 'POST', `/api/projects/${pid}/facts/batch`, { format: 'native', ai_model: 'claude-opus-5-5', facts: [
+    { ref: 't', title: 'Top theorem', kind: 'theorem', labels: ['conclusion'], method: 'deduced', statement_text: 'Every $Z$ is low.', proof_text: `From @{fact:${g}}.`, depends_on: [g] }] })).data.created[0].id;
+  assert.equal((await app.call(ann, 'POST', `/api/facts/${g}/reviews`, { verdict: 'gap', statement: 'true', body_text: 'Compactness does not apply.' })).status, 201);
+  const alt = await app.call(key, 'POST', `/api/facts/${g}/proofs`, { body_text: 'REPAIRED ARGUMENT by a priority construction.', ai_model: 'gpt-5.6-sol' });
+  assert.ok(alt.status < 300, JSON.stringify(alt.data));
+  const altId = alt.data.proofs.at(-1).id;
+  assert.equal((await app.call(ann, 'POST', `/api/fact-proofs/${altId}/reviews`, { verdict: 'correct' })).status, 201);
+  assert.equal((await app.call(key, 'POST', `/api/facts/${top}/reviews`, { verdict: 'correct', body_text: 'Checked.', ai_model: 'gpt-5.6-sol' })).status, 201);
+  for (const id of [g, top]) {
+    assert.equal((await ask(id)).status, 201);
+    const t = await claim();
+    const tex = t.context.latex.files['main.tex'];
+    await app.call(key, 'POST', `/api/ai/tasks/${t.id}/fail`, { lease: t.lease, error: 'test', final: true });
+    assert.ok(tex.includes('REPAIRED ARGUMENT'), 'the accepted proof');
+    assert.ok(!tex.includes('FLAWED ARGUMENT'), 'not the proof with a gap');
+    const i = tex.indexOf(`\\label{fact${g}}`);
+    assert.match(tex.slice(i, tex.indexOf('in the project', i)), /Checked by a member of the project/);
+  }
+});
+
 test('rich text becomes LaTeX: formulas kept, the rest escaped', () => {
   const run = (html) => execFileSync('php', ['-r', 'spl_autoload_register(function ($c) { $f = "src/" . str_replace(["App\\\\Controllers\\\\", "App\\\\"], ["Controllers/", ""], $c) . ".php"; if (is_file($f)) require $f; }); echo App\\LatexExport::html($argv[1]);', html], { encoding: 'utf8' });
   assert.equal(run('<p>Let $a_{**}$ and \\(x^*\\) with <em>care</em>: 5\\$ &amp; $$\\sum_i x_i$$</p>'), 'Let $a_{**}$ and \\(x^*\\) with \\emph{care}: 5\\$ \\& $$\\sum_i x_i$$');

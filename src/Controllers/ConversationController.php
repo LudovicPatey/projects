@@ -109,10 +109,16 @@ final class ConversationController
         if (!Auth::isClient()) {
             $now = Db::now();
             Db::update('conversation_participants', ['last_read_at' => $now, 'seen_at' => $now], 'conversation_id = :c AND user_id = :u', ['c' => $c['id'], 'u' => $me]);
+            // Seen: the messages this person was just given, by the last one's id, never back. A message written in the same second,
+            // after this read, is not among them (audit of 3 December: "Seen" compared seconds).
+            $last = $c['messages'] ? max(array_map(fn($m) => (int)$m['id'], $c['messages'])) : 0;
+            if ($last) Db::run('UPDATE conversation_participants SET seen_message_id = ? WHERE conversation_id = ? AND user_id = ? AND (seen_message_id IS NULL OR seen_message_id < ?)', [$last, $c['id'], $me, $last]);
         }
-        // Who has seen what: the others, with the last time they opened it. Marking a conversation unread does not take this back.
-        $c['seen'] = array_map(fn($x) => ['user_id' => (int)$x['id'], 'name' => $x['name'], 'kind' => $x['kind'], 'seen_at' => $x['seen_at']],
-            Db::all('SELECT u.id, u.name, u.kind, cp.seen_at FROM conversation_participants cp JOIN users u ON u.id = cp.user_id
+        // Who has seen what: the others, with the last message they fetched (and, for reads older than that, the time they opened it).
+        // Marking a conversation unread does not take this back.
+        $c['seen'] = array_map(fn($x) => ['user_id' => (int)$x['id'], 'name' => $x['name'], 'kind' => $x['kind'], 'seen_at' => $x['seen_at'],
+            'seen_message_id' => $x['seen_message_id'] !== null ? (int)$x['seen_message_id'] : null],
+            Db::all('SELECT u.id, u.name, u.kind, cp.seen_at, cp.seen_message_id FROM conversation_participants cp JOIN users u ON u.id = cp.user_id
                      WHERE cp.conversation_id = ? AND cp.user_id <> ? AND cp.seen_at IS NOT NULL ORDER BY u.name', [$c['id'], $me]));
         Response::json($c);
     }

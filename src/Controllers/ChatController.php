@@ -26,24 +26,30 @@ final class ChatController
     public const ROOM = 'project';
     private const PAGE = 60;      // messages per request
     private const MAX_TEXT = 4000;
+    private const CHANGE_OVERLAP = 5; // seconds of changes a poll asks for again
 
     /** Messages of a room after "after", or the last ones; with "read", they count as read. Also every room with its unread count. */
     public static function show(Request $r): never
     {
         $pid = self::access($r);
         $room = self::room($pid, (string)($r->query['room'] ?? self::ROOM));
+        $now = Db::now(); // before reading: what changes from now on comes in the next poll
         $after = (int)($r->query['after'] ?? 0);
         $before = (int)($r->query['before'] ?? 0);
         $rows = $after
             ? Db::all('SELECT * FROM chat_messages WHERE project_id = ? AND room = ? AND id > ? ORDER BY id LIMIT ' . self::PAGE, [$pid, $room, $after])
             : array_reverse(Db::all('SELECT * FROM chat_messages WHERE project_id = ? AND room = ?' . ($before ? ' AND id < ' . $before : '') . ' ORDER BY id DESC LIMIT ' . self::PAGE, [$pid, $room]));
-        // An edit or a removal changes a message already shown: the interface reloads those it has, by the time of their change.
+        // An edit or a removal changes a message already shown: the interface reloads those it has, by the time of their change. Times
+        // have one-second steps, and a change can be written a moment after its time was taken: the window reaches CHANGE_OVERLAP
+        // seconds before the previous poll, so a change may come twice (the interface merges it by id) but is never missed.
+        // Audit of 3 December: changes strictly after the previous poll's second were asked for, and one made in that second was lost.
         $since = (string)($r->query['since'] ?? '');
-        $changed = $since !== '' ? Db::all('SELECT * FROM chat_messages WHERE project_id = ? AND room = ? AND ((deleted_at IS NOT NULL AND deleted_at > ?) OR (edited_at IS NOT NULL AND edited_at > ?))', [$pid, $room, $since, $since]) : [];
+        $from = preg_match('/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/', $since) ? gmdate('Y-m-d H:i:s', (int)strtotime($since . ' UTC') - self::CHANGE_OVERLAP) : null;
+        $changed = $from !== null ? Db::all('SELECT * FROM chat_messages WHERE project_id = ? AND room = ? AND ((deleted_at IS NOT NULL AND deleted_at >= ?) OR (edited_at IS NOT NULL AND edited_at >= ?))', [$pid, $room, $from, $from]) : [];
         $last = $rows ? (int)end($rows)['id'] : 0;
         if (($r->query['read'] ?? '') === '1' && $last) self::markRead($pid, $room, $last);
         Response::json(['room' => $room, 'messages' => array_map([self::class, 'present'], $rows), 'changed' => array_map([self::class, 'present'], $changed),
-            'more' => !$after && count($rows) === self::PAGE, 'rooms' => self::rooms($pid), 'now' => Db::now(), 'readers' => self::readers($pid, $room),
+            'more' => !$after && count($rows) === self::PAGE, 'rooms' => self::rooms($pid), 'now' => $now, 'readers' => self::readers($pid, $room),
             'ai_pending' => $room === self::ROOM ? self::aiPending($pid) : 0]);
     }
 
@@ -56,8 +62,9 @@ final class ChatController
         if ($text === '') throw new HttpError(422, 'Write a message.');
         if (mb_strlen($text) > self::MAX_TEXT) throw new HttpError(422, 'A chat message has at most ' . self::MAX_TEXT . ' characters: write longer texts in Mail.');
         $body = Sanitizer::clean(Sanitizer::textToHtml($text, $pid));
+        // Sending reads nothing: a message another member sent since the sender's last poll stays unread until it is fetched.
+        // Audit of 3 December: the room was marked read up to the new message, so such a message never counted as unread.
         $id = Db::insert('chat_messages', ['project_id' => $pid, 'room' => $room, 'author_id' => Auth::id(), 'body_html' => $body['html'], 'created_at' => Db::now()]);
-        self::markRead($pid, $room, $id);
         $audience = $room === self::ROOM ? null : self::pair($room);
         if ($body['mentions']) Notify::mentions($pid, 'chat', $id, $body['mentions'], ['view' => 'chat', 'query' => ['room' => $room]], $body['text'], $audience);
         if ($room === self::ROOM) AiTaskController::queueMention($pid, 'chat', $id, $body['html'], null);
@@ -179,12 +186,17 @@ final class ChatController
         return [...$out, ...$people];
     }
 
+    /** Read up to message $id: never back, even when two reads of one person cross (the update itself compares). */
     private static function markRead(int $pid, string $room, int $id): void
     {
         $me = Auth::id();
-        $old = Db::value('SELECT last_read_id FROM chat_reads WHERE project_id = ? AND user_id = ? AND room = ?', [$pid, $me, $room]);
-        if ($old === null || $old === false) Db::insert('chat_reads', ['project_id' => $pid, 'user_id' => $me, 'room' => $room, 'last_read_id' => $id]);
-        elseif ((int)$old < $id) Db::update('chat_reads', ['last_read_id' => $id], 'project_id = :p AND user_id = :u AND room = :r', ['p' => $pid, 'u' => $me, 'r' => $room]);
+        $raise = fn() => Db::run('UPDATE chat_reads SET last_read_id = ? WHERE project_id = ? AND user_id = ? AND room = ? AND last_read_id < ?', [$id, $pid, $me, $room, $id]);
+        if (Db::value('SELECT 1 FROM chat_reads WHERE project_id = ? AND user_id = ? AND room = ?', [$pid, $me, $room])) { $raise(); return; }
+        try {
+            Db::insert('chat_reads', ['project_id' => $pid, 'user_id' => $me, 'room' => $room, 'last_read_id' => $id]);
+        } catch (\PDOException) {
+            $raise(); // another read inserted it first
+        }
     }
 
     public static function present(array $m): array

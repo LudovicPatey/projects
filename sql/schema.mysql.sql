@@ -155,7 +155,8 @@ CREATE TABLE IF NOT EXISTS conversation_participants (
   conversation_id INT UNSIGNED NOT NULL,
   user_id INT UNSIGNED NOT NULL,
   last_read_at DATETIME NULL,
-  seen_at DATETIME NULL,                  -- the last time this participant opened the conversation: "Seen" for the others; never set back
+  seen_at DATETIME NULL,                  -- the last time this participant opened the conversation; never set back
+  seen_message_id INT UNSIGNED NULL,      -- the last message they fetched when they opened it: "Seen" for the others; never set back
   starred TINYINT(1) NOT NULL DEFAULT 0,
   archived TINYINT(1) NOT NULL DEFAULT 0,
   PRIMARY KEY (conversation_id, user_id),

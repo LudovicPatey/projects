@@ -57,7 +57,7 @@ import webbrowser
 import zipfile
 import zlib
 
-VERSION = "1.26.4"
+VERSION = "1.26.5"
 # The oldest desktop app this engine runs in. Raise it, with the app's version, only when the app itself must change (main.js,
 # engine.js, or a module the packaged build lacks): its users then get the full installer instead of an engine update.
 MIN_SHELL_VERSION = "1.26.0"
@@ -6678,7 +6678,14 @@ def load_newest_engine(bundled=VERSION, folder=None):
         if module.get("VERSION") != version or not callable(entry):
             raise ImportError("it does not define this version's main()")
     except Exception as e:
-        engine_log(f"The updated engine {version} could not start ({type(e).__name__}: {e}): the engine of the app ({bundled}) runs instead.")
+        reason = f"The updated engine {version} could not start ({type(e).__name__}: {e}): the engine of the app ({bundled}) runs instead."
+        engine_log(reason)
+        # The build that failed, by version and checksum: it is not installed again by itself, but a later release is.
+        try:
+            meta = json.loads((pathlib.Path(folder or engine_dir()) / "engine.json").read_text(encoding="utf-8"))
+            (pathlib.Path(folder or engine_dir()) / "failed.json").write_text(json.dumps({"version": version, "sha256": meta.get("sha256"), "reason": reason, "at": time.time()}), encoding="utf-8")
+        except (OSError, ValueError):
+            pass
         return None
     finally:
         os.environ.pop("OQ_ENGINE_LOADING", None)
@@ -6694,6 +6701,24 @@ def engine_problem():
         return None
     last = lines[-1] if lines else ""
     return last[20:] if stored.get("version") and f" {stored['version']} " in last and is_newer(stored["version"], VERSION) else None
+
+
+def failed_engine():
+    """The stored engine that could not start, {"version", "sha256"}, or None. Read from failed.json; a failure an older client only
+    logged is taken as the stored engine's own."""
+    try:
+        failed = json.loads((engine_dir() / "failed.json").read_text(encoding="utf-8"))
+        if failed.get("version"):
+            return {"version": failed["version"], "sha256": failed.get("sha256")}
+    except (OSError, ValueError, AttributeError):
+        pass
+    if engine_problem():
+        try:
+            stored = json.loads((engine_dir() / "engine.json").read_text(encoding="utf-8"))
+            return {"version": stored.get("version"), "sha256": stored.get("sha256")}
+        except (OSError, ValueError):
+            pass
+    return None
 
 
 def update_blocker(task, danus_alive, jobs_busy, backup_busy):
@@ -6717,8 +6742,15 @@ def auto_updates_on(prefs):
 def auto_update_due(prefs, state, blocker):
     """Whether to install an update without asking: on unless its user turned it off, only an engine update (never the installer of
     the app), and only when nothing is under way."""
-    # A stored engine that could not start is not installed again by itself: it would restart the app in a loop.
-    return bool(auto_updates_on(prefs) and state.get("available") and state.get("mode") == "engine" and not blocker and not state.get("engine_problem"))
+    # The build of a stored engine that could not start is not installed again by itself: it would restart the app in a loop. A later
+    # release is (audit of 3 December: the failure blocked every later automatic update). A state without the failed build's identity
+    # keeps the old rule, and blocks while a problem is shown.
+    failed = state.get("engine_failed")
+    if "engine_failed" not in state:
+        stuck = bool(state.get("engine_problem"))
+    else:
+        stuck = bool(failed and failed.get("version") == state.get("latest") and (not state.get("sha256") or not failed.get("sha256") or failed["sha256"] == state["sha256"]))
+    return bool(auto_updates_on(prefs) and state.get("available") and state.get("mode") == "engine" and not blocker and not stuck)
 
 
 def update_path():
@@ -6737,7 +6769,7 @@ def read_update():
     return {"current": VERSION, "required": bool(minimum and is_newer(minimum, VERSION)), "min_version": minimum,
             "available": bool(d.get("available")), "latest": d.get("latest"), "mode": d.get("mode"), "checked_at": d.get("checked_at"),
             "error": d.get("error"), "source": d.get("source"), "download_url": d.get("asset_url") or (f"{url}/#/client" if url else None), "packaged": is_packaged(),
-            "needs_app": d.get("needs_app"), "shell": shell_version(), "engine_problem": engine_problem() if is_packaged() else None,
+            "needs_app": d.get("needs_app"), "shell": shell_version(), "engine_problem": engine_problem() if is_packaged() else None, "engine_failed": failed_engine() if is_packaged() else None,
             "auto": auto_updates_on(load_prefs()), "restarts": is_packaged() and shell_fits(SHELL_RESTARTS_SINCE, shell_version())}
 
 
@@ -7547,7 +7579,7 @@ const usage=()=>{const l=S.limits,d=S.day;let h='<div class=tiles>';
 // What keeps an update from restarting the client now (update_blocker in the engine): it is installed between two tasks, never during one.
 const updateWait=()=>S.danus_run?.active?'A proof search is running: the update waits until it ends.':S.current?'A task is under way: the update waits until it is done.':Object.values(S.jobs||{}).some(j=>j?.running)?'An installation is under way: the update waits until it is done.':S.backup?.current?'A backup is under way: the update waits until it is done.':'';
 const updateEffect=u=>u.mode==='engine'?(u.restarts?'The app restarts in a few seconds, and the work that was running resumes. Only its engine changes: the app is not reinstalled, so your computer does not ask again for its permissions.':'The app closes: open it again to use the new version. Only its engine changes: the app is not reinstalled.'):'The client restarts, and the work that was running resumes.';
-const updateBanner=()=>{const u=S.update;if(!u?.available&&!u?.required)return'';if(!u.available)return`<section class="panel update" role=alert><div><b>Update required</b><span>The platform needs version ${e(u.min_version)} or later. You have version ${e(u.current)}. No work is done until you update.</span></div>${u.download_url?`<a class="btn primary" href="${e(u.download_url)}" target=_blank rel="noopener noreferrer">Get the update</a>`:''}</section>`;const w=updateWait();return`<section class="panel update"${u.required?' role=alert':''}><div><b>${u.required?'Update required: ':''}Version ${e(u.latest)} is available</b><span>You have version ${e(u.current)}.${u.required?' The platform no longer accepts it.':''}${u.mode==='installer'?(u.needs_app?` It needs version ${e(u.needs_app)} of the app: download it and install it over this one. On a Mac, the new app asks again for its permissions.`:' Download the new app.'):u.engine_problem?' The last update could not start: '+e(u.engine_problem):w?' '+w+(u.auto&&u.mode==='engine'?' It then installs itself.':''):' '+updateEffect(u)}</span></div>${u.mode==='installer'?(u.download_url?`<a class="btn primary" href="${e(u.download_url)}" target=_blank rel="noopener noreferrer" title="Opens the download in your browser. Nothing changes until you install it.">Download</a>`:''):updateButton(u)}</section>`};
+const updateBanner=()=>{const u=S.update;if(!u?.available&&!u?.required)return'';if(!u.available)return`<section class="panel update" role=alert><div><b>Update required</b><span>The platform needs version ${e(u.min_version)} or later. You have version ${e(u.current)}. No work is done until you update.</span></div>${u.download_url?`<a class="btn primary" href="${e(u.download_url)}" target=_blank rel="noopener noreferrer">Get the update</a>`:''}</section>`;const w=updateWait();return`<section class="panel update"${u.required?' role=alert':''}><div><b>${u.required?'Update required: ':''}Version ${e(u.latest)} is available</b><span>You have version ${e(u.current)}.${u.required?' The platform no longer accepts it.':''}${u.mode==='installer'?(u.needs_app?` It needs version ${e(u.needs_app)} of the app: download it and install it over this one. On a Mac, the new app asks again for its permissions.`:' Download the new app.'):u.engine_problem&&(!u.engine_failed||u.engine_failed.version===u.latest)?' The last update could not start: '+e(u.engine_problem):w?' '+w+(u.auto&&u.mode==='engine'?' It then installs itself.':''):' '+updateEffect(u)}</span></div>${u.mode==='installer'?(u.download_url?`<a class="btn primary" href="${e(u.download_url)}" target=_blank rel="noopener noreferrer" title="Opens the download in your browser. Nothing changes until you install it.">Download</a>`:''):updateButton(u)}</section>`};
 const updateButton=u=>{const w=updateWait();return`<button class="btn primary" data-a=updateapply ${w||updating?'disabled':''} title="${e(w||'Installs version '+u.latest+'. '+updateEffect(u))}">${updating?'Updating…':'Update now'}</button>`};
 const versionBox=()=>{const u=S.update||{};const label=u.available?`Version ${u.latest} available`:u.error?'Check failed':u.checked_at?'Up to date':'Not checked yet';return`<small>Version ${e(S.version)}</small><small>${e(label)}</small><button data-a=updatecheck ${checking?'disabled':''}>${checking?'Checking…':'Check for updates'}</button><a href="https://github.com/LudovicPatey/projects" target=_blank rel="noopener noreferrer">Source code (AGPL-3.0)</a>`};
 const OUT={done:['Done','good'],failed:['Failed','bad'],released:['Handed back','warn']};

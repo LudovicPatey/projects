@@ -213,6 +213,8 @@ final class Db
         // Edits in the live chat, and "Seen" in Mail (the last time each participant opened a conversation; never set back).
         $migrations[] = 'ALTER TABLE chat_messages ADD COLUMN edited_at DATETIME NULL';
         $migrations[] = 'ALTER TABLE conversation_participants ADD COLUMN seen_at DATETIME NULL';
+        // "Seen" by the last message fetched, not by the second it was opened in (audit of 3 December).
+        $migrations[] = 'ALTER TABLE conversation_participants ADD COLUMN seen_message_id INT UNSIGNED NULL';
         // Corrections of statements share the table of proof repairs.
         $migrations[] = "ALTER TABLE proof_repairs ADD COLUMN kind VARCHAR(10) NOT NULL DEFAULT 'proof'";
         $migrations[] = 'ALTER TABLE proof_repairs ADD COLUMN proposal_json MEDIUMTEXT NULL';

@@ -2,14 +2,16 @@
 // with the room of the whole project and a direct chat with each member. New messages arrive within a few seconds while it is open.
 import { api } from './api.js';
 import { store, attempt, toast, link, isOnline } from './store.js';
-import { groupMessages, chatTime, COPY_COUNTS, copyDefaults } from './chat-model.js';
+import { groupMessages, chatTime, COPY_COUNTS, copyDefaults, mergeMessages, lastFetched } from './chat-model.js';
 import { lastOwn, seenBy, seenLine } from './seen-model.js';
 
 const POLL_MS = 3000;
 
 export const ChatDock = {
   data() {
-    return { open: false, screen: 'rooms', room: 'project', rooms: [], messages: [], more: false, since: '', text: '', sending: false, aiPending: 0, timer: null,
+    // cursor: the last message fetched from the room, where the next poll starts (not the last shown: one just sent may skip another).
+    // view: the room view requests belong to; a request answered after the member left that view changes nothing.
+    return { open: false, screen: 'rooms', room: 'project', rooms: [], messages: [], more: false, since: '', cursor: 0, view: 0, polling: false, text: '', sending: false, aiPending: 0, timer: null,
       copying: false, copy: { subject: '', count: 30 }, highlight: null, lastSent: false, readers: [], seenOpen: false, editing: null, editText: '', saving: false };
   },
   computed: {
@@ -21,7 +23,6 @@ export const ChatDock = {
     direct() { return this.current.kind === 'direct'; },
     other() { return this.direct ? store.project?.members.find((m) => m.id === this.current.user_id) : null; },
     onlineNow() { return (store.project?.members || []).filter(isOnline).length; },
-    lastId() { const live = this.messages; return live.length ? live[live.length - 1].id : 0; },
     // "Seen" under one's last message: the other member of a direct chat, or who of the project has read that far.
     seen() {
       const last = lastOwn(this.messages, (m) => m.mine);
@@ -41,38 +42,46 @@ export const ChatDock = {
     link, chatTime, isOnline,
     onVisible() { if (this.open && !document.hidden) this.poll(); },
     toggle() { if (this.open) this.close(); else { this.open = true; this.screen = 'rooms'; this.loadRooms(); this.start(); } },
-    close() { this.open = false; this.copying = false; clearInterval(this.timer); this.timer = null; },
+    close() { this.open = false; this.copying = false; this.view += 1; clearInterval(this.timer); this.timer = null; },
     start() { clearInterval(this.timer); this.timer = setInterval(() => { if (!document.hidden) this.poll(); }, POLL_MS); },
     async loadRooms() { const r = await attempt(() => api.get(`api/projects/${store.project.id}/chat?room=project`)); if (r) { this.rooms = r.rooms; this.aiPending = r.ai_pending; } },
     async show(room, msg = null) {
-      this.open = true; this.screen = 'room'; this.room = room; this.messages = []; this.copying = false; this.highlight = msg;
+      const view = ++this.view;
+      this.open = true; this.screen = 'room'; this.room = room; this.messages = []; this.cursor = 0; this.since = ''; this.copying = false; this.highlight = msg;
       const r = await attempt(() => api.get(`api/projects/${store.project.id}/chat?room=${encodeURIComponent(room)}&read=1`));
+      if (view !== this.view) return;
       if (!r) { this.screen = 'rooms'; return; }
-      Object.assign(this, { messages: r.messages, more: r.more, rooms: r.rooms, since: r.now, aiPending: r.ai_pending, readers: r.readers || [], seenOpen: false, editing: null });
+      Object.assign(this, { messages: r.messages, cursor: lastFetched(r.messages), more: r.more, rooms: r.rooms, since: r.now, aiPending: r.ai_pending, readers: r.readers || [], seenOpen: false, editing: null });
       this.start(); this.unreadDown(); this.$nextTick(() => this.scrollEnd(msg));
     },
     async older() {
       const first = this.messages[0]; if (!first) return;
+      const view = this.view;
       const box = this.$refs.list; const h = box?.scrollHeight || 0;
       const r = await attempt(() => api.get(`api/projects/${store.project.id}/chat?room=${encodeURIComponent(this.room)}&before=${first.id}`));
-      if (!r) return;
-      this.messages = [...r.messages, ...this.messages]; this.more = r.more;
+      if (!r || view !== this.view) return;
+      this.messages = mergeMessages(this.messages, r.messages); this.more = r.more;
       this.$nextTick(() => { if (box) box.scrollTop = box.scrollHeight - h; });
     },
     async poll() {
       if (!this.open || !store.project) return;
       if (this.screen !== 'room') return this.loadRooms();
+      if (this.polling) return; // one poll at a time: two would both ask from the same cursor
+      const view = this.view; const room = this.room;
+      this.polling = true;
       try {
-        const r = await api.get(`api/projects/${store.project.id}/chat?room=${encodeURIComponent(this.room)}&after=${this.lastId}&since=${encodeURIComponent(this.since)}&read=1`);
-        if (r.room !== this.room) return;
+        const r = await api.get(`api/projects/${store.project.id}/chat?room=${encodeURIComponent(room)}&after=${this.cursor}&since=${encodeURIComponent(this.since)}&read=1`);
+        if (view !== this.view || r.room !== room) return;
         const box = this.$refs.list; const atEnd = !box || box.scrollHeight - box.scrollTop - box.clientHeight < 60;
         const known = new Set(this.messages.map((m) => m.id));
         const fresh = r.messages.filter((m) => !known.has(m.id));
         const gone = new Map(r.changed.map((m) => [m.id, m]));
         if (gone.size) this.messages = this.messages.map((m) => gone.get(m.id) || m);
-        if (fresh.length) { this.messages = [...this.messages, ...fresh]; if (atEnd) this.$nextTick(() => this.scrollEnd()); }
+        if (r.messages.length) this.messages = mergeMessages(this.messages, r.messages);
+        if (fresh.length && atEnd) this.$nextTick(() => this.scrollEnd());
+        this.cursor = lastFetched(r.messages, this.cursor);
         this.rooms = r.rooms; this.since = r.now; this.aiPending = r.ai_pending; this.readers = r.readers || this.readers; this.unreadDown();
-      } catch { /* a missed poll is retried in a few seconds */ }
+      } catch { /* a missed poll is retried in a few seconds */ } finally { this.polling = false; }
     },
     unreadDown() { store.counters.chat = this.rooms.reduce((n, r) => n + (r.room === this.room ? 0 : r.unread), 0); },
     scrollEnd(msg = null) {
@@ -83,11 +92,13 @@ export const ChatDock = {
     async send() {
       const text = this.text.trim(); if (!text || this.sending) return;
       this.sending = true;
+      const view = this.view;
       const r = await attempt(() => api.post(`api/projects/${store.project.id}/chat`, { room: this.room, text }));
       this.sending = false;
-      if (!r) return;
+      // Sent in the room it was written in; a member who left that room meanwhile keeps the draft of the next one.
+      if (!r || view !== this.view) return;
       this.text = ''; this.$nextTick(() => this.grow());
-      if (!this.messages.some((m) => m.id === r.message.id)) this.messages = [...this.messages, r.message];
+      this.messages = mergeMessages(this.messages, [r.message]);
       if (r.ai) { this.aiPending += 1; toast('Asked the AI: the next AI client of a member answers here, usually within minutes'); }
       this.$nextTick(() => this.scrollEnd());
     },
@@ -95,16 +106,18 @@ export const ChatDock = {
     grow() { const t = this.$refs.input; if (!t) return; t.style.height = 'auto'; t.style.height = Math.min(140, t.scrollHeight) + 'px'; },
     async remove(m) {
       if (!confirm('Remove this message? It shows as removed for everyone in this chat. A copy already made in Mail is not changed.')) return;
-      if (await attempt(() => api.del(`api/chat/${m.id}`), 'Message removed')) this.messages = this.messages.map((x) => (x.id === m.id ? { ...x, deleted: true, body_html: '' } : x));
+      const view = this.view;
+      if (await attempt(() => api.del(`api/chat/${m.id}`), 'Message removed') && view === this.view) this.messages = this.messages.map((x) => (x.id === m.id ? { ...x, deleted: true, body_html: '' } : x));
     },
     startEdit(m) { this.editing = m.id; this.editText = m.text || ''; this.$nextTick(() => this.$refs.edit?.[0]?.focus()); },
     async saveEdit(m) {
       const text = this.editText.trim(); if (!text || this.saving) return;
       if (text === (m.text || '').trim()) { this.editing = null; return; }
       this.saving = true;
+      const view = this.view;
       const r = await attempt(() => api.patch(`api/chat/${m.id}`, { text }));
       this.saving = false;
-      if (!r) return;
+      if (!r || view !== this.view) return;
       this.messages = this.messages.map((x) => (x.id === m.id ? r.message : x)); this.editing = null;
     },
     editKey(e, m) { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); this.saveEdit(m); } else if (e.key === 'Escape') { e.stopPropagation(); this.editing = null; } },
