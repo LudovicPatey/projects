@@ -54,7 +54,7 @@ import webbrowser
 import zipfile
 import zlib
 
-VERSION = "1.26.2"
+VERSION = "1.26.3"
 # The oldest desktop app this engine runs in. Raise it, with the app's version, only when the app itself must change (main.js,
 # engine.js, or a module the packaged build lacks): its users then get the full installer instead of an engine update.
 MIN_SHELL_VERSION = "1.26.0"
@@ -879,15 +879,17 @@ PAID_ENV = {
 
 
 BILLING_TOOLS = ("claude", "codex")
+BILLING_CHOICES = {"claude": ("subscription", "hold", "api"), "codex": ("subscription", "api")}
 
 
 def billing_of(limits, tool):
-    """How this tool's use is paid: "subscription" (paid API keys are ignored and refused) or "api" (allowed, charged per use).
+    """How this tool's use is paid: "subscription" (paid API keys are ignored and refused), "api" (allowed, charged per use), or,
+    for Claude only, "hold": the subscription, and the API key only while the subscription is on hold.
     Each tool has its own choice; a setting saved before that, one word, applies to both."""
     b = limits.get("ai_billing", "subscription")
     if isinstance(b, dict):
-        return b.get(tool, "subscription")
-    return b if b in ("subscription", "api") else "subscription"
+        b = b.get(tool, "subscription")
+    return b if b in BILLING_CHOICES.get(tool, ("subscription", "api")) else "subscription"
 
 
 def billing_setting(value, current=None):
@@ -900,20 +902,195 @@ def billing_setting(value, current=None):
     if not isinstance(value, dict) or not value:
         raise Stop("Billing must be subscription or api, for both tools or each, as claude=api,codex=subscription.")
     for t, v in value.items():
-        if t not in BILLING_TOOLS or v not in ("subscription", "api"):
-            raise Stop("Billing must be subscription or api, for both tools or each, as claude=api,codex=subscription.")
+        if t not in BILLING_TOOLS or v not in BILLING_CHOICES[t]:
+            raise Stop("Billing must be subscription or api, for both tools or each, as claude=api,codex=subscription; "
+                       "for Claude, hold uses the API key only while the subscription is on hold.")
         out[t] = v
     return out
 
 
-def safe_env(tool=None):
-    """No child inherits platform credentials, or a paid API key unless its user chose API billing."""
+# ----- a Claude API key, kept on this computer: for all Claude work, or only while the subscription is on hold -----
+
+CLAUDE_API_KEY = re.compile(r"sk-ant-api\d\d-[A-Za-z0-9_-]{20,400}")
+# What Claude Code says when the API account has no credit left: the key is then held, like a limit, and the work waits.
+CREDIT_TEXT = re.compile(r"credit balance is too low|insufficient[_ ]credit|billing_error", re.I)
+
+
+def claude_api_key_path():
+    return data_dir() / "claude_api_key"
+
+
+def read_claude_api_key():
+    """The Claude API key saved on the Accounts page, or None. Never printed, never sent to the platform: only Claude gets it."""
+    try:
+        key = claude_api_key_path().read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    return key if CLAUDE_API_KEY.fullmatch(key) else None
+
+
+def save_claude_api_key(key):
+    key = str(key or "").strip()
+    if CLAUDE_TOKEN.fullmatch(key) and not CLAUDE_API_KEY.fullmatch(key):
+        raise Stop("This is a subscription token, not an API key. Create an API key on platform.claude.com, under API keys (it starts with sk-ant-api).")
+    if not CLAUDE_API_KEY.fullmatch(key):
+        raise Stop("This is not a Claude API key. Create one on platform.claude.com, under API keys, and paste it (it starts with sk-ant-api).")
+    data_dir().mkdir(parents=True, exist_ok=True)
+    path = claude_api_key_path()
+    fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(key + "\n")
+    os.chmod(str(path), 0o600)
+    ApiSpend().release()  # a new key may have credit again
+
+
+def remove_claude_api_key():
+    try:
+        claude_api_key_path().unlink()
+    except OSError:
+        pass
+
+
+def month_start(now, ahead=0):
+    t = time.localtime(now)
+    y, m = divmod(t.tm_mon - 1 + ahead, 12)
+    return time.mktime((t.tm_year + y, m + 1, 1, 0, 0, 0, 0, 0, -1))
+
+
+class ApiSpend:
+    """What Claude spent through the API this calendar month, from the cost Claude Code reports for each call, and whether the
+    API itself is held: its own rate limit, or credit used up. It is measured here, so it covers only this computer."""
+    lock = threading.Lock()
+
+    def __init__(self):
+        self.path = data_dir() / "api_spend.json"
+
+    def read(self):
+        month = time.strftime("%Y-%m")
+        try:
+            d = json.loads(self.path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            d = {}
+        if not isinstance(d, dict):
+            d = {}
+        out = {"month": month, "usd": float(d.get("usd") or 0) if d.get("month") == month else 0.0, "calls": int(d.get("calls") or 0) if d.get("month") == month else 0,
+               "held_until": float(d.get("held_until") or 0), "held_reason": str(d.get("held_reason") or "")}
+        if out["held_until"] <= time.time():
+            out["held_until"], out["held_reason"] = 0.0, ""
+        return out
+
+    def write(self, d):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(d), encoding="utf-8")
+        os.replace(str(tmp), str(self.path))
+
+    def add(self, usd):
+        try:
+            usd = max(0.0, float(usd or 0))
+        except (TypeError, ValueError):
+            usd = 0.0
+        with self.lock:
+            d = self.read()
+            d["usd"] = round(d["usd"] + usd, 6)
+            d["calls"] += 1
+            self.write(d)
+
+    def hold(self, reason, until):
+        with self.lock:
+            d = self.read()
+            d["held_until"], d["held_reason"] = max(float(until), d["held_until"]), reason
+            self.write(d)
+
+    def release(self):
+        with self.lock:
+            d = self.read()
+            d["held_until"], d["held_reason"] = 0.0, ""
+            self.write(d)
+
+
+def claude_api_available():
+    """A key Claude can use: the one saved on the Accounts page, else one in this program's environment."""
+    return read_claude_api_key() or os.environ.get("ANTHROPIC_API_KEY") or None
+
+
+def claude_api_capped(limits, spend=None):
+    """The monthly cap in dollars, when this month's API spending reached it. 0 means no cap."""
+    cap = float(limits.get("claude_api_cap_usd") or 0)
+    spend = spend or ApiSpend().read()
+    return cap if cap and spend["usd"] >= cap else None
+
+
+def claude_api_now(limits=None, day=None):
+    """Whether Claude's work goes through the API key now. "api": always, until the monthly cap. "hold": only while the subscription
+    is on hold, with a key, under the cap, and while the API itself is not held. The subscription is used otherwise."""
+    limits = limits or load_limits()
+    mode = billing_of(limits, "claude")
+    if mode == "subscription":
+        return False
+    spend = ApiSpend().read()
+    if claude_api_capped(limits, spend) or spend["held_until"]:
+        return False
+    if mode == "api":
+        return True
+    if not claude_api_available():
+        return False
+    hold = ((day or Ledger().read()).get("holds") or {}).get("claude") or {}
+    return float(hold.get("until") or 0) > time.time()
+
+
+def claude_api_only(limits=None):
+    """Claude's work is paid by the API key alone ("api" with a key): no Claude subscription is needed, neither its sign-in on this
+    computer nor the token of the isolated machine."""
+    return billing_of(limits or load_limits(), "claude") == "api" and bool(claude_api_available())
+
+
+def claude_cost(stdout):
+    """The cost in dollars that Claude Code reports for a call (total_cost_usd), or 0."""
+    try:
+        return float(json.loads(stdout).get("total_cost_usd") or 0)
+    except (ValueError, TypeError, AttributeError):
+        return 0.0
+
+
+def api_failed(text):
+    """A Claude call through the API key failed: a rate limit or an overload holds the API (the subscription, if it is free, takes
+    over), and credit used up holds it for six hours and stops the call like a limit."""
+    if not text:
+        return
+    now = time.time()
+    if CREDIT_TEXT.search(text):
+        ApiSpend().hold("Your Claude API credit is used up: add credit on platform.claude.com.", now + 6 * 3600)
+        raise LimitReached("Your Claude API credit is used up: add credit on platform.claude.com.", now + 6 * 3600, "claude")
+    if LIMIT_TEXT.search(text):
+        ApiSpend().hold("The Claude API reports that its rate limit is reached.", next_clock(text, now))
+    elif BUSY_TEXT.search(text):
+        ApiSpend().hold("The Claude API is overloaded.", now + 600)
+
+
+def claude_api_public(limits):
+    """For the page: whether a key is saved (never the key), this month's spending, the cap, and whether the API is used now."""
+    spend = ApiSpend().read()
+    return {"key": read_claude_api_key() is not None, "env_key": bool(os.environ.get("ANTHROPIC_API_KEY")), "spent": round(spend["usd"], 2),
+            "calls": spend["calls"], "cap": float(limits.get("claude_api_cap_usd") or 0), "capped": claude_api_capped(limits, spend) is not None,
+            "active": claude_api_now(limits), "held_until": spend["held_until"] or None, "held_reason": spend["held_reason"]}
+
+
+def safe_env(tool=None, api=None):
+    """No child inherits platform credentials, or a paid API key unless its user chose API billing. For Claude, `api` says whether
+    this call goes through the API (claude_api_now() when not given): it then gets the key saved on the Accounts page, if any."""
     env = {k: v for k, v in os.environ.items() if not k.startswith("OQ_")}
-    allowed = PAID_ENV.get(tool, ()) if billing_of(load_limits(), tool) == "api" else ()
+    if tool == "claude":
+        api = claude_api_now() if api is None else api
+        allowed = PAID_ENV["claude"] if api else ()
+    else:
+        allowed = PAID_ENV.get(tool, ()) if billing_of(load_limits(), tool) == "api" else ()
     for names in PAID_ENV.values():
         for name in names:
             if name not in allowed:
                 env.pop(name, None)
+    if tool == "claude" and api and read_claude_api_key():
+        env["ANTHROPIC_API_KEY"] = read_claude_api_key()
     if getattr(sys, "frozen", False):  # the packaged engine must not leak its own libraries to other programs
         for name in ("LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH"):
             original = env.pop(name + "_ORIG", None)
@@ -943,16 +1120,21 @@ def run_ai(provider, prompt, schema, workdir, model, web, timeout):
     schema_path.write_text(json.dumps(schema), encoding="utf-8")
     cmd = provider_command(provider, schema_path, schema, out_path, workdir, model, web)
     cmd[0] = shutil.which(cmd[0]) or cmd[0]
+    api = provider == "claude" and claude_api_now()
     started = time.time()
     try:
-        p = subprocess.run(cmd, input=prompt, text=True, encoding="utf-8", capture_output=True, cwd=str(workdir), env=safe_env(provider), timeout=timeout)
+        p = subprocess.run(cmd, input=prompt, text=True, encoding="utf-8", capture_output=True, cwd=str(workdir), env=safe_env(provider, api), timeout=timeout)
     except subprocess.TimeoutExpired:
         raise RuntimeError(f"The AI did not finish within {timeout} seconds.")
     seconds = round(time.time() - started, 3)
     tokens = count_tokens(provider, p.stdout)
     Ledger().add(seconds=seconds, tokens=tokens)
+    if api:
+        ApiSpend().add(claude_cost(p.stdout))
     if p.returncode != 0:
         tail = (p.stderr or p.stdout or "").strip()[-400:]
+        if api:
+            api_failed(tail)
         check_limit_text(tail, provider)
         raise RuntimeError(f"{provider} stopped with an error: {tail or p.returncode}")
     used = model
@@ -962,6 +1144,8 @@ def run_ai(provider, prompt, schema, workdir, model, web, timeout):
         except ValueError:
             raise RuntimeError("Claude did not return JSON.")
         if outer.get("is_error"):
+            if api:
+                api_failed(str(outer.get("result")))
             check_limit_text(str(outer.get("result")), provider)
             raise RuntimeError(str(outer.get("result"))[:400])
         answer = outer.get("structured_output")
@@ -2113,6 +2297,7 @@ DEFAULT_LIMITS = {
     "task_minutes": 30, "hours": "", "kinds": ["extract", "ask", "bib", "review", "notation", "consolidate", "latex"], "review_offered": True, "notation_offered": True, "consolidate_offered": True, "latex_offered": True, "paused": False,  # derivation is the costliest: opt-in
     "danus_enabled": False, "danus_workers": 1, "danus_minutes": 60,
     "ai_billing": {"claude": "subscription", "codex": "subscription"},  # "api" must be chosen explicitly, for each tool: it is charged per use
+    "claude_api_cap_usd": 100,  # Claude's API spending this month, in dollars, at which the API is no longer used. 0 = no cap
     "procedures": {}, "auto_procedures": False,  # the platform's procedures: each one is off until its user turns it on
 }
 
@@ -2163,6 +2348,14 @@ def clean_limits(raw):
     for k in ("paused", "danus_enabled", "auto_procedures"):
         if k in raw:
             out[k] = bool(raw[k])
+    if "claude_api_cap_usd" in raw:
+        try:
+            cap = round(float(raw["claude_api_cap_usd"]), 2)
+        except (TypeError, ValueError):
+            raise Stop("The monthly API cap must be an amount in dollars.")
+        if not 0 <= cap <= 100000:
+            raise Stop("The monthly API cap must be between 0 and 100000 dollars (0 means no cap).")
+        out["claude_api_cap_usd"] = cap
     if "procedures" in raw:
         if not isinstance(raw["procedures"], dict):
             raise Stop("procedures must map each procedure to on or off.")
@@ -2278,6 +2471,9 @@ class Ledger:
             raise ValueError(f"unknown AI {tool!r}")
         with self.lock:
             d = self.read()
+            # A limit of the API key, reached while the subscription was on hold, does not shorten the subscription's hold.
+            if float((d["holds"].get(tool) or {}).get("until") or 0) > float(until or 0):
+                return
             d["holds"][tool] = {"until": until, "reason": reason}
             self.write(d)
 
@@ -2402,7 +2598,7 @@ BILLING_CACHE = {}
 
 def billing_problem(provider, limits):
     """A paid login that cannot be removed from the environment stops the work in subscription mode."""
-    if not provider or billing_of(limits, provider) == "api":
+    if not provider or billing_of(limits, provider) == "api" or (provider == "claude" and claude_api_now(limits)):
         return None
     hit = BILLING_CACHE.get(provider)
     if hit and time.time() - hit[0] < 60:
@@ -2438,16 +2634,31 @@ def guard(provider):
     problem = billing_problem(provider, limits)
     if problem:
         return False, problem, time.time() + 300, limits
-    return evaluate_limits(limits, day_for(Ledger().read(), provider), UsageReader.read(provider), time.localtime().tm_hour) + (limits,)
+    windows = None if provider == "claude" and claude_api_now(limits) else UsageReader.read(provider)
+    return evaluate_limits(limits, day_for(Ledger().read(), provider), windows, time.localtime().tm_hour) + (limits,)
 
 
 TOOL_NAMES = {"claude": "Claude", "codex": "ChatGPT"}
 
 
 def day_for(day, tool):
-    """The day as one AI sees it: its own hold, never the other AI's."""
+    """The day as one AI sees it: its own hold, never the other AI's. Claude's hold does not stop Claude while its work goes through
+    the API key; with the API for all work, the monthly cap, credit used up or the API's own limit hold Claude."""
     h = (day.get("holds") or {}).get(tool) or {}
-    return {**day, "blocked_until": float(h.get("until") or 0), "blocked_reason": h.get("reason") or ""}
+    out = {**day, "blocked_until": float(h.get("until") or 0), "blocked_reason": h.get("reason") or ""}
+    if tool != "claude":
+        return out
+    limits = load_limits()
+    if claude_api_now(limits, day):
+        return {**out, "blocked_until": 0, "blocked_reason": ""}
+    if billing_of(limits, "claude") == "api":
+        spend = ApiSpend().read()
+        cap = claude_api_capped(limits, spend)
+        if cap:
+            return {**out, "blocked_until": month_start(time.time(), 1), "blocked_reason": f"Claude's API spending this month reached your cap of ${cap:g}."}
+        if spend["held_until"] > out["blocked_until"]:
+            return {**out, "blocked_until": spend["held_until"], "blocked_reason": spend["held_reason"]}
+    return out
 
 
 def other_tool(provider):
@@ -3225,6 +3436,13 @@ def child_env(env):
             out["CLAUDE_CODE_OAUTH_TOKEN"] = pathlib.Path(conf["token_file"]).read_text(encoding="utf-8").strip()
         except OSError:
             raise Refused("the Claude token of this machine is missing: connect Claude again on the Prove new facts page")
+    # The client puts the member's API key here only while Claude's work goes through the API (Accounts page), and removes it after.
+    try:
+        key = pathlib.Path(conf["api_key_file"]).read_text(encoding="utf-8").strip() if conf.get("api_key_file") else ""
+    except OSError:
+        key = ""
+    if key:
+        out["ANTHROPIC_API_KEY"] = key
     return out
 
 
@@ -3270,7 +3488,9 @@ def main(argv):
         with tempfile.TemporaryDirectory(prefix="danus-claude-") as tmp:
             cmd = build(p, os.environ, pathlib.Path(tmp))
             model = cmd[cmd.index("--model") + 1]  # the model Claude Code was asked for: an alias such as "fable", or a full name
-            proc = subprocess.Popen(cmd, cwd=p["cwd"], env=child_env(os.environ), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
+            env = child_env(os.environ)
+            api = "ANTHROPIC_API_KEY" in env
+            proc = subprocess.Popen(cmd, cwd=p["cwd"], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
             signal.signal(signal.SIGTERM, lambda *_: proc.terminate())
             proc.stdin.write(p["prompt"])
             proc.stdin.close()
@@ -3293,7 +3513,7 @@ def main(argv):
             # A refusal by the safeguards ends with its category ("Details: `[reasoning_extraction]`"): kept, as the long text is cut.
             kind = re.search(r"Details: `\[?([a-z_]+)", said)
             error = said.strip().split("\n")[0][:300] + (f" (category: {kind.group(1)})" if kind else "") if kind else said[:400]
-            report(role=role, failed=failed, error=error if failed else "",
+            report(role=role, failed=failed, error=error if failed else "", api=api, cost_usd=float((final or {}).get("total_cost_usd") or 0),
                    # The model asked for, not Claude Code's own helper model (Haiku, reading web pages), which may write more.
                    model=max([k for k in usage if k == model or f"-{model}-" in f"-{k}-"] or list(usage), key=lambda k: (usage[k] or {}).get("outputTokens", 0)) if usage else None,
                    tokens=sum(int((m or {}).get(k) or 0) for m in usage.values() for k in ("inputTokens", "outputTokens", "cacheCreationInputTokens")))
@@ -3555,7 +3775,7 @@ def danus_claude_ready():
     """Claude can prove: directly on this computer once the member accepted it, or in the isolated machine once they connected Claude to it."""
     if danus_engine() != "claude":
         return False
-    return danus_claude_accepted() if danus_mode() == "native" else read_claude_token() is not None
+    return danus_claude_accepted() if danus_mode() == "native" else read_claude_token() is not None or claude_api_only()
 
 
 def danus_mode():
@@ -3667,7 +3887,8 @@ class DanusManager:
             adapter.write_text(f"#!{vm.tools / 'python3'}\n" + DANUS_CLAUDE_ADAPTER, encoding="utf-8")
             adapter.chmod(0o700)
             conf = vm.tools / "danus-claude.json"
-            conf.write_text(json.dumps({"bin": str(pathlib.Path(binary).resolve()), "model": model, "effort": "high", "home": str(pathlib.Path.home())}), encoding="utf-8")
+            conf.write_text(json.dumps({"bin": str(pathlib.Path(binary).resolve()), "model": model, "effort": "high", "home": str(pathlib.Path.home()),
+                                        "api_key_file": str(vm.tools / "api_key")}), encoding="utf-8")
             conf.chmod(0o600)
             kept += [CLAUDE_BLOCK[0], f"DANUS_CODEX_BIN={adapter}", f"DANUS_MAIN_MODEL={model}", f"DANUS_WORKER_MODEL={model}", f"DANUS_VERIFY_MODEL={model}", CLAUDE_BLOCK[1]]
         after = "\n".join(kept) + "\n"
@@ -3682,8 +3903,8 @@ class DanusManager:
         before = self.sh(vm, f"cat {DANUS_HOME}/config/danus.env 2>/dev/null", timeout=60).stdout
         kept = danus_env_without_claude(before)
         if danus_engine() == "claude":
-            token = read_claude_token()
-            if not token:
+            token = read_claude_token()  # none needed when Claude is paid by the API key alone: the run puts the key there
+            if not token and not claude_api_only():
                 raise Stop("Connect Claude to the isolated machine first: paste the token of claude setup-token on the Prove new facts page.")
             model = model or load_prefs().get("danus_claude_model") or MODEL_AUTO["claude"]["derive"]
             p = self.sh(vm, CLAUDE_VM_INSTALL, timeout=900)
@@ -3692,10 +3913,11 @@ class DanusManager:
                 raise Stop("Claude Code could not be installed in the isolated machine: " + (p.stderr or p.stdout or "").strip()[-300:])
             home, binary = lines[-2].strip(), lines[-1].strip()
             d = shlex.quote(OQ_CLAUDE_DIR)
-            steps = [(f"umask 077; mkdir -p {d} && cat > {d}/token && chmod 600 {d}/token", token + "\n"),
+            steps = [(f"umask 077; mkdir -p {d} && cat > {d}/token && chmod 600 {d}/token", token + "\n") if token else (f"umask 077; mkdir -p {d} && rm -f {d}/token", ""),
                      (f"umask 077; cat > {d}/danus-claude && chmod 700 {d}/danus-claude", "#!/usr/bin/env python3\n" + DANUS_CLAUDE_ADAPTER),
                      (f"umask 077; cat > {d}/danus-claude.json && chmod 600 {d}/danus-claude.json",
-                      json.dumps({"bin": binary, "model": model, "effort": "high", "home": home, "token_file": f"{OQ_CLAUDE_DIR}/token"}))]
+                      json.dumps({"bin": binary, "model": model, "effort": "high", "home": home, **({"token_file": f"{OQ_CLAUDE_DIR}/token"} if token else {}),
+                                  "api_key_file": f"{OQ_CLAUDE_DIR}/api_key"}))]
             for script, text in steps:
                 r = self.sh(vm, script, timeout=60, input_text=text)
                 if r.returncode != 0:
@@ -3785,7 +4007,7 @@ class DanusManager:
         if danus_engine() == "claude":
             if getattr(vm, "native", False) and not tool_signed_in("claude"):
                 raise Stop("Sign in to Claude on the Accounts page, then press Set up proving again.")
-            if not getattr(vm, "native", False) and not read_claude_token():
+            if not getattr(vm, "native", False) and not read_claude_token() and not claude_api_only():
                 raise Stop("Connect Claude to the isolated machine first: paste the token of claude setup-token on the Prove new facts page.")
         elif self.sh(vm, f"cd {DANUS_HOME} && bin/codex login status", timeout=60).returncode != 0:
             step("Waiting for you to sign in to ChatGPT")
@@ -3940,7 +4162,7 @@ class DanusRun:
                 raise Stop("Claude does not report its usage to the client, so a proof search with Claude needs a time limit.")
             if danus_mode() == "native" and not tool_signed_in("claude"):
                 raise Stop("Sign in to Claude on the Accounts page first.")
-            if danus_mode() != "native" and not read_claude_token():
+            if danus_mode() != "native" and not read_claude_token() and not claude_api_only():
                 raise Stop("Connect Claude to the isolated machine first: paste the token of claude setup-token on the Prove new facts page.")
         else:
             model = raw.get("model") or load_prefs().get("danus_model") or codex_fallback(True)
@@ -4030,11 +4252,13 @@ class DanusRun:
                 name = f"oq{s['project_id']}q{qid}" if qid else f"oq{s['project_id']}"
                 s = self.write(project_name=name)
             hb = f"{DANUS_HOME}/runtime/oq-heartbeat-{name}"
+            self.api_key_put = ""
             while True:
                 s = self.read()
                 if self.wants_stop():
                     reason = "your request"
                     break
+                self.api_switch(vm)
                 minute = int(os.environ.get("OQ_DANUS_MINUTE") or 60)
                 if s.get("minutes") and s.get("active_seconds", 0) >= s["minutes"] * minute:
                     reason = f"the time limit of {s['minutes']} minutes"
@@ -4116,6 +4340,7 @@ class DanusRun:
                     except RuntimeError:
                         pass  # the run is ending anyway: its facts are still sent
                     self.sync(api, dm, vm, name, graph, self.read(), final=True)
+                self.api_switch(vm, off=True)
                 self.finish(api, reason, final_status)
                 vm.stop()
             except (ApiError, OSError, subprocess.SubprocessError) as e:
@@ -4280,6 +4505,35 @@ class DanusRun:
             return e.status != 409  # a network problem is not a cancellation
         return True
 
+    def api_switch(self, vm, off=False):
+        """Puts the member's Claude API key where the adapter reads it while Claude's work goes through the API, and removes it
+        otherwise: the adapter then signs Claude in with the subscription. Written only when this changes."""
+        if self.read().get("engine") != "claude" and not off:
+            return
+        key = None if off or not claude_api_now() else claude_api_available()
+        if getattr(self, "api_key_put", "") == key:
+            return
+        if getattr(vm, "native", False):
+            path = vm.tools / "api_key"
+            if key:
+                vm.tools.mkdir(parents=True, exist_ok=True)
+                fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+                with os.fdopen(fd, "w", encoding="utf-8") as f:
+                    f.write(key + "\n")
+            else:
+                try:
+                    path.unlink()
+                except OSError:
+                    pass
+        else:
+            d = shlex.quote(OQ_CLAUDE_DIR)
+            r = DanusManager().sh(vm, f"umask 077; [ -d {d} ] && cat > {d}/api_key" if key else f"rm -f {d}/api_key", timeout=60, input_text=(key + "\n") if key else None)
+            if r.returncode != 0 and key:
+                return  # tried again at the next tick
+        self.api_key_put = key
+        if key or not off:
+            say(f"{time.strftime('%H:%M:%S')}  Claude now works with {'your API key' if key else 'your subscription'}.")
+
     def collect(self, vm):
         """Claude runs report their tokens, real model, limits and errors, since Claude has no usage reading."""
         if self.read().get("engine") != "claude":
@@ -4313,6 +4567,8 @@ class DanusRun:
                     self.write(model=ev["model"])
                 continue
             Ledger().add(tokens=max(0, int(ev.get("tokens") or 0)))
+            if ev.get("api"):
+                ApiSpend().add(ev.get("cost_usd"))
             if ev.get("role") == "worker" and str(ev.get("model") or "").startswith("claude-"):
                 self.write(model=ev["model"])
             if not ev.get("failed"):
@@ -4320,6 +4576,8 @@ class DanusRun:
                 continue
             error = str(ev.get("error") or "")
             try:
+                if ev.get("api"):
+                    api_failed(error)
                 check_limit_text(error, "claude")
             except LimitReached as e:
                 # Claude's limit holds Claude only: ChatGPT may go on working (a proof search on Claude reported it).
@@ -5040,7 +5298,8 @@ def prover_round(api, campaign, round_, opts):
         try:
             cmd = worker_command(opts.provider, gate, workdir, opts.model, True, box.role)
             cmd[0] = shutil.which(cmd[0]) or cmd[0]
-            env = {**safe_env(opts.provider), "MCP_TOOL_TIMEOUT": "7200000", "MCP_TIMEOUT": "60000"}
+            paid = opts.provider == "claude" and claude_api_now()
+            env = {**safe_env(opts.provider, paid), "MCP_TOOL_TIMEOUT": "7200000", "MCP_TIMEOUT": "60000"}
             role = PROVER_LEAD_SESSION.format(minutes=round(limit / 60), lanes=max(2, opts.workers * 2), rules=PROVER_RULES, strategy=PROVER_STRATEGY) if session else PROVER_WORKER.format(rules=PROVER_RULES)
             prompt = f"{SAFETY}\n\n{role}\n\nRead PROBLEM.md in the current folder to begin."
             said, active = "", 0.0
@@ -5052,7 +5311,11 @@ def prover_round(api, campaign, round_, opts):
                     out = p.stdout
                     active += time.time() - began
                     Ledger().add(seconds=time.time() - began, tokens=count_tokens(opts.provider, out))
+                    if paid:
+                        ApiSpend().add(claude_cost(out))
                     if p.returncode != 0:
+                        if paid:
+                            api_failed((p.stderr or out or "")[-2000:])
                         check_limit_text((p.stderr or out or "")[-2000:], opts.provider)
                         raise RuntimeError(f"{opts.provider} stopped with an error: {(p.stderr or out or '').strip()[-300:]}")
                     try:
@@ -5280,6 +5543,8 @@ TOOL_LOGIN = {"claude": ["claude", "auth", "login"], "codex": ["codex", "login"]
 def tool_signed_in(name):
     if not shutil.which(name):
         return False
+    if name == "claude" and claude_api_only():
+        return True  # the API key signs Claude in: no subscription is needed
     cmd = [shutil.which(name), "login", "status"] if name == "codex" else [shutil.which(name), "auth", "status"]
     try:
         return subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, timeout=20, env=safe_env(name)).returncode == 0
@@ -5396,8 +5661,8 @@ class Service:
         dm = DanusManager()
         procedures = [{**x, "on": procedure_on(limits, x["id"]), "default_on": x["id"] in PROCEDURES_ON} for x in new_procedures(cfg.get("url"))] if cfg.get("url") else []
         return {"procedures": procedures, "lean": lean_public(), "models": models_public(), "backup": backup_public(projects), "update": read_update(), "danus_run": DanusRun().public(), "version": VERSION, "connected": bool(cfg.get("key")) and not error, "url": cfg.get("url", ""), "error": error, "projects": projects, "tools": tools, "provider": provider,
-                "running": self.running(), "stopping": self.running() and self.stop_flag.is_set(), "allowed": allowed, "reason": reason, "retry_at": retry, "limits": limits, "day": day, "windows": windows,
-                "current": dict(NOW) if NOW and self.running() else None, "recent": list(RECENT)[-12:][::-1], "log": list(self.log)[-60:], "jobs": self.jobs, "danus": {**dm.state(), "engine": danus_engine(), "claude_accepted": danus_claude_accepted(), "claude_ready": danus_claude_ready(), "claude_token": read_claude_token() is not None, "mode": danus_mode(), "can_native": native_possible(), "here": here(), "isolated_installed": sys.platform == "darwin" and danus_mode() == "native" and LimaVm().exists(), "unavailable": dm.unavailable_reason()}}
+                "running": self.running(), "stopping": self.running() and self.stop_flag.is_set(), "allowed": allowed, "reason": reason, "retry_at": retry, "limits": limits, "day": day, "windows": windows, "claude_api": claude_api_public(limits),
+                "current": dict(NOW) if NOW and self.running() else None, "recent": list(RECENT)[-12:][::-1], "log": list(self.log)[-60:], "jobs": self.jobs, "danus": {**dm.state(), "engine": danus_engine(), "claude_accepted": danus_claude_accepted(), "claude_ready": danus_claude_ready(), "claude_token": read_claude_token() is not None, "api_only": claude_api_only(limits), "mode": danus_mode(), "can_native": native_possible(), "here": here(), "isolated_installed": sys.platform == "darwin" and danus_mode() == "native" and LimaVm().exists(), "unavailable": dm.unavailable_reason()}}
 
 
 def load_prefs():
@@ -5540,6 +5805,11 @@ def make_handler(service, token, port):
                 if service.jobs.get("danus", {}).get("running"):
                     raise Stop("Wait for the current installation to finish.")
                 DanusManager().choose_mode(b.get("mode"), b.get("accept") is True)
+            elif path == "/api/claude-api-key":
+                if b.get("remove") is True:
+                    remove_claude_api_key()
+                else:
+                    save_claude_api_key(b.get("key"))
             elif path == "/api/danus/claude-token":
                 if DanusRun().alive():
                     raise Stop("Stop the proof search first.")
@@ -5730,6 +6000,14 @@ def cmd_limits(a):
             changes[k] = v
     if a.billing:
         changes["ai_billing"] = a.billing
+    if a.api_cap is not None:
+        changes["claude_api_cap_usd"] = a.api_cap
+    if a.claude_api_key == "remove":
+        remove_claude_api_key()
+        print("The Claude API key was removed from this computer.")
+    elif a.claude_api_key == "set":
+        save_claude_api_key(getpass.getpass("Paste your Claude API key (it is not shown): ") if sys.stdin.isatty() else sys.stdin.readline())
+        print("The Claude API key is kept on this computer. Only Claude gets it.")
     if a.only:
         changes["kinds"] = [x.strip() for x in a.only.split(",")]
         if any(x not in KINDS for x in changes["kinds"]):
@@ -5742,7 +6020,14 @@ def cmd_limits(a):
     day = Ledger().read()
     print(f"Paused: {'yes' if limits['paused'] else 'no'}")
     for t, name in (("claude", "Claude"), ("codex", "ChatGPT")):
-        print(f"Billing for {name}: " + ("subscription only, API keys are ignored" if billing_of(limits, t) == "subscription" else "API keys allowed, charged per use by the provider"))
+        print(f"Billing for {name}: " + {"subscription": "subscription only, API keys are ignored", "hold": "subscription, then the API key while the subscription is on hold",
+                                          "api": "API keys allowed, charged per use by the provider"}[billing_of(limits, t)])
+    c = claude_api_public(limits)
+    if billing_of(limits, "claude") != "subscription":
+        key = "key saved" if c["key"] else "key from the environment" if c["env_key"] else "no key"
+        cap = f"of a ${c['cap']:g} cap" if c["cap"] else "no cap"
+        held = f" ({c['held_reason']})" if c["held_reason"] else ""
+        print(f"Claude API: {key}, ${c['spent']:.2f} spent this month, {cap}, {'used now' if c['active'] else 'not used now'}{held}")
     print(f"Stop at: {limits['max_session_percent']}% of the session limit, {limits['max_weekly_percent']}% of the weekly limit (ChatGPT only)")
     print(f"Today: {day['tasks']}/{limits['tasks_per_day'] or 'no limit'} tasks, {round(day['seconds'] / 60)}/{limits['minutes_per_day'] or 'no limit'} min, {day['tokens']}/{limits['tokens_per_day'] or 'no limit'} tokens")
     print(f"Per task: {limits['task_minutes']} min. Hours: {limits['hours'] or 'all day'}. Work: {', '.join(limits['kinds']) or 'none'}")
@@ -6732,7 +7017,10 @@ def parser():
     for flag, kind in (("max-session-percent", int), ("max-weekly-percent", int), ("tasks-per-day", int), ("minutes-per-day", int), ("tokens-per-day", int), ("task-minutes", int), ("hours", str), ("danus-workers", int), ("danus-minutes", int)):
         l.add_argument("--" + flag, type=kind)
     l.add_argument("--only", help="comma-separated: extract, ask, bib, derive, review, lean")
-    l.add_argument("--billing", help="subscription or api, for both tools, or for each as claude=api,codex=subscription: api allows paid API keys, charged per use")
+    l.add_argument("--billing", help="subscription or api, for both tools, or for each as claude=api,codex=subscription: api allows paid API keys, charged per use; "
+                   "for Claude, hold uses the API key only while the subscription is on hold")
+    l.add_argument("--api-cap", type=float, help="Claude's API spending per month, in dollars, at which the API key is no longer used (0: no cap)")
+    l.add_argument("--claude-api-key", choices=["set", "remove"], help="set: read a Claude API key without echo and keep it on this computer; remove: delete it")
     l.add_argument("--pause", action="store_true")
     l.add_argument("--resume", action="store_true")
     l.set_defaults(fn=cmd_limits)
@@ -6843,7 +7131,7 @@ label.f{display:grid;gap:4px;margin-bottom:12px;font-weight:650;font-size:13px}l
 .run-form h3{font-size:13px;margin:0 0 8px}.run-form textarea{width:100%;padding:8px 10px;border:1px solid var(--line);border-radius:9px;background:var(--panel);color:var(--text);font:inherit;resize:vertical}.run-btn{width:100%;padding:12px;font-size:15px}.advice .warns{margin:0;padding-left:18px;color:var(--warn)}.run-form h3{margin:14px 0 8px}.run-presets{margin-bottom:10px}
 .err{padding:10px 12px;border-radius:9px;background:var(--badbg);color:var(--bad);margin-bottom:12px;overflow-wrap:anywhere}.note{padding:10px 12px;border-radius:9px;background:var(--soft);font-size:13px;margin:10px 0}.code{font:700 20px ui-monospace,Menlo,monospace;letter-spacing:.06em}
 .steps{display:grid;gap:4px;margin:0 0 14px;padding:0;list-style:none;counter-reset:s}.steps li{display:flex;gap:12px;align-items:flex-start;padding:8px 0}.steps li>span{display:grid;min-width:0}.steps small{color:var(--muted)}.steps i{flex:none;width:24px;height:24px;border-radius:50%;display:grid;place-items:center;background:var(--line);font-style:normal;font-size:12px;font-weight:800}.steps li.ok i{background:var(--good);color:#fff}.steps li.ok b{color:var(--muted)}.steps li.next i{background:var(--accent);color:#fff}
-fieldset.billing{border:0;margin:0 0 10px;padding:0;display:grid;gap:4px;min-width:0}fieldset.billing legend{font-weight:650;margin:0 0 4px;padding:0}.mode-pick{display:grid;gap:6px;margin:0 0 12px}.mode-pick>b{grid-column:1/-1}.inst-head{padding-top:0;flex-wrap:wrap}.inst-head .actions{flex-wrap:nowrap;flex-shrink:0;width:auto;justify-content:flex-end}.inst-part{padding-top:12px;border-top:1px solid var(--line)}.inst-part .mode-pick{grid-template-columns:1fr 1fr;margin:0}.mode-pick .check{align-items:flex-start;padding:9px 10px;border:1px solid var(--line);border-radius:9px}.actions{display:flex;flex-wrap:wrap;gap:8px}
+fieldset.billing{border:0;margin:0 0 10px;padding:0;display:grid;gap:4px;min-width:0}.api-box{margin:6px 0 4px 26px;padding:4px 14px 12px;border:1px solid var(--line);border-radius:9px;display:grid;gap:8px}.api-box>.row{padding:10px 0;border-top:0}.api-box>.row+.row{border-top:1px solid var(--line)}.api-box .f{margin:0}.api-box>.f:last-child{padding-top:12px;border-top:1px solid var(--line)}.cap-row{display:flex;gap:8px;align-items:center}.api-box .row .actions{flex-wrap:nowrap;flex-shrink:0;width:auto}.cap-row input{max-width:140px}fieldset.billing legend{font-weight:650;margin:0 0 4px;padding:0}.mode-pick{display:grid;gap:6px;margin:0 0 12px}.mode-pick>b{grid-column:1/-1}.inst-head{padding-top:0;flex-wrap:wrap}.inst-head .actions{flex-wrap:nowrap;flex-shrink:0;width:auto;justify-content:flex-end}.inst-part{padding-top:12px;border-top:1px solid var(--line)}.inst-part>small.block{display:block;margin:2px 0 10px}.inst-part .mode-pick{grid-template-columns:1fr 1fr;margin:0}.mode-pick .check{align-items:flex-start;padding:9px 10px;border:1px solid var(--line);border-radius:9px}.actions{display:flex;flex-wrap:wrap;gap:8px}
 .toggle{all:unset;flex:none;display:inline-flex;align-items:center;gap:8px;cursor:pointer;font-size:12.5px;font-weight:700;color:var(--muted);min-width:86px;justify-content:flex-end}.toggle i{position:relative;width:34px;height:20px;border-radius:99px;background:var(--line);transition:background .15s}.toggle i:after{content:"";position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:50%;background:#fff;box-shadow:0 1px 2px #0005;transition:left .15s}.toggle[aria-checked=true]{color:var(--good)}.toggle[aria-checked=true] i{background:var(--good)}.toggle[aria-checked=true] i:after{left:16px}.toggle:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:6px}.row.off b{color:var(--muted)}
 input.switch{-webkit-appearance:none;appearance:none;flex:none;position:relative;width:36px;height:21px;margin:1px 0 0;border-radius:99px;background:var(--line);cursor:pointer;transition:background .15s}input.switch:after{content:"";position:absolute;top:2px;left:2px;width:17px;height:17px;border-radius:50%;background:#fff;box-shadow:0 1px 2px #0005;transition:left .15s}input.switch:checked{background:var(--good)}input.switch:checked:after{left:17px}input.switch:disabled{opacity:.45;cursor:default}
 .wrow{display:grid;grid-template-columns:minmax(0,1fr) minmax(180px,250px);gap:8px 16px;align-items:center;padding:11px 0;border-top:1px solid var(--line)}.panel h2+.wrow,.panel .hint+.wrow{border-top:0}.wmain{display:flex;gap:11px;align-items:flex-start;min-width:0;cursor:pointer}.wmain>span{display:grid;gap:1px;min-width:0}.wmain small{color:var(--muted);font-size:12.5px}.wrow.off .wmain b{color:var(--muted)}.wrow.off select{opacity:.55}.wrow.sub .wmain{cursor:default}.nosw{flex:none;width:36px}.wrow>.btn{justify-self:end}
@@ -6854,10 +7142,10 @@ button.link{all:unset;cursor:pointer;color:var(--accent);font-weight:600}button.
 .savebar{position:sticky;bottom:12px;z-index:5;display:flex;align-items:center;gap:8px;margin-top:14px;padding:10px 12px 10px 16px;border:1px solid var(--accent);border-radius:12px;background:var(--panel);box-shadow:0 8px 24px #0002}.savebar span{flex:1;font-weight:650}
 @media(max-width:900px){.presets{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:680px){.wrow{grid-template-columns:minmax(0,1fr)}.wmodel{padding-left:47px}.wrow>.btn{justify-self:start;margin-left:47px}.hours{grid-template-columns:repeat(2,minmax(0,1fr))}}
-@media(max-width:680px){.app{display:block}nav{flex-direction:row;overflow-x:auto;padding:8px;position:sticky;z-index:6;height:auto}.brand{display:none}nav button{flex:none;padding:7px 9px}nav button span{display:none}nav button.on span{display:inline}nav button em{margin-left:2px}.ver{margin:0 0 0 auto;flex:none;display:flex;align-items:center;gap:8px;padding:0 6px;border:0}.ver small:first-child,.ver a{display:none}.update{flex-wrap:wrap}.row{flex-wrap:wrap}.row>.actions{width:100%}.inst-head .actions{flex-wrap:wrap;flex-shrink:1;width:100%}.inst-head .actions .btn{flex:1 1 100%}.inst-part .mode-pick{grid-template-columns:1fr}main{padding:16px}.grid{grid-template-columns:minmax(0,1fr)}.hero{flex-wrap:wrap;padding:18px}.hero .btn{width:100%}.tiles{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:680px){.app{display:block}nav{flex-direction:row;overflow-x:auto;padding:8px;position:sticky;z-index:6;height:auto}.brand{display:none}nav button{flex:none;padding:7px 9px}nav button span{display:none}nav button.on span{display:inline}nav button em{margin-left:2px}.ver{margin:0 0 0 auto;flex:none;display:flex;align-items:center;gap:8px;padding:0 6px;border:0}.ver small:first-child,.ver a{display:none}.update{flex-wrap:wrap}.row{flex-wrap:wrap}.row>.actions{width:100%}.inst-head .actions{flex-wrap:wrap;flex-shrink:1;width:100%}.api-box .row .actions{flex-wrap:wrap;flex-shrink:1;width:100%}.inst-head .actions .btn{flex:1 1 100%}.inst-part .mode-pick{grid-template-columns:1fr}main{padding:16px}.grid{grid-template-columns:minmax(0,1fr)}.hero{flex-wrap:wrap;padding:18px}.hero .btn{width:100%}.tiles{grid-template-columns:repeat(2,minmax(0,1fr))}}
 </style></head><body><div class="app"><nav aria-label="Sections"><div class="brand"><i>OQ</i>Open Questions AI</div><button data-v="home"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></svg><span>Home</span><em id=navdot></em></button><button data-v="work"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6h11M9 12h11M9 18h11"/><path d="m3.5 6 1 1 2-2M3.5 12l1 1 2-2M3.5 18l1 1 2-2"/></svg><span>Work</span></button><button data-v="limits"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.3 19a10 10 0 1 1 17.4 0"/><path d="m12 14 4-4"/></svg><span>Limits</span></button><button data-v="danus"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/><path d="M19 16v5M16.5 18.5h5"/></svg><span>Prove new facts</span></button><button data-v="backup"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="4" rx="1"/><path d="M5 8v11a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8M10 12h4"/></svg><span>Backups</span></button><button data-v="account"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg><span>Accounts</span></button><div class=ver id=ver></div></nav><main id="m">Loading…</main></div>
 <script>
-const T='__TOKEN__';const VIEWS=['home','work','limits','danus','backup','account'];let OP={},CTR=0,S=null,view=VIEWS.includes(location.hash.slice(1))?location.hash.slice(1):'home',draft=null,msg='',paint=0,R=null,O={},checking=false,updating=false,BD=null,CF={},connectErr='',connecting=false,pressing=false;
+const T='__TOKEN__';const VIEWS=['home','work','limits','danus','backup','account'];let OP={},CTR=0,AKR=0,S=null,view=VIEWS.includes(location.hash.slice(1))?location.hash.slice(1):'home',draft=null,msg='',paint=0,R=null,O={},checking=false,updating=false,BD=null,CF={},connectErr='',connecting=false,pressing=false;
 const e=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const call=async(p,b={})=>{msg='';try{const r=await fetch(p,{method:'POST',headers:{'Content-Type':'application/json','X-OQ-Token':T},body:JSON.stringify(b)});const d=await r.json();if(!r.ok)msg=d.error||'Error';}catch{msg='The app is not responding.'}await load()};
 const load=async()=>{try{const r=await fetch('/api/state',{headers:{'X-OQ-Token':T}});S=await r.json();if(!draft)draft={...S.limits};render()}catch{document.getElementById('m').innerHTML=updating?'<div class=note role=status>The new version is starting…</div>':'<div class=err>The app stopped. Close this window and open it again.</div>'}};
@@ -6892,7 +7180,7 @@ const onboard=()=>{const ai=['claude','codex'].some(n=>S.tools?.[n]?.signed_in),
 const danusLine=()=>{const r=S.danus_run||{};if(!r.active)return'';const w=r.status==='waiting';return`<section class="panel row ${w?'':'on'}" style="align-items:center"><div><b>${w?(r.retry_at?`Proof search paused until ${e(when(r.retry_at))}`:'Proof search paused until the limit resets'):'Proof search running'}</b><small>${w?'It continues by itself after the reset. Keep this app open.':`${r.fact_count||0} new fact${r.fact_count===1?'':'s'} so far.`}</small></div><button class=btn data-go=danus>Open</button></section>`};
 // Each AI signed in here has its own status: one at its subscription limit leaves the other one at work, as the main AI or as the
 // independent checker of the other one's work.
-const aiStatus=()=>{const H=(S.day&&S.day.holds)||{},on=['claude','codex'].filter(t=>S.tools?.[t]?.signed_in);if(on.length<2&&!on.some(t=>H[t]))return'';return`<section class="panel ai-status" aria-label="Status of each AI">${on.map(t=>{const h=H[t],n=t==='claude'?'Claude':'ChatGPT',main=t===S.provider;return`<div class="row ${h?'hold':'on'}"><span class=dot></span><b>${n}</b><small>${main?'main AI':'checks the other one'}</small><span class=grow></span><span>${h?`On hold until ${e(when(h.until))}: ${e(h.reason)}`:'Available'}</span></div>`}).join('')}</section>`};
+const aiStatus=()=>{const H=(S.day&&S.day.holds)||{},on=['claude','codex'].filter(t=>S.tools?.[t]?.signed_in);if(on.length<2&&!on.some(t=>H[t]))return'';return`<section class="panel ai-status" aria-label="Status of each AI">${on.map(t=>{const h=H[t],n=t==='claude'?'Claude':'ChatGPT',main=t===S.provider;const k=t==='claude'&&S.claude_api?.active;return`<div class="row ${h&&!k?'hold':'on'}"><span class=dot></span><b>${n}</b><small>${main?'main AI':'checks the other one'}</small><span class=grow></span><span>${k?(h?`Subscription on hold until ${e(when(h.until))}: working with your API key`:'Working with your API key')+` (${money(S.claude_api.spent)}${S.claude_api.cap?' of '+money(S.claude_api.cap):''} this month)`:h?`On hold until ${e(when(h.until))}: ${e(h.reason)}`:'Available'}</span></div>`}).join('')}</section>`};
 const home=()=>`<h1>Home</h1><p class=sub>Your computer helps your research projects, within the limits you set.</p>${updateBanner()}${danusLine()}${!S.connected||!S.provider?onboard():hero()+aiStatus()+usage()+`<div class=grid>${projects()}${recent()}</div>`+setupBox()}<details class=panel data-keep=log ${OPEN.has('log')?'open':''}><summary>Full activity log</summary><div class=log tabindex=0>${S.log.slice().reverse().map(x=>`<div><span>${e(x.at)}</span>${e(x.text)}</div>`).join('')||'<div class=empty>Nothing yet.</div>'}</div></details>`;
 // On every page but Home: where the client stands, in one line.
 const topbar=()=>{if(view==='home'||!S)return'';const c=S.current,[t,x]=!S.connected?['hold','Not connected']:S.running&&S.stopping?['hold','Stopping after the task under way']:S.running&&S.allowed?['on',c?'Working: '+c.kind+(c.subject?': '+c.subject:''):'Working: between tasks']:S.running?['hold','On hold: '+S.reason]:['','Not running'];return`<div class="top ${t}" role=status><span class=dot></span><span title="${e(x)}">${e(x)}</span><button class=link data-go=home>Home</button></div>`};
@@ -6928,7 +7216,7 @@ const limits=()=>{const cur=preset(draft),codex=S.tools?.codex?.signed_in||S.pro
 <section class=panel><h2>Working hours</h2><label class=check>${sw('data-hall',!draft.hours,'All day')} <span><b>All day</b></span></label>${draft.hours?`<div class=hours><label class=f>From<select data-h=0>${hourOpts(h1)}</select></label><label class=f>Until<select data-h=1>${hourOpts(h2)}</select></label></div><p class=hint>Overnight works too, for example from 22:00 until 07:00.</p>`:''}</section>${saveBar()}`};
 const setupBox=()=>{const n=(draft||S.limits).kinds.length,l=preset(S.limits);return`<section class=panel><h2>This computer</h2><div class=row><div><b>Work</b><small>${n} kind${n===1?'':'s'} of work turned on</small></div><button class=btn data-go=work>Change</button></div><div class=row><div><b>Limits</b><small>${l==='custom'?'Custom':PRESETS[l][0]} · ${capText(S.limits.tasks_per_day)} tasks and ${S.limits.minutes_per_day?S.limits.minutes_per_day+' minutes':'no time cap'} a day${S.limits.hours?' · '+e(S.limits.hours.replace('-',':00 to '))+':00':''}</small></div><button class=btn data-go=limits>Change</button></div></section>`};
 const account=()=>{const t=n=>{const x=S.tools[n],j=S.jobs['install-'+n]?.running,g=S.jobs['login-'+n]?.running;return`<div class=row><div><b>${toolName(n)}</b><small>${x.installed?(x.signed_in?'Installed and signed in':'Installed, sign-in needed'):'Not installed'}${x.via_app?' · from Claude for Mac':''}</small></div>${!x.installed?`<button class=btn data-tool=install data-n=${n} ${j?'disabled':''}>${j?'Installing…':'Install'}</button>`:!x.signed_in?`<button class="btn primary" data-tool=login data-n=${n} ${g?'disabled':''}>${g?'Check your browser…':'Sign in'}</button>`:`<button class=btn data-use=${n} ${S.provider===n?'disabled':''}>${S.provider===n?'In use':'Use this'}</button>`}</div>`};
- return`<h1>Accounts</h1><p class=sub>The app uses your own AI account, on this computer.</p><section class=panel><h2>1. Choose your AI</h2>${t('claude')}${t('codex')}</section><section class=panel><h2>2. Connect to the platform</h2>${S.connected?`<div class=row><div><b>Connected</b><small>${e(S.url)}</small></div><button class="btn danger" data-a=disconnect>Disconnect</button></div>`:`<label class=f>Platform address<input type=text id=url data-c=url value="${e(CF.url??(S.url||'https://projects.ludovicpatey.com'))}"></label><label class=f>Personal key<small>Create it on your profile page on the platform, then paste it here.</small><input type=password id=key data-c=key autocomplete=off placeholder="ouk_…" value="${e(CF.key||'')}"></label>${connectErr||S.error?`<div class=err id=cerr role=alert>${e(connectErr||S.error)}</div>`:''}<button class="btn primary" data-a=connect ${connecting?'disabled':''}>${connecting?'Connecting…':'Connect'}</button>`}</section><section class=panel><h2>3. How AI use is paid</h2><p class=sub>For each AI, separately.</p>${[['claude','Claude'],['codex','ChatGPT']].map(([k,n])=>{const v=bill(k);return`<fieldset class=billing><legend>${n}</legend><label class=check><input type=radio name=billing-${k} data-billing="${k}:subscription" ${v==='subscription'?'checked':''}> <span><b>My subscription only</b> (recommended). ${n} API keys on this computer are ignored.</span></label><label class=check><input type=radio name=billing-${k} data-billing="${k}:api" ${v==='api'?'checked':''}> <span><b>Allow a paid API key.</b> The provider charges each use of ${n}.</span></label></fieldset>`}).join('')}<div class=note>If you turned on <b>usage credits</b> in your Claude settings, background work can spend them after your plan limit. Keep them off, or set a monthly cap.</div></section>${updatesPanel()}`};
+ return`<h1>Accounts</h1><p class=sub>The app uses your own AI account, on this computer.</p><section class=panel><h2>1. Choose your AI</h2>${t('claude')}${t('codex')}</section><section class=panel><h2>2. Connect to the platform</h2>${S.connected?`<div class=row><div><b>Connected</b><small>${e(S.url)}</small></div><button class="btn danger" data-a=disconnect>Disconnect</button></div>`:`<label class=f>Platform address<input type=text id=url data-c=url value="${e(CF.url??(S.url||'https://projects.ludovicpatey.com'))}"></label><label class=f>Personal key<small>Create it on your profile page on the platform, then paste it here.</small><input type=password id=key data-c=key autocomplete=off placeholder="ouk_…" value="${e(CF.key||'')}"></label>${connectErr||S.error?`<div class=err id=cerr role=alert>${e(connectErr||S.error)}</div>`:''}<button class="btn primary" data-a=connect ${connecting?'disabled':''}>${connecting?'Connecting…':'Connect'}</button>`}</section><section class=panel><h2>3. How AI use is paid</h2><p class=sub>For each AI, separately.</p>${claudeBilling()}${(()=>{const v=bill('codex');return`<fieldset class=billing><legend>ChatGPT</legend><label class=check><input type=radio name=billing-codex data-billing="codex:subscription" ${v==='subscription'?'checked':''}> <span><b>My subscription only</b> (recommended). ChatGPT API keys on this computer are ignored.</span></label><label class=check><input type=radio name=billing-codex data-billing="codex:api" ${v==='api'?'checked':''}> <span><b>Allow a paid API key.</b> The provider charges each use of ChatGPT.</span></label></fieldset>`})()}<div class=note>If you turned on <b>usage credits</b> in your Claude settings, background work can spend them after your plan limit. Keep them off, or set a monthly cap.</div></section>${updatesPanel()}`};
 // Updates: the version, its check, and whether the engine updates itself. The installer of the app is never run by itself.
 const updatesPanel=()=>{const u=S.update||{},engine=!!u.shell;const state=u.available?`Version ${u.latest} is available${u.mode==='installer'?(u.needs_app?': it needs the new app, to download and install.':': download the new app.'):'.'}`:u.error?u.error:u.checked_at?`Up to date. Checked ${when(u.checked_at)}.`:'Not checked yet.';return`<section class=panel><h2>4. Updates</h2><div class=row><div><b>Version ${e(S.version)}${engine&&u.shell!==S.version?` <span class="pill muted" title="The version of the app installed on this computer. Its engine updates without reinstalling it.">app ${e(u.shell)}</span>`:''}</b><small>${e(state)}</small></div><div class=actions>${u.available&&u.mode!=='installer'?updateButton(u):''}<button class=btn data-a=updatecheck ${checking?'disabled':''} title="Asks GitHub and the platform for a newer version. Nothing is installed.">${checking?'Checking…':'Check now'}</button></div></div>${engine?`<div class="row${u.auto?'':' off'}"><div><b>Install updates automatically</b><small>Updates of the engine install themselves, between two tasks and never during a proof search; the app restarts and the work resumes. A new version of the app itself is never installed by itself: you are asked to download it.</small></div><button class=toggle role=switch aria-checked=${!!u.auto} data-a=updateauto title="${u.auto?'Stop installing updates by themselves: the app then shows Update now':'Install engine updates by themselves when no work is under way'}" aria-label="Install updates automatically: ${u.auto?'on':'off'}">${u.auto?'On':'Off'}<i></i></button></div>`:''}${u.engine_problem?`<div class=err>${e(u.engine_problem)}</div>`:''}</section>`};
 const fmtMin=m=>{m=Math.round(m);return m>=60?`${Math.floor(m/60)} h ${String(m%60).padStart(2,'0')}`:`${m} min`};
@@ -6967,9 +7255,17 @@ const adviceBox=()=>{const a=danusAdvice(O[R.project_id]||{},R.goal,S.danus.engi
  return w.length?`<div class="note advice"><ul class=warns>${w.map(x=>`<li>${e(x)}</li>`).join('')}</ul></div>`:''};
 const runSummary=t=>`Runs for <b>${t}</b>${R.minutes&&R.finish_round?', then lets each agent finish its round':''}, and stops ${S.danus.engine==='claude'?'at your daily caps or when Claude reports a limit':`at <b>${R.stop_session}%</b> of the session or <b>${R.stop_weekly}%</b> of the week`}. ${R.on_limit==='resume'?(R.minutes?'It waits for each reset, then continues until the time is used.':'<b>It continues after every reset until you stop it.</b>'):'It ends at the first limit.'}`;
 const options=async()=>{const id=R?.project_id;if(!id||O[id]||OP[id])return;OP[id]=1;try{const r=await fetch('/api/danus/options',{method:'POST',headers:{'Content-Type':'application/json','X-OQ-Token':T},body:JSON.stringify({project_id:id})});if(r.ok){O[id]=await r.json();if(R&&R.preset&&R.preset!=='custom')applyChoice(R.preset);if(view==='danus'){const a=document.activeElement;if(a?.dataset?.r!=='goal')render()}}}catch{}finally{delete OP[id]}};
-const here=()=>S.danus?.here||'this computer';const CLAUDE_WARNING=()=>'Prove with Claude, directly on '+here()+'?\n\nThe agents have no shell. They can read only their folder, their project and their instructions, and write only in their folder. They can search the web, and what they read is sent to Claude. This uses your Claude subscription, and Claude does not report how much of it remains.';const engineChoice=d=>`<div class=mode-pick role=radiogroup aria-label="AI engine"><b>AI engine</b><label class=check><input type=radio name=dengine data-dengine=chatgpt ${d.engine!=='claude'?'checked':''} ${S.danus_run?.active?'disabled':''}> <span><b>ChatGPT</b>. Reports its usage.</span></label><label class=check><input type=radio name=dengine data-dengine=claude ${d.engine==='claude'?'checked':''} ${S.danus_run?.active?'disabled':''}> <span><b>Claude</b> (experimental). Uses your Claude plan. In the isolated machine, it needs a token you create once.</span></label></div>`;const NATIVE_WARNING=()=>'Run proof searches directly on '+here()+'?\n\nThe AI agents stay inside the Codex sandbox: they can write only in their folder and temporary folders, and have no direct network access. But they CAN READ the files of your account, and what they read can be sent to ChatGPT as part of their work. An isolated machine prevents this. Choose this only if you trust the problems and sources you give them.';
+const here=()=>S.danus?.here||'this computer';const CLAUDE_WARNING=()=>'Prove with Claude, directly on '+here()+'?\n\nThe agents have no shell. They can read only their folder, their project and their instructions, and write only in their folder. They can search the web, and what they read is sent to Claude. This uses your Claude subscription, and Claude does not report how much of it remains.';const engineChoice=d=>`<div class=mode-pick role=radiogroup aria-label="AI engine"><b>AI engine</b><label class=check><input type=radio name=dengine data-dengine=chatgpt ${d.engine!=='claude'?'checked':''} ${S.danus_run?.active?'disabled':''}> <span><b>ChatGPT</b>. Reports its usage.</span></label><label class=check><input type=radio name=dengine data-dengine=claude ${d.engine==='claude'?'checked':''} ${S.danus_run?.active?'disabled':''}> <span><b>Claude</b> (experimental). ${d.api_only?'Uses your Claude API key, as chosen on the Accounts page: no subscription needed.':'Uses your Claude plan. In the isolated machine, it needs a token you create once.'}</span></label></div>`;const NATIVE_WARNING=()=>'Run proof searches directly on '+here()+'?\n\nThe AI agents stay inside the Codex sandbox: they can write only in their folder and temporary folders, and have no direct network access. But they CAN READ the files of your account, and what they read can be sent to ChatGPT as part of their work. An isolated machine prevents this. Choose this only if you trust the problems and sources you give them.';
 const modeChoice=d=>d.can_native?`<div class=mode-pick role=radiogroup aria-label="Where proving runs"><label class=check><input type=radio name=dmode data-dmode=isolated ${d.mode!=='native'?'checked':''}> <span><b>Isolated machine</b> (recommended). The agents cannot see your files. Can use about 8 GB of disk.${d.engine==='claude'?' Claude signs in there with a token you create once.':''}</span></label><label class=check><input type=radio name=dmode data-dmode=native ${d.mode==='native'?'checked':''}> <span><b>Directly on ${here()}</b>. About 1 GB. ${d.engine==='claude'?'The agents have no shell, and read only their folder and project; Claude uses the sign-in of '+here()+'.':'The agents can write only in their folder and temporary folders, but <b>can read your files</b>.'}</span></label></div>`:'<p>The agents run in a separate machine that cannot see your files. It can use about 8 GB of disk.</p>';
-const claudeConnect=d=>{if(d.engine!=='claude'||d.mode==='native')return'';if(d.claude_token&&!CTR)return`<div class=row><div><b>Claude is connected to the isolated machine</b><small>With the token you created. It is kept on this computer and copied into the machine when a proof search starts; only Claude reads it.</small></div><div class=actions><button class=btn data-a=claudetokenreplace>Replace the token</button><button class="btn danger" data-a=claudetokenremove>Remove it</button></div></div>`;return`<div class=note><b>Connect Claude to the isolated machine</b><br>The machine cannot use the sign-in of this computer, so Claude signs in there with a token you create once.<ol><li><button class=btn data-a=claudetokenterm>Open a terminal with claude setup-token</button> Sign in in your browser: the terminal then shows a token that starts with <code>sk-ant-</code>.</li><li><label class=f>Paste the token<input id=ctok type=password autocomplete=off spellcheck=false placeholder="sk-ant-…"></label><button class="btn primary" data-a=claudetoken>Save the token</button></li></ol><small>It stays on this computer and in the isolated machine, and only Claude reads it: the agents cannot. Remove it here at any time.</small></div>`};
+const money=x=>'$'+(+x||0).toFixed(2);
+const apiNow=a=>a.active?'<span class="pill good">Used now</span>':'<span class=pill>Not used now</span>';
+const apiWhy=(a,v)=>a.held_reason?`Held until ${e(when(a.held_until))}: ${e(a.held_reason)}`:a.capped?`This month's cap is reached: the key is used again from the 1st.`:!a.key&&!a.env_key?'Save a key below: until then, Claude waits for its limit to reset.':v==='hold'?(a.active?`Your subscription is on hold${S.day?.holds?.claude?' until '+e(when(S.day.holds.claude.until)):''}: Claude works with the key until the reset.`:'Claude uses your subscription; the key takes over when the subscription is on hold, until its reset.'):'Every Claude call goes through the key.';
+const claudeBilling=()=>{const v=bill('claude'),a=S.claude_api||{},o=(x,b,t)=>`<label class=check><input type=radio name=billing-claude data-billing="claude:${x}" ${v===x?'checked':''}> <span><b>${b}</b> ${t}</span></label>`;
+let h=`<fieldset class=billing><legend>Claude</legend>${o('subscription','My subscription only','(recommended). Claude API keys on this computer are ignored.')}${o('hold','My subscription, then my API key while it is on hold.','When Claude reaches its plan limit, its work and proof searches go on with the key, and return to the subscription at the reset.')}${o('api','My API key for all Claude work.','Anthropic charges each use to the key. No Claude subscription is needed.')}`;
+if(v!=='subscription'){const key=a.key&&!AKR?`<div class=row><div><b>API key saved</b><small>On this computer only, readable by your account alone. Claude gets it; the platform and the agents never do.</small></div><div class=actions><button class=btn data-a=apikeyreplace>Replace</button><button class="btn danger" data-a=apikeyremove>Remove</button></div></div>`:`<label class=f>Claude API key<small>Create it on platform.claude.com, under API keys.${a.env_key&&!a.key?' Until you save one, the key in this program\'s environment (ANTHROPIC_API_KEY) is used.':''}</small><input id=akey type=password autocomplete=off spellcheck=false placeholder="sk-ant-api…"></label><div class=actions><button class="btn primary" data-a=apikeysave>Save the key</button>${AKR?'<button class=btn data-a=apikeycancel>Cancel</button>':''}</div>`;
+h+=`<div class=api-box><div class=row><div><b>This month: ${money(a.spent)}${a.cap?' of '+money(a.cap):''}</b><small>${e(apiWhy(a,v))}</small></div>${apiNow(a)}</div>${key}<label class=f>Monthly cap, in dollars<small>Measured on this computer from the cost Claude reports. At the cap, the key is no longer used until the 1st${v==='api'?' and Claude waits':''}. 0 means no cap.</small><span class=cap-row><input id=acap type=number min=0 max=100000 step=10 value="${a.cap}"><button class=btn data-a=apicapsave>Save the cap</button></span></label></div>`}
+return h+'</fieldset>'};
+const claudeConnect=d=>{if(d.engine!=='claude'||d.mode==='native')return'';if(d.api_only&&!d.claude_token&&!CTR)return`<div class=inst-part><b>Claude signs in with your API key in the isolated machine</b><small class=block>You chose your API key for all Claude work on the Accounts page, so no subscription token is needed. The key is put in the machine while a proof search runs, and removed after.</small><div class=actions><button class=btn data-go=account>Change on Accounts</button><button class=btn data-a=claudetokenreplace title="Lets Claude use your subscription in the isolated machine if you switch back to it on the Accounts page">Add a subscription token</button></div></div>`;if(d.claude_token&&!CTR)return`<div class=inst-part><b>Claude is connected to the isolated machine</b><small class=block>With the token you created. It is kept on this computer and copied into the machine when a proof search starts; only Claude reads it.</small><div class=actions><button class=btn data-a=claudetokenreplace>Replace the token</button><button class="btn danger" data-a=claudetokenremove>Remove it</button></div></div>`;return`<div class=note><b>Connect Claude to the isolated machine</b><br>The machine cannot use the sign-in of this computer, so Claude signs in there with a token you create once.<ol><li><button class=btn data-a=claudetokenterm>Open a terminal with claude setup-token</button> Sign in in your browser: the terminal then shows a token that starts with <code>sk-ant-</code>.</li><li><label class=f>Paste the token<input id=ctok type=password autocomplete=off spellcheck=false placeholder="sk-ant-…"></label><button class="btn primary" data-a=claudetoken>Save the token</button></li></ol><small>It stays on this computer and in the isolated machine, and only Claude reads it: the agents cannot. Remove it here at any time.</small></div>`};
 const danus=()=>{const d=S.danus,j=S.jobs.danus?.running,r=S.danus_run||{};return`<h1>Prove new facts</h1><p class=sub>A team of AI agents searches for new proofs, using the open-source system Danus. It is the heaviest use of your subscription, so it runs only when you press Start.</p>${d.error?`<div class=err>${e(d.error)}</div>`:''}${d.login?`<section class=panel><div class=note><b>Sign in to ChatGPT to start proving</b><br>Open <a href="${e(d.login.url)}" target=_blank rel="noopener noreferrer">${e(d.login.url)}</a> and enter:<div class=code>${e(d.login.code)}</div></div></section>`:''}${d.ready?runStatus(r)+(r.active?'':runForm())+`<section class=panel><div class="row inst-head"><div><b>Installed</b><small>${d.engine==='claude'?(d.mode==='native'?'Runs on Claude, directly on '+here()+', with no shell.':'Runs on Claude in an isolated '+e(d.backend||'machine')+', with no shell.'):d.mode==='native'?'Runs directly on '+here()+', inside the Codex sandbox.':'Runs in an isolated '+e(d.backend||'machine')+'.'}</small></div><div class=actions>${d.can_native?`<button class=btn data-a=danusmode ${j||r.active?'disabled':''}>${d.mode==='native'?'Use an isolated machine':'Run directly on '+here()}</button>`:''}<button class="btn danger" data-a=danusremove ${j||r.active?'disabled':''}>Remove the prover</button></div></div><div class=inst-part>${engineChoice(d)}</div>${claudeConnect(d)}${d.isolated_installed?`<div class=row><div><b>Isolated machine</b><small>Still on ${here()}, and can use about 8 GB.</small></div><button class="btn danger" data-a=danusremoveiso ${j||r.active?'disabled':''}>Remove it</button></div>`:''}</section>`:`<section class=panel>${d.unavailable?`<div class=note>${e(d.unavailable)}</div>${engineChoice(d)}`:j?`<div class=row><div><b>${e(d.step||'Installing')}</b><small>You can keep using your computer.</small></div><span class=pill>In progress</span></div>`:`<p>The first installation takes several minutes.</p>${engineChoice(d)}${modeChoice(d)}${claudeConnect(d)}<button class="btn primary" data-a=danus>Set up proving</button>`}</section>`}`};
 const size=n=>n>=1048576?(n/1048576).toFixed(1)+' MB':n?Math.max(1,Math.round(n/1024))+' KB':'0 KB';
 const longDate=t=>t?new Date(t*1000).toLocaleDateString([],{day:'numeric',month:'short',year:'numeric'}):'';
@@ -6979,13 +7275,13 @@ const backup=()=>{const b=S.backup,s=b.settings,j=S.jobs.backup;BD=BD||{...s};co
 // The page is drawn again every few seconds: a section the user opened stays open (each details element with data-keep is remembered).
 const OPEN=new Set();document.addEventListener('toggle',ev=>{const d=ev.target;if(d?.dataset?.keep){if(d.open)OPEN.add(d.dataset.keep);else OPEN.delete(d.dataset.keep)}},true);
 const render=()=>{if(pressing)return;const a=document.activeElement;if(a&&['INPUT','SELECT','TEXTAREA'].includes(a.tagName)&&view!=='home')return;for(const b of document.querySelectorAll('nav button')){b.classList.toggle('on',b.dataset.v===view);b.setAttribute('aria-current',b.dataset.v===view?'page':'false')}document.getElementById('ver').innerHTML=versionBox();const nd=document.getElementById('navdot');if(nd){nd.className=S.running&&S.allowed&&!S.stopping?'on':S.running?'hold':'';nd.title=S.running?(S.allowed?'Working':'On hold'):'Not running'}const m=document.getElementById('m');const sc=m.querySelector('.log')?.scrollTop;m.innerHTML=topbar()+(msg?`<div class=err role=alert>${e(msg)}</div>`:'')+{home,work,limits,danus,backup,account}[view]();if(sc)m.querySelector('.log').scrollTop=sc};
-document.addEventListener('click',ev=>{const b=ev.target.closest('button');if(!b)return;if(b.dataset.v||b.dataset.go){if(['work','limits'].includes(view)&&dirty()&&!confirm('Discard your unsaved changes?'))return;view=b.dataset.v||b.dataset.go;history.replaceState(null,'','#'+view);msg='';draft={...S.limits};MD=null;MO={};BD=null;return render()}if(b.dataset.pswitch){const q=S.projects.find(p=>p.id===+b.dataset.pswitch);return call('/api/project/pause',{project_id:q.id,paused:!q.paused})}if(b.dataset.tool)return call('/api/tool/'+b.dataset.tool,{tool:b.dataset.n});if(b.dataset.use)return call('/api/limits',{}).then(()=>call('/api/start',{provider:b.dataset.use}));const x=b.dataset.a;if(x==='start')call('/api/start',{provider:S.provider});if(x==='stop'){S.stopping=true;render();call('/api/stop')}if(x==='disconnect'&&confirm('Disconnect this computer?'))call('/api/disconnect');if(x==='connect'&&!connecting){CF={url:document.getElementById('url').value,key:document.getElementById('key').value};connecting=true;connectErr='';render();call('/api/connect',CF).then(()=>{connecting=false;if(msg){connectErr=msg;msg=''}else{CF={};connectErr=''}render();document.getElementById('cerr')?.scrollIntoView({block:'center'})})}if(x==='save')saveAll();if(x==='discard'){draft={...S.limits};MD=null;MO={};render()}if(x==='updatecheck'){checking=true;render();call('/api/update/check').finally(()=>{checking=false;render()})}if(x==='updateapply'&&confirm('Install version '+S.update.latest+' now?\n\n'+updateEffect(S.update)+(S.update.mode==='engine'?' Your settings, accounts and projects are kept.':''))){updating=true;render();call('/api/update/apply').finally(()=>{if(msg){updating=false;render()}else setTimeout(()=>{updating=false;load()},6000)})}if(x==='updateauto')call('/api/update/auto',{on:!S.update.auto});if(x==='backupnow')call('/api/backup/run');if(x==='backupopen')call('/api/backup/open');if(x==='backupsave'){document.activeElement?.blur();call('/api/backup/settings',BD).then(()=>{if(!msg){BD=null;render()}})}if(x==='danus'){if(S.danus.engine==='claude'&&!S.danus.claude_ready){if(S.danus.mode!=='native'){msg='Connect Claude to the isolated machine first: create a token and paste it above.';return render()}if(!confirm(CLAUDE_WARNING()))return;call('/api/danus/engine',{engine:'claude',accept:true}).then(()=>{if(!msg)call('/api/danus/setup')})}else call('/api/danus/setup')}if(x==='claudetokenterm')call('/api/danus/claude-setup-token');if(x==='claudetoken'){const i=document.getElementById('ctok'),v=i?.value||'';if(i)i.value='';call('/api/danus/claude-token',{token:v}).then(()=>{if(!msg)CTR=0;render()})}if(x==='claudetokenreplace'){CTR=1;render()}if(x==='claudetokenremove'&&confirm('Remove the Claude token from this computer? Proof searches with Claude in the isolated machine cannot start until you connect Claude again.'))call('/api/danus/claude-token',{remove:true});if(x==='danusmode'){const m=S.danus.mode==='native'?'isolated':'native';if(m==='isolated'||confirm(NATIVE_WARNING()))call('/api/danus/mode',{mode:m,accept:m==='native'})}if(x==='danusremoveiso'&&confirm('Remove the isolated machine and free its disk space?'))call('/api/danus/remove',{mode:'isolated'});if(x==='danusstop'&&confirm('Stop the proof search now? Its facts so far are kept.'))call('/api/danus/stop');if(x==='danusrun'){document.activeElement?.blur();const g=R.goal||'',b={project_id:R.project_id,prompt:R.prompt,minutes:R.minutes,stop_session:R.stop_session,stop_weekly:R.stop_weekly,on_limit:R.on_limit,workers:R.workers,finish_round:!!R.finish_round,task_id:g[0]==='t'?+g.slice(1):null,question_id:g[0]==='q'?+g.slice(1):null};if(R.on_limit==='resume'&&!R.minutes&&!confirm('This run continues after every reset until you stop it. Start it?'))return;call('/api/danus/run',b).then(()=>{if(!msg)O={}})}if(x==='danusremove'&&confirm('Remove the prover and its isolated machine?'))call('/api/danus/remove');if(x==='useadvice'){const a=danusAdvice(O[R.project_id]||{},R.goal,S.danus.engine);R.workers=a.workers;R.minutes=a.minutes;render()}});
+document.addEventListener('click',ev=>{const b=ev.target.closest('button');if(!b)return;if(b.dataset.v||b.dataset.go){if(['work','limits'].includes(view)&&dirty()&&!confirm('Discard your unsaved changes?'))return;view=b.dataset.v||b.dataset.go;history.replaceState(null,'','#'+view);msg='';draft={...S.limits};MD=null;MO={};BD=null;return render()}if(b.dataset.pswitch){const q=S.projects.find(p=>p.id===+b.dataset.pswitch);return call('/api/project/pause',{project_id:q.id,paused:!q.paused})}if(b.dataset.tool)return call('/api/tool/'+b.dataset.tool,{tool:b.dataset.n});if(b.dataset.use)return call('/api/limits',{}).then(()=>call('/api/start',{provider:b.dataset.use}));const x=b.dataset.a;if(x==='start')call('/api/start',{provider:S.provider});if(x==='stop'){S.stopping=true;render();call('/api/stop')}if(x==='disconnect'&&confirm('Disconnect this computer?'))call('/api/disconnect');if(x==='connect'&&!connecting){CF={url:document.getElementById('url').value,key:document.getElementById('key').value};connecting=true;connectErr='';render();call('/api/connect',CF).then(()=>{connecting=false;if(msg){connectErr=msg;msg=''}else{CF={};connectErr=''}render();document.getElementById('cerr')?.scrollIntoView({block:'center'})})}if(x==='save')saveAll();if(x==='discard'){draft={...S.limits};MD=null;MO={};render()}if(x==='updatecheck'){checking=true;render();call('/api/update/check').finally(()=>{checking=false;render()})}if(x==='updateapply'&&confirm('Install version '+S.update.latest+' now?\n\n'+updateEffect(S.update)+(S.update.mode==='engine'?' Your settings, accounts and projects are kept.':''))){updating=true;render();call('/api/update/apply').finally(()=>{if(msg){updating=false;render()}else setTimeout(()=>{updating=false;load()},6000)})}if(x==='updateauto')call('/api/update/auto',{on:!S.update.auto});if(x==='backupnow')call('/api/backup/run');if(x==='backupopen')call('/api/backup/open');if(x==='backupsave'){document.activeElement?.blur();call('/api/backup/settings',BD).then(()=>{if(!msg){BD=null;render()}})}if(x==='danus'){if(S.danus.engine==='claude'&&!S.danus.claude_ready){if(S.danus.mode!=='native'){msg='Connect Claude to the isolated machine first: create a token and paste it above.';return render()}if(!confirm(CLAUDE_WARNING()))return;call('/api/danus/engine',{engine:'claude',accept:true}).then(()=>{if(!msg)call('/api/danus/setup')})}else call('/api/danus/setup')}if(x==='apikeysave'){const i=document.getElementById('akey'),v=i?.value||'';if(i)i.value='';call('/api/claude-api-key',{key:v}).then(()=>{if(!msg)AKR=0;render()})}if(x==='apikeyreplace'){AKR=1;render()}if(x==='apikeycancel'){AKR=0;render()}if(x==='apikeyremove'&&confirm('Remove the Claude API key from this computer? Claude then works only with your subscription, unless a key is set in this program\'s environment. Your choice of billing is kept.'))call('/api/claude-api-key',{remove:true});if(x==='apicapsave'){const c=document.getElementById('acap');call('/api/limits',{claude_api_cap_usd:c?+c.value:0}).then(()=>{if(!msg)draft={...S.limits}})}if(x==='claudetokenterm')call('/api/danus/claude-setup-token');if(x==='claudetoken'){const i=document.getElementById('ctok'),v=i?.value||'';if(i)i.value='';call('/api/danus/claude-token',{token:v}).then(()=>{if(!msg)CTR=0;render()})}if(x==='claudetokenreplace'){CTR=1;render()}if(x==='claudetokenremove'&&confirm('Remove the Claude token from this computer? Proof searches with Claude in the isolated machine cannot start until you connect Claude again.'))call('/api/danus/claude-token',{remove:true});if(x==='danusmode'){const m=S.danus.mode==='native'?'isolated':'native';if(m==='isolated'||confirm(NATIVE_WARNING()))call('/api/danus/mode',{mode:m,accept:m==='native'})}if(x==='danusremoveiso'&&confirm('Remove the isolated machine and free its disk space?'))call('/api/danus/remove',{mode:'isolated'});if(x==='danusstop'&&confirm('Stop the proof search now? Its facts so far are kept.'))call('/api/danus/stop');if(x==='danusrun'){document.activeElement?.blur();const g=R.goal||'',b={project_id:R.project_id,prompt:R.prompt,minutes:R.minutes,stop_session:R.stop_session,stop_weekly:R.stop_weekly,on_limit:R.on_limit,workers:R.workers,finish_round:!!R.finish_round,task_id:g[0]==='t'?+g.slice(1):null,question_id:g[0]==='q'?+g.slice(1):null};if(R.on_limit==='resume'&&!R.minutes&&!confirm('This run continues after every reset until you stop it. Start it?'))return;call('/api/danus/run',b).then(()=>{if(!msg)O={}})}if(x==='danusremove'&&confirm('Remove the prover and its isolated machine?'))call('/api/danus/remove');if(x==='useadvice'){const a=danusAdvice(O[R.project_id]||{},R.goal,S.danus.engine);R.workers=a.workers;R.minutes=a.minutes;render()}});
 document.addEventListener('pointerdown',()=>{pressing=true});for(const n of ['pointerup','pointercancel'])document.addEventListener(n,()=>setTimeout(()=>{pressing=false},0));document.addEventListener('input',ev=>{const t=ev.target;if(t.dataset.c){CF[t.dataset.c]=t.value;connectErr=''}if(t.dataset.b&&BD){const k=t.dataset.b;BD[k]=k==='enabled'?t.checked:k==='folder'?t.value:+t.value;if(t.type==='checkbox'||t.tagName==='SELECT')t.blur()}if(t.dataset.l){draft[t.dataset.l]=t.type==='text'?t.value:+t.value;if(t.type==='range'){t.closest('label').firstChild.textContent=t.closest('label').firstChild.textContent.replace(/\d+%/,t.value+'%')}refreshBar()}if(t.dataset.k){draft.kinds=[...document.querySelectorAll('[data-k]')].filter(x=>x.checked).map(x=>x.dataset.k);t.blur();render()}if('danus'in t.dataset)draft.danus_enabled=t.checked;if(t.dataset.r&&R){const k=t.dataset.r;R[k]=k==='finish_round'?(t.checked?1:0):['goal','prompt','on_limit'].includes(k)?t.value:+t.value;if(['workers','minutes','on_limit','finish_round','stop_session','stop_weekly'].includes(k)&&R.preset!=='custom'){R.preset='custom';OPEN.add('danus-advanced');document.querySelectorAll('[data-rp]').forEach(x=>{x.checked=false;x.closest('.preset')?.classList.remove('on')})}if(k==='goal'&&R.preset!=='custom'){applyChoice(R.preset);t.blur();render()}if(k==='project_id'){R.goal='';t.blur();options();render()}const set=(i,v)=>{const x=document.getElementById(i);if(x)x.textContent=v};if(k==='workers')set('rw',t.value);if(k==='stop_session')set('rs',t.value);if(k==='stop_weekly')set('rk',t.value);const n=document.getElementById('runsum');if(n)n.innerHTML=runSummary(R.minutes?fmtMin(R.minutes):'no time limit');const ad=document.getElementById('adv');if(ad)ad.innerHTML=adviceBox()}});
 document.addEventListener('change',ev=>{const t=ev.target,d=t.dataset||{};if(d.rp&&R){applyChoice(d.rp);t.blur();render();return}if(d.pk){draft.procedures={...(draft.procedures||{}),[d.pk]:t.checked};t.blur();render()}if('autop'in d){draft.auto_procedures=t.checked;t.blur();render()}
  if(d.preset&&d.preset!=='custom'){Object.assign(draft,PRESETS[d.preset][2]);t.blur();render()}if(d.preset==='custom'){t.blur();document.querySelector('[data-l=tasks_per_day]')?.focus()}
  if('hall'in d){draft.hours=t.checked?'':'9-18';t.blur();render()}if(d.h!==undefined){const v=[...document.querySelectorAll('[data-h]')].map(x=>x.value);draft.hours=v[0]===v[1]?'':v.join('-');t.blur();render()}
  if(d.l&&t.type==='number'){t.blur();render()}});
-async function saveAll(){document.activeElement?.blur();const{paused,...rest}=draft;await call('/api/limits',rest);if(msg)return;if(MD&&Object.keys(MD).length){const p=modelTool(),{danus,...edits}=MD;await call('/api/models',{provider:p,choices:{...(S.models.choices[p]||{}),...edits},...(danus===undefined?{}:{danus})});if(msg)return}draft={...S.limits};MD=null;MO={};render()}document.addEventListener('click',ev=>{if(ev.target.closest('button')?.dataset.a==='leansetup'&&confirm('Download Lean and Mathlib? This uses about '+(S.lean?.min_free_gb||10)+' GB of disk space.'))call('/api/lean/setup')});document.addEventListener('click',ev=>{const x=ev.target.closest('button')?.dataset.mp;if(x){if(MD&&Object.keys(MD).length&&!confirm('Discard the model changes not saved yet?'))return;MP=x;MD=null;MO={};render()}});document.addEventListener('input',ev=>{const k=ev.target.dataset?.md;if(k)MD={...(MD||{}),[k]:ev.target.value}});document.addEventListener('change',ev=>{const ms=ev.target.dataset?.msel;if(ms){const val=ev.target.value;ev.target.blur();if(val==='__other'){MO={...MO,[ms]:1};MD={...(MD||{}),[ms]:''}}else MD={...(MD||{}),[ms]:val};return render()}const en=ev.target.dataset?.dengine;if(en){ev.target.blur();const here=en==='claude'&&S.danus.mode==='native'&&!S.danus.native_accepted_at;if(here&&!confirm(CLAUDE_WARNING()))return load();return call('/api/danus/engine',{engine:en,accept:here})}const dm=ev.target.dataset?.dmode;if(dm){ev.target.blur();if(dm==='native'&&!confirm(S.danus.engine==='claude'?CLAUDE_WARNING():NATIVE_WARNING()))return load();return call('/api/danus/mode',{mode:dm,accept:dm==='native'})}const b=ev.target.dataset?.billing;if(!b)return;ev.target.blur();const[bt,bv]=b.split(':'),bn=bt==='claude'?'Claude':'ChatGPT';if(bv==='api'&&!confirm(`Allow a paid ${bn} API key? The AI provider will charge each use of ${bn} to that key. The other AI keeps its own choice.`))return load();call('/api/limits',{ai_billing:{[bt]:bv}}).then(()=>{if(!msg)draft={...S.limits}})});
+async function saveAll(){document.activeElement?.blur();const{paused,...rest}=draft;await call('/api/limits',rest);if(msg)return;if(MD&&Object.keys(MD).length){const p=modelTool(),{danus,...edits}=MD;await call('/api/models',{provider:p,choices:{...(S.models.choices[p]||{}),...edits},...(danus===undefined?{}:{danus})});if(msg)return}draft={...S.limits};MD=null;MO={};render()}document.addEventListener('click',ev=>{if(ev.target.closest('button')?.dataset.a==='leansetup'&&confirm('Download Lean and Mathlib? This uses about '+(S.lean?.min_free_gb||10)+' GB of disk space.'))call('/api/lean/setup')});document.addEventListener('click',ev=>{const x=ev.target.closest('button')?.dataset.mp;if(x){if(MD&&Object.keys(MD).length&&!confirm('Discard the model changes not saved yet?'))return;MP=x;MD=null;MO={};render()}});document.addEventListener('input',ev=>{const k=ev.target.dataset?.md;if(k)MD={...(MD||{}),[k]:ev.target.value}});document.addEventListener('change',ev=>{const ms=ev.target.dataset?.msel;if(ms){const val=ev.target.value;ev.target.blur();if(val==='__other'){MO={...MO,[ms]:1};MD={...(MD||{}),[ms]:''}}else MD={...(MD||{}),[ms]:val};return render()}const en=ev.target.dataset?.dengine;if(en){ev.target.blur();const here=en==='claude'&&S.danus.mode==='native'&&!S.danus.native_accepted_at;if(here&&!confirm(CLAUDE_WARNING()))return load();return call('/api/danus/engine',{engine:en,accept:here})}const dm=ev.target.dataset?.dmode;if(dm){ev.target.blur();if(dm==='native'&&!confirm(S.danus.engine==='claude'?CLAUDE_WARNING():NATIVE_WARNING()))return load();return call('/api/danus/mode',{mode:dm,accept:dm==='native'})}const b=ev.target.dataset?.billing;if(!b)return;ev.target.blur();const[bt,bv]=b.split(':'),bn=bt==='claude'?'Claude':'ChatGPT';if(bv==='api'&&!confirm(bt==='claude'?'Use your Claude API key for all Claude work? Anthropic charges each use to the key, up to your monthly cap. ChatGPT keeps its own choice.':`Allow a paid ${bn} API key? The AI provider will charge each use of ${bn} to that key. The other AI keeps its own choice.`))return load();if(bv==='hold'&&!confirm('Use your Claude API key while your subscription is on hold? Anthropic charges each use to the key, up to your monthly cap. Claude returns to the subscription at each reset.'))return load();call('/api/limits',{ai_billing:{[bt]:bv}}).then(()=>{if(!msg)draft={...S.limits}})});
 load();setInterval(()=>{if(!document.hidden)load()},3000);
 </script></body></html>
 '''

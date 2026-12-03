@@ -106,7 +106,7 @@ assert all(tok not in x for x in scripts), "the token travels on the input, neve
 assert any("umask 077" in x and "chmod 600 " + d + "/token" in x for x in scripts)
 assert files[d + "/danus-claude"].startswith("#!/usr/bin/env python3") and "def child_env" in files[d + "/danus-claude"]
 conf = json.loads(files[d + "/danus-claude.json"])
-assert conf == {"bin": "/home/u/.local/share/claude/versions/" + oq.CLAUDE_CODE_VERSION, "model": "claude-fable-5-2", "effort": "high", "home": "/home/u", "token_file": d + "/token"}, conf
+assert conf == {"bin": "/home/u/.local/share/claude/versions/" + oq.CLAUDE_CODE_VERSION, "model": "claude-fable-5-2", "effort": "high", "home": "/home/u", "token_file": d + "/token", "api_key_file": d + "/api_key"}, conf
 env = files["/opt/danus/config/danus.env"]
 assert env.startswith("KEEP=1\\n# oq-claude-begin\\nDANUS_CODEX_BIN=" + d + "/danus-claude\\n") and "DANUS_WORKER_MODEL=claude-fable-5-2" in env
 assert not d.startswith(("/opt/danus/runtime/projects", "/opt/danus/agents")), "the agents read only their project and the Danus instructions"

@@ -1,0 +1,210 @@
+// A Claude API key on the Accounts page: for all Claude work, or only while the subscription is on hold, under a monthly cap.
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { after, before, test } from 'node:test';
+
+const CLIENT = path.resolve('client/oq.py');
+const KEY = `sk-ant-api03-${'k'.repeat(40)}`;
+let tmp; let n = 0;
+const fresh = () => {
+  n += 1;
+  const dir = path.join(tmp, `c${n}`);
+  fs.mkdirSync(path.join(dir, 'home'), { recursive: true });
+  const env = { ...process.env, HOME: path.join(dir, 'home'), OQ_CONFIG_DIR: path.join(dir, 'config') };
+  delete env.ANTHROPIC_API_KEY;
+  return env;
+};
+const python = (env, body) => execFileSync('python3', ['-c', `
+import importlib.util, json, os, pathlib, stat, sys, time, types
+spec = importlib.util.spec_from_file_location("oq", sys.argv[1]); oq = importlib.util.module_from_spec(spec); spec.loader.exec_module(oq)
+oq.data_dir().mkdir(parents=True, exist_ok=True)
+KEY = ${JSON.stringify(KEY)}
+def refused(fn, *a, **k):
+    try:
+        fn(*a, **k)
+    except oq.Stop as e:
+        return str(e)
+    raise SystemExit("accepted")
+def on_hold():
+    oq.Ledger().block("Claude reports that its limit is reached.", time.time() + 3600, "claude")
+${body}
+`, CLIENT], { env, encoding: 'utf8' });
+
+before(() => { tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'oq-claude-api-')); });
+after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+test('the key is kept on this computer, readable by its owner only, and never shown', () => {
+  python(fresh(), `
+assert "subscription token" in refused(oq.save_claude_api_key, "sk-ant-oat01-" + "t" * 40)
+assert "not a Claude API key" in refused(oq.save_claude_api_key, "hello")
+oq.save_claude_api_key("  " + KEY + "\\n")
+assert oq.read_claude_api_key() == KEY
+assert stat.S_IMODE(os.stat(oq.claude_api_key_path()).st_mode) == 0o600
+pub = oq.claude_api_public(oq.load_limits())
+assert pub["key"] is True and KEY not in json.dumps(pub), pub
+oq.remove_claude_api_key()
+assert oq.read_claude_api_key() is None
+`);
+});
+
+test('"hold": the key is used only while the subscription is on hold, with a key, under the cap', () => {
+  python(fresh(), `
+oq.save_limits({"ai_billing": {"claude": "hold"}})
+assert oq.billing_of(oq.load_limits(), "claude") == "hold"
+assert oq.billing_of(oq.load_limits(), "codex") == "subscription"
+on_hold()
+assert not oq.claude_api_now(), "no key: Claude waits for the reset"
+oq.save_claude_api_key(KEY)
+assert oq.claude_api_now()
+env = oq.safe_env("claude")
+assert env.get("ANTHROPIC_API_KEY") == KEY
+assert oq.day_for(oq.Ledger().read(), "claude")["blocked_until"] == 0, "the hold does not stop Claude on the key"
+assert oq.guard("claude")[0]
+oq.ApiSpend().add(100.0)
+assert not oq.claude_api_now(), "the cap of 100 dollars is reached"
+assert oq.day_for(oq.Ledger().read(), "claude")["blocked_until"] > time.time(), "back to waiting for the reset"
+assert "ANTHROPIC_API_KEY" not in oq.safe_env("claude")
+oq.save_limits({"claude_api_cap_usd": 0})
+assert oq.claude_api_now(), "0 means no cap"
+oq.Ledger().clear("claude")
+assert not oq.claude_api_now(), "the subscription is back at the reset"
+assert "ANTHROPIC_API_KEY" not in oq.safe_env("claude")
+`);
+});
+
+test('"api": every Claude call uses the key until the cap, which then holds Claude until the 1st', () => {
+  python(fresh(), `
+oq.save_claude_api_key(KEY)
+oq.save_limits({"ai_billing": {"claude": "api"}, "claude_api_cap_usd": 5})
+assert oq.claude_api_now() and oq.safe_env("claude")["ANTHROPIC_API_KEY"] == KEY
+assert "ANTHROPIC_API_KEY" not in oq.safe_env("codex")
+oq.ApiSpend().add(5.01)
+day = oq.day_for(oq.Ledger().read(), "claude")
+assert day["blocked_until"] == oq.month_start(time.time(), 1) and "cap of $5" in day["blocked_reason"], day
+assert not oq.guard("claude")[0]
+assert oq.clean_limits({"claude_api_cap_usd": "12.5"})["claude_api_cap_usd"] == 12.5
+refused(oq.clean_limits, {"claude_api_cap_usd": -1})
+refused(oq.billing_setting, {"codex": "hold"})
+`);
+});
+
+test('a rate limit or used-up credit of the API holds the API, not a longer subscription hold', () => {
+  python(fresh(), `
+oq.save_claude_api_key(KEY)
+oq.save_limits({"ai_billing": {"claude": "hold"}})
+on_hold()
+sub = oq.Ledger().read()["holds"]["claude"]["until"]
+oq.api_failed('API Error: {"api_error_status":429,"type":"rate_limit_error"}')
+assert oq.ApiSpend().read()["held_until"] > time.time() and not oq.claude_api_now()
+oq.Ledger().block("The API limit", time.time() + 60, "claude")
+assert oq.Ledger().read()["holds"]["claude"]["until"] == sub, "the later hold is kept"
+oq.save_claude_api_key(KEY)
+assert oq.claude_api_now(), "a key saved again releases the API"
+try:
+    oq.api_failed("Credit balance is too low")
+    raise SystemExit("no limit")
+except oq.LimitReached as e:
+    assert e.tool == "claude" and "credit" in str(e)
+assert "credit" in oq.ApiSpend().read()["held_reason"]
+`);
+});
+
+test('a Claude call on the key gets the key and counts its cost; on the subscription, neither', () => {
+  const env = fresh();
+  const bin = path.join(tmp, `bin${n}`); fs.mkdirSync(bin);
+  fs.writeFileSync(path.join(bin, 'claude'), `#!/bin/sh\ncat >/dev/null\necho "\${ANTHROPIC_API_KEY:-none}" >> "${bin}/seen"\necho '{"structured_output":{"ok":true},"total_cost_usd":0.25,"modelUsage":{}}'\n`, { mode: 0o755 });
+  env.PATH = `${bin}:${env.PATH}`;
+  python(env, `
+work = pathlib.Path(oq.data_dir()) / "w"; work.mkdir()
+oq.save_claude_api_key(KEY)
+oq.save_limits({"ai_billing": {"claude": "hold"}})
+oq.run_ai("claude", "p", {"type": "object"}, work, None, False, 30)
+assert oq.ApiSpend().read()["usd"] == 0, "the subscription costs nothing here"
+on_hold()
+oq.run_ai("claude", "p", {"type": "object"}, work, None, False, 30)
+assert oq.ApiSpend().read()["usd"] == 0.25
+`);
+  assert.deepEqual(fs.readFileSync(path.join(bin, 'seen'), 'utf8').trim().split('\n'), ['none', KEY]);
+});
+
+test('a proof search puts the key where the adapter reads it while the API is used, and counts the cost it reports', () => {
+  python(fresh(), `
+tools = pathlib.Path(oq.data_dir()) / "tools"; tools.mkdir()
+vm = types.SimpleNamespace(native=True, tools=tools)
+run = oq.DanusRun(); run.write(engine="claude")
+oq.save_claude_api_key(KEY)
+oq.save_limits({"ai_billing": {"claude": "hold"}})
+run.api_key_put = ""
+run.api_switch(vm)
+assert not (tools / "api_key").exists(), "the subscription is not on hold"
+on_hold()
+run.api_switch(vm)
+assert (tools / "api_key").read_text().strip() == KEY and stat.S_IMODE(os.stat(tools / "api_key").st_mode) == 0o600
+(tools / "danus-claude.json").write_text(json.dumps({"api_key_file": str(tools / "api_key")}))
+spec = importlib.util.spec_from_file_location("adapter", tools / "adapter.py")
+(tools / "adapter.py").write_text(oq.DANUS_CLAUDE_ADAPTER)
+a = importlib.util.module_from_spec(spec); spec.loader.exec_module(a)
+assert a.child_env({"ANTHROPIC_API_KEY": "from-the-session", "PATH": "/bin"})["ANTHROPIC_API_KEY"] == KEY
+(tools / "danus-claude-events.jsonl").write_text(json.dumps({"role": "worker", "tokens": 10, "api": True, "cost_usd": 1.5}) + "\\n" + json.dumps({"role": "worker", "tokens": 10, "cost_usd": 9}) + "\\n")
+run.collect(vm)
+assert oq.ApiSpend().read()["usd"] == 1.5, "only calls on the key count"
+oq.Ledger().clear("claude")
+run.api_switch(vm)
+assert not (tools / "api_key").exists()
+assert "ANTHROPIC_API_KEY" not in a.child_env({"ANTHROPIC_API_KEY": "from-the-session", "PATH": "/bin"})
+`);
+});
+
+test('the Accounts page offers the three choices for Claude, the key, the cap and the month', () => {
+  const ui = python(fresh(), 'print(oq.UI_HTML)');
+  for (const x of ['claude:subscription', 'claude:hold', 'claude:api']) assert.ok(ui.includes('data-billing="claude:${x}"') || ui.includes(`data-billing="${x}"`), x);
+  assert.match(ui, /My subscription, then my API key while it is on hold\./);
+  assert.match(ui, /data-a=apikeysave/); assert.match(ui, /data-a=apicapsave/); assert.match(ui, /\/api\/claude-api-key/);
+  assert.match(ui, /working with your API key/);
+  // At 1024 and 800 px, Replace and Remove stood in a column beside the key's text: they stay on one line, and wrap on a phone.
+  assert.match(ui, /\.api-box \.row \.actions\{flex-wrap:nowrap;flex-shrink:0;width:auto\}/);
+  // On Prove new facts, the token's and the API key's buttons stood in a column beside their text at 1024 px, and ran off the page
+  // at 800 px: each is a part of the Installed panel, its text on its own lines, its buttons in a row below.
+  for (const title of ['Claude is connected to the isolated machine', 'Claude signs in with your API key in the isolated machine']) {
+    assert.ok(ui.includes(`<div class=inst-part><b>${title}</b><small class=block>`), title);
+  }
+});
+
+test('"api" with a key needs no Claude subscription: no sign-in here, no token in the isolated machine', () => {
+  const env = fresh();
+  const bin = path.join(tmp, `bin${n}`); fs.mkdirSync(bin);
+  fs.writeFileSync(path.join(bin, 'claude'), '#!/bin/sh\nexit 1\n', { mode: 0o755 }); // not signed in to any subscription
+  env.PATH = `${bin}:${env.PATH}`;
+  python(env, `
+import subprocess
+oq.DanusManager().save(mode="isolated")
+oq.DanusManager().choose_engine("claude")
+assert not oq.tool_signed_in("claude") and not oq.danus_claude_ready(), "on the subscription, Claude must sign in"
+oq.save_claude_api_key(KEY)
+oq.save_limits({"ai_billing": {"claude": "hold"}})
+assert not oq.claude_api_only() and not oq.danus_claude_ready(), "on hold only: the subscription is still needed"
+oq.save_limits({"ai_billing": {"claude": "api"}})
+assert oq.claude_api_only() and oq.tool_signed_in("claude") and oq.danus_claude_ready()
+class Vm:
+    native = False
+    name = "test machine"
+files = {"/opt/danus/config/danus.env": "KEEP=1\\n"}
+def sh(self, vm, script, timeout=600, input_text=None):
+    if script.startswith("cat /opt/danus/config/danus.env"):
+        return subprocess.CompletedProcess([], 0, files["/opt/danus/config/danus.env"], "")
+    if script == oq.CLAUDE_VM_INSTALL:
+        return subprocess.CompletedProcess([], 0, "/home/u\\n/home/u/claude\\n", "")
+    if "cat > " in script:
+        files[script.split("cat > ")[1].split(" ")[0]] = input_text
+    return subprocess.CompletedProcess([], 0, "", "")
+oq.DanusManager.sh = sh
+assert oq.DanusManager().apply_engine(Vm(), "claude-fable-5-2") is True
+d = oq.OQ_CLAUDE_DIR
+conf = json.loads(files[d + "/danus-claude.json"])
+assert "token_file" not in conf and conf["api_key_file"] == d + "/api_key", conf
+assert d + "/token" not in files and KEY not in json.dumps(files), "the key is put there only by a running search"
+`);
+});
