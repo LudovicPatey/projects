@@ -1,4 +1,4 @@
-// Proving directly on a Mac is an explicit choice, with its own folder and with the Codex sandbox kept on.
+// Proving directly on a Mac or on Linux is an explicit choice, with its own folder and with the Codex sandbox kept on.
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -43,12 +43,33 @@ test('the command line refuses native without the risk flag, and other systems r
   assert.equal(r.status, 2); assert.match(r.stderr, /accept-risk/);
   assert.ok(!fs.existsSync(path.join(e.OQ_CONFIG_DIR, 'danus-native')));
   python(fresh(), `
-oq.sys.platform = "linux"
+oq.sys.platform = "win32"
 try:
     oq.DanusManager().choose_mode("native", True)
-    raise SystemExit("accepted on Linux")
-except oq.Stop:
-    pass
+    raise SystemExit("accepted on Windows")
+except oq.Stop as e:
+    assert "WSL" in str(e), e
+`);
+});
+
+// Regression (3 December 2026): proving directly on the computer was refused on Linux, where Danus and Codex's sandbox run natively.
+test('on Linux, proving can run directly on the computer, with no Mac-only step', () => {
+  python(fresh(), `
+oq.sys.platform = "linux"
+m = oq.DanusManager()
+m.choose_mode("native", True)
+assert oq.danus_mode() == "native" and isinstance(oq.pick_vm(), oq.NativeVm) and "this computer" in oq.pick_vm().name
+assert 'if [ "$(uname)" = Darwin ]; then sed' in oq.DANUS_NATIVE_SETUP, "the Mac's download names only on a Mac"
+vm = oq.pick_vm()
+oq.NativeVm.python = classmethod(lambda cls: "/usr/bin/python3")
+vm.missing = lambda: None
+vm.start(print)
+assert not (vm.tools / "setsid").exists(), "Linux has its own setsid"
+assert (vm.tools / "python3").is_symlink()
+oq.NativeVm.python = classmethod(lambda cls: None)
+assert "python3-venv" in oq.NativeVm().missing()
+oq.sys.platform = "darwin"
+assert "python.org" in oq.NativeVm().missing()
 `);
 });
 

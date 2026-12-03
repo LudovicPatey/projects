@@ -184,3 +184,33 @@ test('the graphic interface needs its token for backup actions', async () => {
     assert.ok(s.backup.projects.some((p) => p.id === pid));
   } finally { child.kill(); }
 });
+
+// Regression (live, 3 December 2026): the backup of the Hindman project (356 facts) failed with HTTP 500. The export presented each
+// fact on its own, and each one computed again what waits for an AI pass in the whole project (about 3 s each on the live host), so
+// the host stopped the request after 160 s. It also copied the project's notation into every fact: 18 of the 34 MB of facts.json.
+test('the export computes what waits for an AI pass once, and writes the notation once', async () => {
+  for (const t of ['First fact', 'Second fact', 'Third fact']) {
+    const k = { token: annKey };
+    const r = await app.call(k, 'POST', `/api/projects/${pid}/facts/batch`, { format: 'native', ai_model: 'gpt-6.2-sol', facts: [
+      { ref: t, title: t, kind: 'lemma', labels: ['conclusion'], method: 'deduced', statement_text: `${t}: every $X$ is fine.`, proof_text: 'P.' }] });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+  }
+  const code = `require 'src/bootstrap.php';
+  $_SERVER['HTTP_AUTHORIZATION'] = 'Bearer ' . $argv[1];
+  register_shutdown_function(function () { fwrite(STDERR, 'COMPUTED=' . App\\Sweeps::$computed . "\\n"); });
+  ob_start(fn() => '');
+  App\\Controllers\\ExportController::project(App\\Request::internal([], ['id' => ${pid}]));`;
+  const run = spawnSync('php', ['-r', code, annKey], { cwd: app.dir, encoding: 'utf8' });
+  const computed = Number((run.stderr.match(/COMPUTED=(\d+)/) || [])[1]);
+  assert.equal(computed, 1, run.stderr.slice(-500));
+  const r = await fetch(`${app.base}/api/projects/${pid}/export`, { headers: { Authorization: `Bearer ${annKey}` } });
+  assert.equal(r.status, 200);
+  const file = path.join(tmp, 'notation.zip');
+  fs.writeFileSync(file, Buffer.from(await r.arrayBuffer()));
+  const out = JSON.parse(execFileSync('python3', ['-c', `import sys,zipfile,json
+z=zipfile.ZipFile(sys.argv[1]); n=z.namelist()
+f=json.loads(z.read([x for x in n if x.endswith("facts/facts.json")][0]))
+print(json.dumps({"facts": len(f), "notation_in_facts": any("notation" in x for x in f), "notation_file": any(x.endswith("/notation.json") for x in n)}))`, file], { encoding: 'utf8' }));
+  assert.deepEqual(out, { facts: out.facts, notation_in_facts: false, notation_file: true });
+  assert.ok(out.facts >= 3);
+});

@@ -2060,11 +2060,10 @@ input:focus-visible, select:focus-visible, textarea:focus-visible { outline: non
 .chat-group.mine .chat-bubble.gone { background: none; border-color: var(--line); color: var(--muted); }
 .chat-bubble.hl { box-shadow: 0 0 0 2px #f59e0b; }
 /* Editing one's own chat message in place, and "Seen" under one's last message (its list opens on click in a group). */
-.chat-acts { position: absolute; top: -8px; left: -8px; display: none; gap: 3px; }
-.chat-bubble:hover .chat-acts, .chat-acts:focus-within { display: flex; }
-.chat-act { display: grid; place-items: center; width: 18px; height: 18px; padding: 0; border: 1px solid var(--line); border-radius: 50%; background: var(--panel); color: var(--muted); cursor: pointer; }
-.chat-act:hover { color: var(--text); }
-.chat-edited { display: block; margin-top: 2px; font-size: 10.5px; opacity: .75; }
+.chat-foot { display: flex; justify-content: flex-end; align-items: center; gap: 2px; margin: 1px -4px -3px 0; line-height: 1; }
+.chat-act { display: grid; place-items: center; width: 20px; height: 18px; padding: 0; border: 0; border-radius: 4px; background: none; color: inherit; opacity: .55; cursor: pointer; }
+.chat-act:hover, .chat-act:focus-visible { opacity: 1; background: rgba(127, 127, 127, .18); }
+.chat-edited { margin-right: 3px; font-size: 10.5px; opacity: .75; }
 .chat-edit-form { display: grid; gap: 4px; width: min(100%, 320px); }
 .chat-edit-form textarea { min-height: 52px; padding: 6px 9px; border: 1px solid var(--accent); border-radius: 10px; background: var(--panel); color: var(--text); font: inherit; font-size: 13.5px; resize: vertical; }
 .chat-seen { position: relative; display: flex; justify-content: flex-end; font-size: 11px; color: var(--muted); }

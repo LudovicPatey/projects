@@ -313,6 +313,7 @@ final class Db
         \App\Controllers\NotationController::repairCut();
         \App\Sanitizer::repairMathMarkup();
         \App\Sanitizer::repairStoredControls();
+        \App\Controllers\FactController::relinkPlainDanusIds();
         \App\ProofRepair::reopenWithPapers();
         \App\StatementFix::sameStatementsAsProofs();
         \App\ProofRepair::dropRetractedAll();

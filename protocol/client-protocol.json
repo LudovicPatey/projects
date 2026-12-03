@@ -1,7 +1,7 @@
 {
  "min_version": "1.0.0",
- "client_version": "1.25.8",
- "fingerprint": "0c6ba6fe106b3ed9c6a46441e3ba4fb6f0bb6c0115300a64f2544e1247fb105f",
+ "client_version": "1.26.2",
+ "fingerprint": "17425fca3462e08e51a6741372d02871a6e7b180560fdba0555360494216e027",
  "routes": [
   "GET /api/ai/procedures AiTaskController::procedures",
   "GET /api/bib/{id}/pdf BibController::pdf",
@@ -265,11 +265,11 @@
   "ExportController::conversations": "7170f7e1b7ea4cba4f64c893719bd5869919c2fde9b12212aad86b088392c322",
   "ExportController::documents": "4e68f81df2b962dea0d2640882899ff2f1ef6ea72a567d2e98cc5c4272f4f530",
   "ExportController::factMarkdown": "e88e371f15ac01c8bb9f6dbe1dc5f89a8b2d9f236b9587f6c4f30ba7604a6af4",
-  "ExportController::facts": "ca2730ddec3e7194e6200ae62ee84c00a54eec3b3d468460bceb42f90775f7bb",
+  "ExportController::facts": "f5d4ed5a64e58909d851c660a6b85edf07148bf66e880403e7bf02515dc0b6c5",
   "ExportController::fileSlug": "2ab8becf2fb8b8cf2e06e2c53924765b21ed1adee06ca6d0412bf6bf0b6c4560",
-  "ExportController::project": "b7c0d43351ec63b00698e5d4d2d9b97eec3dafab274e77e0b94ebf8f43494cb4",
+  "ExportController::project": "c3add591eb631b384386a5db4f0eaf3826fdec99d7442298b1640c950c0bbe7b",
   "ExportController::questions": "ec3c96ed48d40923763ecc99f6532b86f0e0a16c2fb6bb0e33951c7b294a9764",
-  "ExportController::readme": "dfbdaf1037452579a0b13cedf86abd55c9e3d9a13a421743b013de053f39e8e0",
+  "ExportController::readme": "feff121c7f761476e29d17412bedfd6f2ecfb7957d302ad7ba85416e48d5b2b3",
   "ExportController::slug": "d5f758684314f96899865e06c2ab5ebbad2ac10bc6e8cb9bc89746466fb478a0",
   "ExportController::text": "9ec5b05b83d0afc874d972302b8548230bf8a256443777e1adbdc2897ac3f098",
   "ExportController::uniqueName": "47d1cd279685ab56bd0f3ace27cb4749878e5d41756dd678a3ef6cdc5694948f",
@@ -692,6 +692,7 @@
   "Sweeps::open": "fe7c1966141916d76981b7f085c45eb78833d0d5438b9001388dfcbd63950883",
   "Sweeps::pendingForFact": "1529218b71a802c84f33082c49b3820d3b8b9b3073cd3ecbef419459d4f1301d",
   "Sweeps::pendingItems": "2188dc62f5de49c18a219dc85cab268497b1e24875049a2879eacf430a085ddd",
+  "Sweeps::readMany": "eab85d0b3374b5866da97d22d6c1f94b1d852d02acd3b25dec226422ead6f7cb",
   "Sweeps::rested": "084fbe29c1b6352592d57a85e5c08709d80e8a73d1a12ca6ca179cd4f4ef6656",
   "Sweeps::reviewBatch": "bbdcaeea0f1b70321f7dc21a462943a5bb291da674197f79cf60c2d662f13844",
   "Sweeps::reviewCandidates": "51a6cfc0e538a1203229a1a59264db89a8f0215f09a71d1132d7b1a2abd12d6a",
@@ -707,7 +708,7 @@
   "Sweeps::take": "ac1e8d11c7e756ba4baa2f675d4184fc04ca7edb06d4013e6acac4c5414129ce",
   "Sweeps::tried": "2669345017afb60d7661e50c938100e00e12c032c8af5f9e0fdd837c4cde754a",
   "Sweeps::typeCandidates": "9ab42f8a496524c406252d22c849bda3940d7e47643c796bb0a697434a485e92",
-  "Sweeps::waiting": "859f140f5a8ad7853dea6c259f4f8044e3a998e51a24fe460a3d09c0c4cdcbd8",
+  "Sweeps::waiting": "91104032db4f01187341bb27d67060aedef068784313d4f678b647d0c8ef2c3c",
   "TexMacros::MAX_BYTES": "dd6631760c46d4f2d57c37a7def029b56c9e53b0be493bb82c01ecb895157704",
   "TexMacros::MAX_MACROS": "b86110462ed3a022b6fada543808e3e4942c2cf13ac9b2f20a31972ade968a5c",
   "TexMacros::dropRefs": "a59a8a47932af445b7eca416f6f3d20736667bfd4b6bb4489a0bafa59a48f583",
@@ -2545,6 +2546,20 @@
    "changed": [
     "AiTaskController::clientInfo",
     "+AiTaskController::installerPath"
+   ]
+  },
+  {
+   "date": "2026-12-03",
+   "decision": "compatible",
+   "client_version": "1.26.2",
+   "min_version": "1.0.0",
+   "note": "The project export (client backups) is faster and writes the notation once in notation.json instead of in each fact of facts/facts.json; clients store the zip as it is and check it against its manifest, so released clients keep working.",
+   "changed": [
+    "ExportController::facts",
+    "ExportController::project",
+    "ExportController::readme",
+    "Sweeps::waiting",
+    "+Sweeps::readMany"
    ]
   }
  ]

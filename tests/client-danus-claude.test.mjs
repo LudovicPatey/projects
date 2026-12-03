@@ -49,7 +49,7 @@ refused(m.setup, print)
 m.choose_engine("claude", True); assert oq.danus_mode() == "native" and oq.danus_claude_ready()
 m.choose_mode("isolated"); assert oq.danus_engine() == "claude" and oq.danus_mode() == "isolated", "Claude may now run isolated"
 m.choose_engine("chatgpt"); assert oq.danus_engine() == "chatgpt"
-oq.sys.platform = "linux"; refused(oq.DanusManager().choose_engine, "claude", True)
+oq.sys.platform = "win32"; refused(oq.DanusManager().choose_engine, "claude", True)  # Windows: only in WSL, with a token
 `);
 });
 
@@ -276,9 +276,11 @@ assert run.read()["model"] == "claude-fable-5-2" and run.read()["claude_failures
 });
 
 // Regression (a member, 2 December 2026): with only Claude installed, Prove new facts said "Proving with ChatGPT needs a ChatGPT
-// account … or choose Claude", without saying where; the member had chosen Opus under Work, which does not change the engine. On
-// Windows or Linux the message offered Claude, which is not available there. Claude is now proposed when ChatGPT is not installed.
-test('without ChatGPT, a Mac proposes Claude for proving, with consent first; elsewhere it says Claude is Mac only', () => {
+// account … or choose Claude", without saying where; the member had chosen Opus under Work, which does not change the engine.
+// Claude is now proposed when ChatGPT is not installed.
+// Regression (3 December 2026): once Claude could run in the isolated machine, Windows and Linux still forced ChatGPT ("Proving
+// with Claude is only available on a Mac for now"), and the page hid the engine choice there.
+test('without ChatGPT, Claude is proposed for proving on every system: consent on a Mac, a token in the isolated machine', () => {
   python(fresh(), `
 oq.shutil.which = lambda name, *a, **k: "/bin/echo" if name == "claude" else None
 m = oq.DanusManager()
@@ -288,9 +290,17 @@ refused(m.setup, print)  # but not before the member accepts that it runs on the
 m.choose_engine("chatgpt")
 said = m.unavailable_reason()
 assert oq.danus_engine() == "chatgpt" and "choose Claude under AI engine on this page" in said, said
-oq.sys.platform = "linux"
-said = m.unavailable_reason()
-assert oq.danus_engine() == "chatgpt" and "only available on a Mac" in said and "choose Claude" not in said, said
+for system in ("linux", "win32"):
+    oq.sys.platform = system; m.save(engine=None)
+    assert oq.danus_engine() == "claude", system
+    m.choose_engine("chatgpt")
+    said = m.unavailable_reason()
+    assert "choose Claude under AI engine on this page" in said and "only available on a Mac" not in said, (system, said)
+    m.choose_engine("claude")  # in the isolated machine (WSL on Windows): no consent, a token instead
+    assert oq.danus_engine() == "claude" and oq.danus_mode() == "isolated" and not oq.danus_claude_ready()
+    oq.save_claude_token("sk-ant-oat01-" + "a" * 40)
+    assert oq.danus_claude_ready(), system
+    oq.remove_claude_token()
 oq.shutil.which = lambda name, *a, **k: "/bin/echo"
 oq.sys.platform = "darwin"; m.save(engine=None)
 assert oq.danus_engine() == "chatgpt", "with both installed, ChatGPT stays the default"

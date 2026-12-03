@@ -163,11 +163,13 @@ export const ChatDock = {
               </form>
               <div v-else class="chat-bubble" :class="{gone: m.deleted, hl: m.id === highlight}" :data-msg="m.id">
                 <i v-if="m.deleted">Message removed</i><rich-content v-else :html="m.body_html"/>
-                <small v-if="m.edited_at && !m.deleted" class="chat-edited" :title="'Edited ' + chatTime(m.edited_at)">edited</small>
-                <span v-if="m.mine && !m.deleted" class="chat-acts">
-                  <button class="chat-act" title="Edit this message: everyone in this chat sees the new text, marked as edited" aria-label="Edit this message" @click="startEdit(m)"><icon name="edit" :size="11"/></button>
-                  <button class="chat-act" title="Remove this message for everyone in this chat" aria-label="Remove this message" @click="remove(m)"><icon name="x" :size="11"/></button>
-                </span>
+                <div v-if="!m.deleted && (m.edited_at || m.mine)" class="chat-foot">
+                  <small v-if="m.edited_at" class="chat-edited" :title="'Edited ' + chatTime(m.edited_at)">edited</small>
+                  <template v-if="m.mine">
+                    <button class="chat-act" title="Edit this message: everyone in this chat sees the new text, marked as edited" aria-label="Edit this message" @click="startEdit(m)"><icon name="edit" :size="11"/></button>
+                    <button class="chat-act" title="Remove this message for everyone in this chat. It shows as removed; it cannot be brought back." aria-label="Remove this message" @click="remove(m)"><icon name="trash" :size="11"/></button>
+                  </template>
+                </div>
               </div>
               <div v-if="seen && seen.id === m.id && editing !== m.id" class="chat-seen" :class="{on: seen.names.length}">
                 <button v-if="!direct && seen.names.length" type="button" class="chat-seen-btn" :aria-expanded="seenOpen" :title="seen.title + '. Click for the list.'" @click="seenOpen = !seenOpen"><icon name="check" :size="11"/> {{ seen.text }}</button>

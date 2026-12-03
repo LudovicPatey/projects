@@ -136,6 +136,12 @@ final class Sanitizer
         }
     }
 
+    /** The link to a fact of the project, as a mention written @{fact:ID} becomes. */
+    public static function factMention(int $id, int $projectId): string
+    {
+        return self::mentionSpan('fact', (string)$id, $projectId);
+    }
+
     private static function mentionSpan(string $type, string $ref, int $projectId): string
     {
         if (in_array($type, References::PRIVATE, true)) {

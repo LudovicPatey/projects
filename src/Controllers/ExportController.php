@@ -34,6 +34,7 @@ final class ExportController
         $tmp = "$dir/export-" . bin2hex(random_bytes(8)) . '.zip';
         register_shutdown_function(function () use ($tmp, $lock) {
             @unlink($tmp);
+            @unlink("$tmp.facts.json");
             flock($lock, LOCK_UN);
             fclose($lock);
         });
@@ -43,7 +44,7 @@ final class ExportController
         $zip = new \ZipArchive();
         if ($zip->open($tmp, \ZipArchive::CREATE | \ZipArchive::EXCL) !== true) throw new HttpError(500, 'Cannot prepare the export.');
         $x = new \stdClass();
-        $x->zip = $zip; $x->root = $root; $x->bytes = 0; $x->files = []; $x->missing = [];
+        $x->zip = $zip; $x->root = $root; $x->bytes = 0; $x->files = []; $x->missing = []; $x->tmp = $tmp;
 
         $project['question_text'] = Sanitizer::toText((string)$project['question_html']);
         self::text($x, 'project.json', json_encode($project, self::JSON));
@@ -125,10 +126,19 @@ final class ExportController
         return count($all);
     }
 
+    /**
+     * Each fact as Markdown, and all of them in facts/facts.json. What waits for an AI pass is computed once for the project, not once
+     * per fact (Hindman, 356 facts: the host cut the export off after 160 s). The project's notation, the same for every fact, is written
+     * once in notation.json rather than in each fact (18 of 34 MB), and facts.json is written to a file as it goes, not kept in memory.
+     */
     private static function facts(\stdClass $x, int $pid): int
     {
+        \App\Sweeps::readMany($pid);
         $byId = array_column(FactController::graph($pid)['facts'], null, 'id');
-        $all = [];
+        $out = fopen("{$x->tmp}.facts.json", 'w');
+        if (!$out) throw new HttpError(500, 'Cannot prepare the export.');
+        fwrite($out, "[");
+        $count = 0; $notation = null;
         foreach (array_keys($byId) as $id) {
             $row = Db::one('SELECT * FROM facts WHERE id = ?', [$id]);
             $f = FactController::present($row, $byId);
@@ -137,14 +147,19 @@ final class ExportController
             }
             unset($rev);
             $f['comments'] = self::comments('fact', $id);
-            $all[] = $f;
+            $notation ??= $f['notation'];
+            unset($f['notation']);
             self::text($x, 'facts/' . self::fileSlug($f['label']) . '.md', self::factMarkdown($f));
             foreach ($f['lean_proofs'] as $l) {
                 self::text($x, 'facts/lean/' . self::fileSlug($f['label']) . "-{$l['id']}.lean", (string)$l['code']);
             }
+            fwrite($out, ($count++ ? ",\n" : "\n") . json_encode($f, self::JSON));
         }
-        self::text($x, 'facts/facts.json', json_encode($all, self::JSON));
-        return count($all);
+        fwrite($out, $count ? "\n]\n" : "]\n");
+        fclose($out);
+        $x->zip->addFile("{$x->tmp}.facts.json", "{$x->root}/facts/facts.json");
+        self::text($x, 'notation.json', json_encode($notation ?? [], self::JSON));
+        return $count;
     }
 
     private static function factMarkdown(array $f): string
@@ -297,6 +312,7 @@ final class ExportController
             . "| Members | `members.json` |\n"
             . "| {$counts['questions']} open questions and sub-questions, with proof strategies and their history | `questions/` |\n"
             . "| {$counts['facts']} facts, with reviews, Lean proofs and traceability | `facts/` |\n"
+            . "| The project's notation, which the facts use | `notation.json` |\n"
             . "| {$counts['files']} files, with every version and its LaTeX sources | `files/` |\n"
             . "| {$counts['references']} references, with BibTeX and PDFs | `bibliography/` |\n"
             . "| {$counts['conversations']} conversations you take part in | `conversations/` |\n"

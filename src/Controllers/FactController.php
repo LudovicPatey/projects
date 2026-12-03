@@ -1443,6 +1443,48 @@ final class FactController
         }, $text) ?? $text;
     }
 
+    /**
+     * Facts sent by Danus before its ids were linked (1 and 2 December 2026) still name other facts by their Danus id in plain text,
+     * "fact 3a00d14eda525f64", which reads as a fact outside the project. Each id the project knows (its fact, or the fact it was
+     * recognised as) becomes a link to it. An id it does not know is a Danus copy of a platform fact, since replaced: when exactly
+     * one of the fact's dependencies is named nowhere in its text, that is the fact it names. Run once at install; idempotent.
+     * @return int revisions changed
+     */
+    public static function relinkPlainDanusIds(): int
+    {
+        $n = 0;
+        $rows = Db::all("SELECT f.id, f.project_id, f.external_id, r.id AS rid, r.statement_html, r.proof_html, r.intuition_html
+                         FROM facts f JOIN fact_revisions r ON r.fact_id = f.id AND r.revision_no = f.current_revision
+                         WHERE f.tool = 'danus' AND f.deleted_at IS NULL");
+        foreach ($rows as $f) {
+            $pid = (int)$f['project_id'];
+            $cols = ['statement_html', 'proof_html', 'intuition_html'];
+            $plain = '/(?<![0-9A-Za-z{:@\/"=-])([0-9a-f]{16})(?![0-9A-Za-z}"])/';
+            $all = implode("\n", array_map(fn($c) => (string)$f[$c], $cols));
+            if (!preg_match_all($plain, $all, $m)) continue;
+            $ids = array_values(array_diff(array_unique($m[1]), [(string)$f['external_id']]));
+            if (!$ids) continue;
+            $to = [];
+            foreach ($ids as $x) if ($id = self::byExternal($pid, $x, true)) if ($id !== (int)$f['id']) $to[$x] = $id;
+            $unknown = array_values(array_diff($ids, array_keys($to)));
+            if (count($unknown) === 1) {
+                preg_match_all('/data-type="fact" data-id="(\d+)"/', $all, $named);
+                $deps = array_map(fn($d) => (int)$d['depends_on_id'], Db::all('SELECT depends_on_id FROM fact_deps WHERE fact_id = ?', [$f['id']]));
+                $silent = array_values(array_diff($deps, array_map('intval', $named[1]), array_values($to)));
+                if (count($silent) === 1) $to[$unknown[0]] = $silent[0];
+            }
+            if (!$to) continue;
+            $set = [];
+            foreach ($cols as $c) {
+                if ($f[$c] === null || $f[$c] === '') continue;
+                $new = preg_replace_callback($plain, fn($x) => isset($to[$x[1]]) ? Sanitizer::factMention($to[$x[1]], $pid) : $x[0], (string)$f[$c]) ?? $f[$c];
+                if ($new !== $f[$c]) $set[$c] = $new;
+            }
+            if ($set) { Db::update('fact_revisions', $set, 'id = :id', ['id' => $f['rid']]); $n++; }
+        }
+        return $n;
+    }
+
     private static function danusNames(int $pid, array $it, array $refs): array
     {
         $named = [];

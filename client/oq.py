@@ -54,7 +54,7 @@ import webbrowser
 import zipfile
 import zlib
 
-VERSION = "1.26.1"
+VERSION = "1.26.2"
 # The oldest desktop app this engine runs in. Raise it, with the app's version, only when the app itself must change (main.js,
 # engine.js, or a module the packaged build lacks): its users then get the full installer instead of an engine update.
 MIN_SHELL_VERSION = "1.26.0"
@@ -3022,7 +3022,7 @@ cd {DANUS_HOME}
 git fetch --quiet origin codex
 git checkout --quiet --force {DANUS_COMMIT}
 git apply --whitespace=nowarn -
-sed -i '' 's/-linux-\\$NARCH/-darwin-$NARCH/' scripts/bootstrap.sh
+if [ "$(uname)" = Darwin ]; then sed -i '' 's/-linux-\\$NARCH/-darwin-$NARCH/' scripts/bootstrap.sh; fi
 bash scripts/bootstrap.sh </dev/null
 mkdir -p runtime/codex-home
 [ -f config/codex.env ] || cp config/codex.env.example config/codex.env
@@ -3341,13 +3341,17 @@ readlink -f "$b"
 """.replace("__VERSION__", CLAUDE_CODE_VERSION)
 
 
-class NativeMacVm:
-    """Chosen explicitly. It has its own folder, ports and sign-in, and Codex's macOS sandbox stays on."""
-    name = "Mac, without an isolated machine"
+class NativeVm:
+    """Chosen explicitly, on a Mac or on Linux. It has its own folder, ports and sign-in, and Codex's sandbox stays on (Seatbelt
+    on a Mac, Landlock and seccomp on Linux)."""
     native = True
     python_found = {}
     setup_script = DANUS_NATIVE_SETUP
     setup_input = DANUS_MACOS_PATCH
+
+    @property
+    def name(self):
+        return "Mac, without an isolated machine" if sys.platform == "darwin" else "this computer, without an isolated machine"
 
     def __init__(self):
         self.root = data_dir() / "danus-native"
@@ -3355,7 +3359,7 @@ class NativeMacVm:
         self.tools = self.root / "bin"
         self.user_home = self.root / "home"
         env = {k: v for k, v in safe_env().items() if not k.startswith(("CLAUDE", "CODEX_", "ANTHROPIC_", "OPENAI_", "AZURE_OPENAI"))}
-        env.update(HOME=str(self.user_home), PATH=os.pathsep.join([str(self.tools), "/usr/bin", "/bin", "/usr/sbin", "/sbin"]))
+        env.update(HOME=str(self.user_home), PATH=os.pathsep.join([str(self.tools), "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"]))
         self.env = env
 
     @classmethod
@@ -3367,7 +3371,7 @@ class NativeMacVm:
             cls.python_found["path"] = None
             for path in dict.fromkeys(x for x in options if x and os.access(x, os.X_OK)):
                 try:
-                    code = "import sys, venv; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)"
+                    code = "import sys, venv, ensurepip; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)"
                     if subprocess.run([path, "-c", code], stdin=subprocess.DEVNULL, capture_output=True, timeout=10, env=safe_env()).returncode == 0:
                         cls.python_found["path"] = path
                         break
@@ -3376,15 +3380,24 @@ class NativeMacVm:
         return cls.python_found["path"]
 
     def missing(self):
+        mac = sys.platform == "darwin"
         if not re.fullmatch(r"[\w./-]+", str(self.root)):
-            return "Proving directly on this Mac needs a user folder without spaces or special characters."
+            return f"Proving directly on {here()} needs a user folder without spaces or special characters."
         if not self.python():
-            return "Proving directly on this Mac needs Python 3.10 or later from python.org."
-        try:
-            if subprocess.run(["/usr/bin/git", "--version"], stdin=subprocess.DEVNULL, capture_output=True, timeout=10).returncode != 0:
-                raise OSError
-        except (OSError, subprocess.SubprocessError):
-            return "Proving directly on this Mac needs Apple's command line tools. Run: xcode-select --install"
+            return (f"Proving directly on {here()} needs Python 3.10 or later " +
+                    ("from python.org." if mac else "with venv: install python3 and python3-venv (for instance: sudo apt install python3-venv)."))
+        need = ["git"] if mac else ["git", "curl", "tar", "xz"]
+        lacking = [t for t in need if not any(os.access(pathlib.Path(d) / t, os.X_OK) for d in ("/usr/local/bin", "/usr/bin", "/bin"))]
+        if mac and not lacking:
+            try:
+                if subprocess.run(["/usr/bin/git", "--version"], stdin=subprocess.DEVNULL, capture_output=True, timeout=10).returncode != 0:
+                    lacking = ["git"]
+            except (OSError, subprocess.SubprocessError):
+                lacking = ["git"]
+        if lacking:
+            if mac:
+                return "Proving directly on this Mac needs Apple's command line tools. Run: xcode-select --install"
+            return f"Proving directly on this computer needs {', '.join(lacking)}: install {'it' if len(lacking) == 1 else 'them'} with your package manager."
         return None
 
     def exists(self):
@@ -3404,13 +3417,18 @@ class NativeMacVm:
         if link.is_symlink() or link.exists():
             link.unlink()
         link.symlink_to(python)
-        shim = self.tools / "setsid"  # macOS has no setsid command
+        shim = self.tools / "setsid"  # macOS has no setsid command; Linux has its own
+        if sys.platform != "darwin":
+            if shim.exists():
+                shim.unlink()
+            self.ensure_ports()
+            return
         shim.write_text(f"#!{python}\nimport os, sys\ntry:\n    os.setsid()\nexcept OSError:\n    pass\nos.execvp(sys.argv[1], sys.argv[1:])\n", encoding="utf-8")
         shim.chmod(0o755)
         self.ensure_ports()
 
     def ensure_ports(self):
-        """Never shares a port with another Danus on this Mac."""
+        """Never shares a port with another Danus on this computer."""
         path = self.home / "config" / "danus.env"
         if not path.exists():
             return
@@ -3452,6 +3470,9 @@ class NativeMacVm:
             shutil.rmtree(str(self.root), ignore_errors=True)
 
 
+NativeMacVm = NativeVm  # the name of earlier versions
+
+
 def free_port():
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
@@ -3467,19 +3488,27 @@ def port_free(port):
             return False
 
 
+def native_possible():
+    """Proving can run directly on this computer: on a Mac (Codex's macOS sandbox) or on Linux (Codex's Linux sandbox). Windows
+    has only the isolated machine (WSL)."""
+    return sys.platform == "darwin" or sys.platform.startswith("linux")
+
+
+def here():
+    return "this Mac" if sys.platform == "darwin" else "this computer"
+
+
 def danus_engine():
-    """The AI that proves: the one chosen on the Prove new facts page, else the one this computer has. On a Mac with Claude and
-    without ChatGPT, Claude is proposed; it still needs the member's consent, asked when they set up proving."""
+    """The AI that proves: the one chosen on the Prove new facts page, else the one this computer has. With Claude and without
+    ChatGPT, Claude is proposed; directly on the computer it still needs the member's consent, asked when they set up proving."""
     chosen = DanusManager().state().get("engine")
-    if sys.platform != "darwin":
-        return "chatgpt"
     if chosen in ("claude", "chatgpt"):
         return chosen
     return "claude" if shutil.which("claude") and not shutil.which("codex") else "chatgpt"
 
 
 def danus_claude_accepted():
-    """Proving with Claude was accepted: it runs directly on this Mac."""
+    """Proving with Claude was accepted: it runs directly on this computer."""
     st = DanusManager().state()
     return st.get("engine") == "claude" and danus_mode() == "native" and bool(st.get("native_accepted_at"))
 
@@ -3523,14 +3552,14 @@ def remove_claude_token():
 
 
 def danus_claude_ready():
-    """Claude can prove: directly on this Mac once the member accepted it, or in the isolated machine once they connected Claude to it."""
+    """Claude can prove: directly on this computer once the member accepted it, or in the isolated machine once they connected Claude to it."""
     if danus_engine() != "claude":
         return False
     return danus_claude_accepted() if danus_mode() == "native" else read_claude_token() is not None
 
 
 def danus_mode():
-    return "native" if sys.platform == "darwin" and DanusManager().state().get("mode") == "native" else "isolated"
+    return "native" if native_possible() and DanusManager().state().get("mode") == "native" else "isolated"
 
 
 def pick_vm(mode=None):
@@ -3538,7 +3567,7 @@ def pick_vm(mode=None):
     if forced in ("docker", "podman") and shutil.which(forced):
         return ContainerVm(forced)
     if (mode or danus_mode()) == "native":
-        return NativeMacVm()
+        return NativeVm()
     if sys.platform == "darwin":
         return LimaVm()
     if os.name == "nt" and shutil.which("wsl"):
@@ -3598,10 +3627,8 @@ class DanusManager:
             return vm.missing() if getattr(vm, "native", False) else None
         if not shutil.which("codex"):
             # The engine is a choice of its own on the Prove new facts page: the models chosen under Work do not change it.
-            if sys.platform == "darwin":
-                return ("Proof searches use ChatGPT, which is not installed. To prove with Claude, choose Claude under AI engine on this "
-                        "page; or install ChatGPT on the Accounts page.")
-            return "Proof searches need ChatGPT here: install it on the Accounts page. Proving with Claude is only available on a Mac for now."
+            return ("Proof searches use ChatGPT, which is not installed. To prove with Claude, choose Claude under AI engine on this "
+                    "page; or install ChatGPT on the Accounts page.")
         vm = pick_vm()
         if not vm:
             return "This computer needs Docker or Podman to isolate the proof search."
@@ -3613,15 +3640,13 @@ class DanusManager:
         if DanusRun().alive():
             raise Stop("Stop the proof search first.")
         if engine == "claude":
-            if sys.platform != "darwin":
-                raise Stop("Proving with Claude is only available on a Mac for now.")
-            # `accept`: the member chose to run it directly on this Mac. Otherwise it runs where proving runs: in the isolated machine
-            # it needs no consent (it needs a token instead), directly on the Mac it needs the consent given once.
+            # `accept`: the member chose to run it directly on this computer. Otherwise it runs where proving runs: in the isolated
+            # machine it needs no consent (it needs a token instead), directly on the computer it needs the consent given once.
             if accept:
                 if danus_mode() != "native" or not self.state().get("native_accepted_at"):
                     self.choose_mode("native", True)
             elif danus_mode() == "native" and not self.state().get("native_accepted_at"):
-                raise Stop("Proving with Claude directly on this Mac must be accepted.")
+                raise Stop(f"Proving with Claude directly on {here()} must be accepted.")
         self.save(engine=engine, error=None, login=None)
 
     def apply_engine(self, vm, model=None):
@@ -3688,10 +3713,10 @@ class DanusManager:
     def choose_mode(self, mode, accept=False):
         if mode not in ("isolated", "native"):
             raise Stop("Choose isolated or native.")
-        if mode == "native" and sys.platform != "darwin":
-            raise Stop("Running directly on the computer is only available on a Mac.")
+        if mode == "native" and not native_possible():
+            raise Stop("Running directly on the computer is only available on a Mac or on Linux: on Windows, proving runs in WSL.")
         if mode == "native" and not accept:
-            raise Stop("Running directly on this Mac must be accepted: the agents can read the files of your account.")
+            raise Stop(f"Running directly on {here()} must be accepted: the agents can read the files of your account.")
         if DanusRun().alive():
             raise Stop("Stop the proof search first.")
         d = self.state()
@@ -3711,7 +3736,7 @@ class DanusManager:
         """Danus runs with its sandbox off: it never starts if the machine can see the computer's files."""
         if getattr(vm, "native", False):
             if not self.state().get("native_accepted_at"):
-                raise Stop("Running directly on this Mac has not been accepted.")
+                raise Stop(f"Running directly on {here()} has not been accepted.")
             if (vm.home / "runtime" / "runtime.env").exists() and not vm.sandbox_kept():
                 raise Stop("This Danus would run without the Codex sandbox, so it was not started.")
             return
@@ -3729,7 +3754,7 @@ class DanusManager:
             raise Stop(reason)
         if danus_engine() == "claude" and not danus_claude_ready():
             if danus_mode() == "native":
-                raise Stop("Proving with Claude runs directly on this Mac, and this must be accepted: choose Claude under AI engine.")
+                raise Stop(f"Proving with Claude runs directly on {here()}, and this must be accepted: choose Claude under AI engine.")
             raise Stop("Connect Claude to the isolated machine first: run claude setup-token, then paste its token on the Prove new facts page.")
         vm = pick_vm()
         mode = "native" if getattr(vm, "native", False) else "isolated"
@@ -5372,7 +5397,7 @@ class Service:
         procedures = [{**x, "on": procedure_on(limits, x["id"]), "default_on": x["id"] in PROCEDURES_ON} for x in new_procedures(cfg.get("url"))] if cfg.get("url") else []
         return {"procedures": procedures, "lean": lean_public(), "models": models_public(), "backup": backup_public(projects), "update": read_update(), "danus_run": DanusRun().public(), "version": VERSION, "connected": bool(cfg.get("key")) and not error, "url": cfg.get("url", ""), "error": error, "projects": projects, "tools": tools, "provider": provider,
                 "running": self.running(), "stopping": self.running() and self.stop_flag.is_set(), "allowed": allowed, "reason": reason, "retry_at": retry, "limits": limits, "day": day, "windows": windows,
-                "current": dict(NOW) if NOW and self.running() else None, "recent": list(RECENT)[-12:][::-1], "log": list(self.log)[-60:], "jobs": self.jobs, "danus": {**dm.state(), "engine": danus_engine(), "claude_accepted": danus_claude_accepted(), "claude_ready": danus_claude_ready(), "claude_token": read_claude_token() is not None, "mode": danus_mode(), "can_native": sys.platform == "darwin", "isolated_installed": sys.platform == "darwin" and danus_mode() == "native" and LimaVm().exists(), "unavailable": dm.unavailable_reason()}}
+                "current": dict(NOW) if NOW and self.running() else None, "recent": list(RECENT)[-12:][::-1], "log": list(self.log)[-60:], "jobs": self.jobs, "danus": {**dm.state(), "engine": danus_engine(), "claude_accepted": danus_claude_accepted(), "claude_ready": danus_claude_ready(), "claude_token": read_claude_token() is not None, "mode": danus_mode(), "can_native": native_possible(), "here": here(), "isolated_installed": sys.platform == "darwin" and danus_mode() == "native" and LimaVm().exists(), "unavailable": dm.unavailable_reason()}}
 
 
 def load_prefs():
@@ -5770,7 +5795,7 @@ def cmd_danus_managed(a):
             raise Stop("Choose --native or --isolated.")
         if a.engine:
             if a.engine == "claude" and (a.native or (danus_mode() == "native" and not a.isolated)) and not a.accept_risk and not (danus_mode() == "native" and dm.state().get("native_accepted_at")):
-                raise Stop("Proving with Claude directly on this Mac must be accepted: add --accept-risk, or use --isolated with a Claude token (oq.py danus claude-token).")
+                raise Stop(f"Proving with Claude directly on {here()} must be accepted: add --accept-risk, or use --isolated with a Claude token (oq.py danus claude-token).")
             if a.engine == "claude" and a.isolated:
                 dm.choose_mode("isolated")
             dm.choose_engine(a.engine, a.accept_risk and not a.isolated)
@@ -5790,7 +5815,7 @@ def cmd_danus_managed(a):
     else:
         s = dm.state()
         print(f"Engine: {'Claude' if danus_engine() == 'claude' else 'ChatGPT'}")
-        print(f"Mode: {'directly on this Mac' if danus_mode() == 'native' else 'isolated machine'}")
+        print(f"Mode: {'directly on ' + here() if danus_mode() == 'native' else 'isolated machine'}")
         print("Prover (Danus): ready" if s.get("ready") else f"Prover (Danus): not installed. {dm.unavailable_reason() or 'Run: python3 oq.py danus setup'}")
         r = run.public()
         if r.get("status") != "idle":
@@ -6725,9 +6750,9 @@ def parser():
     d.add_argument("--on-limit", choices=["stop", "resume"], default="stop", help="for run: end, or wait and continue after the reset")
     d.add_argument("--stop-at-once", action="store_true", help="for run: when the time is up, stop the agents in the middle of their round")
     d.add_argument("--workers", type=int, help="for run: parallel agents, 1 to 7")
-    d.add_argument("--native", action="store_true", help="for setup or remove: run directly on this Mac, without an isolated machine")
+    d.add_argument("--native", action="store_true", help="for setup or remove: run directly on this computer (a Mac or Linux), without an isolated machine")
     d.add_argument("--isolated", action="store_true", help="for setup or remove: use the isolated machine")
-    d.add_argument("--accept-risk", action="store_true", help="with setup --native or --engine claude: accept running directly on this Mac")
+    d.add_argument("--accept-risk", action="store_true", help="with setup --native or --engine claude: accept running directly on this computer")
     d.add_argument("--engine", choices=["chatgpt", "claude"], help="for setup: the AI that runs the proof search")
     d.add_argument("--remove-token", action="store_true", help="for claude-token: remove the Claude token from this computer")
     d.add_argument("--dry-run", action="store_true")
@@ -6807,7 +6832,7 @@ main{padding:22px 28px 40px;max-width:1060px;width:100%}h1{font-size:24px;letter
 button.btn,a.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;border:1px solid var(--line);background:var(--panel);color:var(--text);border-radius:9px;padding:8px 14px;font:inherit;font-weight:650;cursor:pointer;text-decoration:none;white-space:nowrap}button.btn:hover{border-color:var(--accent)}button.primary,a.primary{background:var(--accent);border-color:var(--accent);color:#fff}button.primary:hover{background:var(--accent2);border-color:var(--accent2)}@media(prefers-color-scheme:dark){button.primary,a.primary{color:#15152c}}button.danger{color:var(--bad)}button:disabled{opacity:.55;cursor:default}button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible,a:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
 .tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin-bottom:6px}.tile{display:grid;gap:3px;padding:13px 15px;border:1px solid var(--line);border-radius:12px;background:var(--panel);box-shadow:var(--shadow);min-width:0}.tile>small{color:var(--muted);font-size:12px;font-weight:650}.tile>b{font-size:21px;letter-spacing:-.02em;line-height:1.2}.tile>b span{font-size:13px;font-weight:600;color:var(--muted);letter-spacing:0}.tile>em{font-style:normal;font-size:12px;color:var(--muted)}
 .meter{margin:10px 0}.meter header{display:flex;justify-content:space-between;gap:8px;font-size:13px}.meter small{color:var(--muted)}.bar{position:relative;height:7px;margin-top:5px;border-radius:5px;background:var(--line)}.bar i{display:block;height:100%;border-radius:5px;background:var(--accent)}.bar i.high{background:var(--bad)}.bar u{position:absolute;top:-3px;width:2px;height:13px;border-radius:1px;background:var(--text)}
-.row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 0;border-top:1px solid var(--line)}.row:first-of-type{border-top:0}.panel h2+.row{border-top:0}.row>div{min-width:0}.row small{display:block;color:var(--muted)}.row small.clamp{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 0;border-top:1px solid var(--line)}.panel.row{padding:14px 18px;border-top:1px solid var(--line)}.row:first-of-type{border-top:0}.panel h2+.row{border-top:0}.row>div{min-width:0}.row small{display:block;color:var(--muted)}.row small.clamp{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 .ai-status{padding:6px 18px}.ai-status .row{justify-content:flex-start;flex-wrap:wrap;gap:4px 10px;padding:9px 0}.ai-status .dot{width:9px;height:9px}.ai-status .on .dot{background:var(--good)}.ai-status .hold .dot{background:var(--warn)}.ai-status .row small{display:inline}.ai-status .grow{flex:1}.ai-status .row>span:last-child{color:var(--muted)}
 .pill{flex:none;padding:2px 9px;border-radius:99px;background:var(--soft);color:var(--accent);font-size:12px;font-weight:700;white-space:nowrap}.pill.good{background:var(--goodbg);color:var(--good)}.pill.warn{background:var(--warnbg);color:var(--warn)}.pill.bad{background:var(--badbg);color:var(--bad)}.pill.muted{background:var(--panel2);color:var(--muted)}
 .log{max-height:280px;overflow:auto;font:12px/1.65 ui-monospace,Menlo,monospace;white-space:pre-wrap;overflow-wrap:anywhere;padding:10px 12px;border-radius:9px;background:var(--panel2)}.log span{color:var(--muted);margin-right:8px}.empty{color:var(--muted);padding:6px 0}
@@ -6818,7 +6843,7 @@ label.f{display:grid;gap:4px;margin-bottom:12px;font-weight:650;font-size:13px}l
 .run-form h3{font-size:13px;margin:0 0 8px}.run-form textarea{width:100%;padding:8px 10px;border:1px solid var(--line);border-radius:9px;background:var(--panel);color:var(--text);font:inherit;resize:vertical}.run-btn{width:100%;padding:12px;font-size:15px}.advice .warns{margin:0;padding-left:18px;color:var(--warn)}.run-form h3{margin:14px 0 8px}.run-presets{margin-bottom:10px}
 .err{padding:10px 12px;border-radius:9px;background:var(--badbg);color:var(--bad);margin-bottom:12px;overflow-wrap:anywhere}.note{padding:10px 12px;border-radius:9px;background:var(--soft);font-size:13px;margin:10px 0}.code{font:700 20px ui-monospace,Menlo,monospace;letter-spacing:.06em}
 .steps{display:grid;gap:4px;margin:0 0 14px;padding:0;list-style:none;counter-reset:s}.steps li{display:flex;gap:12px;align-items:flex-start;padding:8px 0}.steps li>span{display:grid;min-width:0}.steps small{color:var(--muted)}.steps i{flex:none;width:24px;height:24px;border-radius:50%;display:grid;place-items:center;background:var(--line);font-style:normal;font-size:12px;font-weight:800}.steps li.ok i{background:var(--good);color:#fff}.steps li.ok b{color:var(--muted)}.steps li.next i{background:var(--accent);color:#fff}
-fieldset.billing{border:0;margin:0 0 10px;padding:0;display:grid;gap:4px;min-width:0}fieldset.billing legend{font-weight:650;margin:0 0 4px;padding:0}.mode-pick{display:grid;gap:6px;margin:0 0 12px}.mode-pick .check{align-items:flex-start;padding:9px 10px;border:1px solid var(--line);border-radius:9px}.actions{display:flex;flex-wrap:wrap;gap:8px}
+fieldset.billing{border:0;margin:0 0 10px;padding:0;display:grid;gap:4px;min-width:0}fieldset.billing legend{font-weight:650;margin:0 0 4px;padding:0}.mode-pick{display:grid;gap:6px;margin:0 0 12px}.mode-pick>b{grid-column:1/-1}.inst-head{padding-top:0;flex-wrap:wrap}.inst-head .actions{flex-wrap:nowrap;flex-shrink:0;width:auto;justify-content:flex-end}.inst-part{padding-top:12px;border-top:1px solid var(--line)}.inst-part .mode-pick{grid-template-columns:1fr 1fr;margin:0}.mode-pick .check{align-items:flex-start;padding:9px 10px;border:1px solid var(--line);border-radius:9px}.actions{display:flex;flex-wrap:wrap;gap:8px}
 .toggle{all:unset;flex:none;display:inline-flex;align-items:center;gap:8px;cursor:pointer;font-size:12.5px;font-weight:700;color:var(--muted);min-width:86px;justify-content:flex-end}.toggle i{position:relative;width:34px;height:20px;border-radius:99px;background:var(--line);transition:background .15s}.toggle i:after{content:"";position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:50%;background:#fff;box-shadow:0 1px 2px #0005;transition:left .15s}.toggle[aria-checked=true]{color:var(--good)}.toggle[aria-checked=true] i{background:var(--good)}.toggle[aria-checked=true] i:after{left:16px}.toggle:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:6px}.row.off b{color:var(--muted)}
 input.switch{-webkit-appearance:none;appearance:none;flex:none;position:relative;width:36px;height:21px;margin:1px 0 0;border-radius:99px;background:var(--line);cursor:pointer;transition:background .15s}input.switch:after{content:"";position:absolute;top:2px;left:2px;width:17px;height:17px;border-radius:50%;background:#fff;box-shadow:0 1px 2px #0005;transition:left .15s}input.switch:checked{background:var(--good)}input.switch:checked:after{left:17px}input.switch:disabled{opacity:.45;cursor:default}
 .wrow{display:grid;grid-template-columns:minmax(0,1fr) minmax(180px,250px);gap:8px 16px;align-items:center;padding:11px 0;border-top:1px solid var(--line)}.panel h2+.wrow,.panel .hint+.wrow{border-top:0}.wmain{display:flex;gap:11px;align-items:flex-start;min-width:0;cursor:pointer}.wmain>span{display:grid;gap:1px;min-width:0}.wmain small{color:var(--muted);font-size:12.5px}.wrow.off .wmain b{color:var(--muted)}.wrow.off select{opacity:.55}.wrow.sub .wmain{cursor:default}.nosw{flex:none;width:36px}.wrow>.btn{justify-self:end}
@@ -6829,7 +6854,7 @@ button.link{all:unset;cursor:pointer;color:var(--accent);font-weight:600}button.
 .savebar{position:sticky;bottom:12px;z-index:5;display:flex;align-items:center;gap:8px;margin-top:14px;padding:10px 12px 10px 16px;border:1px solid var(--accent);border-radius:12px;background:var(--panel);box-shadow:0 8px 24px #0002}.savebar span{flex:1;font-weight:650}
 @media(max-width:900px){.presets{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:680px){.wrow{grid-template-columns:minmax(0,1fr)}.wmodel{padding-left:47px}.wrow>.btn{justify-self:start;margin-left:47px}.hours{grid-template-columns:repeat(2,minmax(0,1fr))}}
-@media(max-width:680px){.app{display:block}nav{flex-direction:row;overflow-x:auto;padding:8px;position:sticky;z-index:6;height:auto}.brand{display:none}nav button{flex:none;padding:7px 9px}nav button span{display:none}nav button.on span{display:inline}nav button em{margin-left:2px}.ver{margin:0 0 0 auto;flex:none;display:flex;align-items:center;gap:8px;padding:0 6px;border:0}.ver small:first-child,.ver a{display:none}.update{flex-wrap:wrap}.row{flex-wrap:wrap}.row>.actions{width:100%}main{padding:16px}.grid{grid-template-columns:minmax(0,1fr)}.hero{flex-wrap:wrap;padding:18px}.hero .btn{width:100%}.tiles{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:680px){.app{display:block}nav{flex-direction:row;overflow-x:auto;padding:8px;position:sticky;z-index:6;height:auto}.brand{display:none}nav button{flex:none;padding:7px 9px}nav button span{display:none}nav button.on span{display:inline}nav button em{margin-left:2px}.ver{margin:0 0 0 auto;flex:none;display:flex;align-items:center;gap:8px;padding:0 6px;border:0}.ver small:first-child,.ver a{display:none}.update{flex-wrap:wrap}.row{flex-wrap:wrap}.row>.actions{width:100%}.inst-head .actions{flex-wrap:wrap;flex-shrink:1;width:100%}.inst-head .actions .btn{flex:1 1 100%}.inst-part .mode-pick{grid-template-columns:1fr}main{padding:16px}.grid{grid-template-columns:minmax(0,1fr)}.hero{flex-wrap:wrap;padding:18px}.hero .btn{width:100%}.tiles{grid-template-columns:repeat(2,minmax(0,1fr))}}
 </style></head><body><div class="app"><nav aria-label="Sections"><div class="brand"><i>OQ</i>Open Questions AI</div><button data-v="home"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></svg><span>Home</span><em id=navdot></em></button><button data-v="work"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6h11M9 12h11M9 18h11"/><path d="m3.5 6 1 1 2-2M3.5 12l1 1 2-2M3.5 18l1 1 2-2"/></svg><span>Work</span></button><button data-v="limits"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.3 19a10 10 0 1 1 17.4 0"/><path d="m12 14 4-4"/></svg><span>Limits</span></button><button data-v="danus"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/><path d="M19 16v5M16.5 18.5h5"/></svg><span>Prove new facts</span></button><button data-v="backup"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="4" rx="1"/><path d="M5 8v11a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8M10 12h4"/></svg><span>Backups</span></button><button data-v="account"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg><span>Accounts</span></button><div class=ver id=ver></div></nav><main id="m">Loading…</main></div>
 <script>
 const T='__TOKEN__';const VIEWS=['home','work','limits','danus','backup','account'];let OP={},CTR=0,S=null,view=VIEWS.includes(location.hash.slice(1))?location.hash.slice(1):'home',draft=null,msg='',paint=0,R=null,O={},checking=false,updating=false,BD=null,CF={},connectErr='',connecting=false,pressing=false;
@@ -6942,10 +6967,10 @@ const adviceBox=()=>{const a=danusAdvice(O[R.project_id]||{},R.goal,S.danus.engi
  return w.length?`<div class="note advice"><ul class=warns>${w.map(x=>`<li>${e(x)}</li>`).join('')}</ul></div>`:''};
 const runSummary=t=>`Runs for <b>${t}</b>${R.minutes&&R.finish_round?', then lets each agent finish its round':''}, and stops ${S.danus.engine==='claude'?'at your daily caps or when Claude reports a limit':`at <b>${R.stop_session}%</b> of the session or <b>${R.stop_weekly}%</b> of the week`}. ${R.on_limit==='resume'?(R.minutes?'It waits for each reset, then continues until the time is used.':'<b>It continues after every reset until you stop it.</b>'):'It ends at the first limit.'}`;
 const options=async()=>{const id=R?.project_id;if(!id||O[id]||OP[id])return;OP[id]=1;try{const r=await fetch('/api/danus/options',{method:'POST',headers:{'Content-Type':'application/json','X-OQ-Token':T},body:JSON.stringify({project_id:id})});if(r.ok){O[id]=await r.json();if(R&&R.preset&&R.preset!=='custom')applyChoice(R.preset);if(view==='danus'){const a=document.activeElement;if(a?.dataset?.r!=='goal')render()}}}catch{}finally{delete OP[id]}};
-const CLAUDE_WARNING='Prove with Claude, directly on this Mac?\n\nThe agents have no shell. They can read only their folder, their project and their instructions, and write only in their folder. They can search the web, and what they read is sent to Claude. This uses your Claude subscription, and Claude does not report how much of it remains.';const engineChoice=d=>d.can_native?`<div class=mode-pick role=radiogroup aria-label="AI engine"><b>AI engine</b><label class=check><input type=radio name=dengine data-dengine=chatgpt ${d.engine!=='claude'?'checked':''} ${S.danus_run?.active?'disabled':''}> <span><b>ChatGPT</b>. Reports its usage.</span></label><label class=check><input type=radio name=dengine data-dengine=claude ${d.engine==='claude'?'checked':''} ${S.danus_run?.active?'disabled':''}> <span><b>Claude</b> (experimental). Uses your Claude plan. In the isolated machine, it needs a token you create once.</span></label></div>`:'';const NATIVE_WARNING='Run proof searches directly on this Mac?\n\nThe AI agents stay inside the Codex sandbox: they can write only in their folder and temporary folders, and have no direct network access. But they CAN READ the files of your macOS account, and what they read can be sent to ChatGPT as part of their work. An isolated machine prevents this. Choose this only if you trust the problems and sources you give them.';
-const modeChoice=d=>d.can_native?`<div class=mode-pick role=radiogroup aria-label="Where proving runs"><label class=check><input type=radio name=dmode data-dmode=isolated ${d.mode!=='native'?'checked':''}> <span><b>Isolated machine</b> (recommended). The agents cannot see your files. Can use about 8 GB of disk.${d.engine==='claude'?' Claude signs in there with a token you create once.':''}</span></label><label class=check><input type=radio name=dmode data-dmode=native ${d.mode==='native'?'checked':''}> <span><b>Directly on this Mac</b>. About 1 GB. ${d.engine==='claude'?'The agents have no shell, and read only their folder and project; Claude uses the sign-in of this Mac.':'The agents can write only in their folder and temporary folders, but <b>can read your files</b>.'}</span></label></div>`:'<p>The agents run in a separate machine that cannot see your files. It can use about 8 GB of disk.</p>';
+const here=()=>S.danus?.here||'this computer';const CLAUDE_WARNING=()=>'Prove with Claude, directly on '+here()+'?\n\nThe agents have no shell. They can read only their folder, their project and their instructions, and write only in their folder. They can search the web, and what they read is sent to Claude. This uses your Claude subscription, and Claude does not report how much of it remains.';const engineChoice=d=>`<div class=mode-pick role=radiogroup aria-label="AI engine"><b>AI engine</b><label class=check><input type=radio name=dengine data-dengine=chatgpt ${d.engine!=='claude'?'checked':''} ${S.danus_run?.active?'disabled':''}> <span><b>ChatGPT</b>. Reports its usage.</span></label><label class=check><input type=radio name=dengine data-dengine=claude ${d.engine==='claude'?'checked':''} ${S.danus_run?.active?'disabled':''}> <span><b>Claude</b> (experimental). Uses your Claude plan. In the isolated machine, it needs a token you create once.</span></label></div>`;const NATIVE_WARNING=()=>'Run proof searches directly on '+here()+'?\n\nThe AI agents stay inside the Codex sandbox: they can write only in their folder and temporary folders, and have no direct network access. But they CAN READ the files of your account, and what they read can be sent to ChatGPT as part of their work. An isolated machine prevents this. Choose this only if you trust the problems and sources you give them.';
+const modeChoice=d=>d.can_native?`<div class=mode-pick role=radiogroup aria-label="Where proving runs"><label class=check><input type=radio name=dmode data-dmode=isolated ${d.mode!=='native'?'checked':''}> <span><b>Isolated machine</b> (recommended). The agents cannot see your files. Can use about 8 GB of disk.${d.engine==='claude'?' Claude signs in there with a token you create once.':''}</span></label><label class=check><input type=radio name=dmode data-dmode=native ${d.mode==='native'?'checked':''}> <span><b>Directly on ${here()}</b>. About 1 GB. ${d.engine==='claude'?'The agents have no shell, and read only their folder and project; Claude uses the sign-in of '+here()+'.':'The agents can write only in their folder and temporary folders, but <b>can read your files</b>.'}</span></label></div>`:'<p>The agents run in a separate machine that cannot see your files. It can use about 8 GB of disk.</p>';
 const claudeConnect=d=>{if(d.engine!=='claude'||d.mode==='native')return'';if(d.claude_token&&!CTR)return`<div class=row><div><b>Claude is connected to the isolated machine</b><small>With the token you created. It is kept on this computer and copied into the machine when a proof search starts; only Claude reads it.</small></div><div class=actions><button class=btn data-a=claudetokenreplace>Replace the token</button><button class="btn danger" data-a=claudetokenremove>Remove it</button></div></div>`;return`<div class=note><b>Connect Claude to the isolated machine</b><br>The machine cannot use the sign-in of this computer, so Claude signs in there with a token you create once.<ol><li><button class=btn data-a=claudetokenterm>Open a terminal with claude setup-token</button> Sign in in your browser: the terminal then shows a token that starts with <code>sk-ant-</code>.</li><li><label class=f>Paste the token<input id=ctok type=password autocomplete=off spellcheck=false placeholder="sk-ant-…"></label><button class="btn primary" data-a=claudetoken>Save the token</button></li></ol><small>It stays on this computer and in the isolated machine, and only Claude reads it: the agents cannot. Remove it here at any time.</small></div>`};
-const danus=()=>{const d=S.danus,j=S.jobs.danus?.running,r=S.danus_run||{};return`<h1>Prove new facts</h1><p class=sub>A team of AI agents searches for new proofs, using the open-source system Danus. It is the heaviest use of your subscription, so it runs only when you press Start.</p>${d.error?`<div class=err>${e(d.error)}</div>`:''}${d.login?`<section class=panel><div class=note><b>Sign in to ChatGPT to start proving</b><br>Open <a href="${e(d.login.url)}" target=_blank rel="noopener noreferrer">${e(d.login.url)}</a> and enter:<div class=code>${e(d.login.code)}</div></div></section>`:''}${d.ready?runStatus(r)+(r.active?'':runForm())+`<section class=panel><div class=row><div><b>Installed</b><small>${d.engine==='claude'?(d.mode==='native'?'Runs on Claude, directly on this Mac, with no shell.':'Runs on Claude in an isolated '+e(d.backend||'machine')+', with no shell.'):d.mode==='native'?'Runs directly on this Mac, inside the Codex sandbox.':'Runs in an isolated '+e(d.backend||'machine')+'.'}</small>${engineChoice(d)}</div><div class=actions>${d.can_native?`<button class=btn data-a=danusmode ${j||r.active?'disabled':''}>${d.mode==='native'?'Use an isolated machine':'Run directly on this Mac'}</button>`:''}<button class="btn danger" data-a=danusremove ${j||r.active?'disabled':''}>Remove the prover</button></div></div>${claudeConnect(d)}${d.isolated_installed?`<div class=row><div><b>Isolated machine</b><small>Still on this Mac, and can use about 8 GB.</small></div><button class="btn danger" data-a=danusremoveiso ${j||r.active?'disabled':''}>Remove it</button></div>`:''}</section>`:`<section class=panel>${d.unavailable?`<div class=note>${e(d.unavailable)}</div>${engineChoice(d)}`:j?`<div class=row><div><b>${e(d.step||'Installing')}</b><small>You can keep using your computer.</small></div><span class=pill>In progress</span></div>`:`<p>The first installation takes several minutes.</p>${engineChoice(d)}${modeChoice(d)}${claudeConnect(d)}<button class="btn primary" data-a=danus>Set up proving</button>`}</section>`}`};
+const danus=()=>{const d=S.danus,j=S.jobs.danus?.running,r=S.danus_run||{};return`<h1>Prove new facts</h1><p class=sub>A team of AI agents searches for new proofs, using the open-source system Danus. It is the heaviest use of your subscription, so it runs only when you press Start.</p>${d.error?`<div class=err>${e(d.error)}</div>`:''}${d.login?`<section class=panel><div class=note><b>Sign in to ChatGPT to start proving</b><br>Open <a href="${e(d.login.url)}" target=_blank rel="noopener noreferrer">${e(d.login.url)}</a> and enter:<div class=code>${e(d.login.code)}</div></div></section>`:''}${d.ready?runStatus(r)+(r.active?'':runForm())+`<section class=panel><div class="row inst-head"><div><b>Installed</b><small>${d.engine==='claude'?(d.mode==='native'?'Runs on Claude, directly on '+here()+', with no shell.':'Runs on Claude in an isolated '+e(d.backend||'machine')+', with no shell.'):d.mode==='native'?'Runs directly on '+here()+', inside the Codex sandbox.':'Runs in an isolated '+e(d.backend||'machine')+'.'}</small></div><div class=actions>${d.can_native?`<button class=btn data-a=danusmode ${j||r.active?'disabled':''}>${d.mode==='native'?'Use an isolated machine':'Run directly on '+here()}</button>`:''}<button class="btn danger" data-a=danusremove ${j||r.active?'disabled':''}>Remove the prover</button></div></div><div class=inst-part>${engineChoice(d)}</div>${claudeConnect(d)}${d.isolated_installed?`<div class=row><div><b>Isolated machine</b><small>Still on ${here()}, and can use about 8 GB.</small></div><button class="btn danger" data-a=danusremoveiso ${j||r.active?'disabled':''}>Remove it</button></div>`:''}</section>`:`<section class=panel>${d.unavailable?`<div class=note>${e(d.unavailable)}</div>${engineChoice(d)}`:j?`<div class=row><div><b>${e(d.step||'Installing')}</b><small>You can keep using your computer.</small></div><span class=pill>In progress</span></div>`:`<p>The first installation takes several minutes.</p>${engineChoice(d)}${modeChoice(d)}${claudeConnect(d)}<button class="btn primary" data-a=danus>Set up proving</button>`}</section>`}`};
 const size=n=>n>=1048576?(n/1048576).toFixed(1)+' MB':n?Math.max(1,Math.round(n/1024))+' KB':'0 KB';
 const longDate=t=>t?new Date(t*1000).toLocaleDateString([],{day:'numeric',month:'short',year:'numeric'}):'';
 const backup=()=>{const b=S.backup,s=b.settings,j=S.jobs.backup;BD=BD||{...s};const busy=j?.running||b.current;const fails=b.projects.filter(p=>p.error).length;const next=b.projects.map(p=>p.next_at).filter(Boolean).sort((x,y)=>x-y)[0];
@@ -6954,13 +6979,13 @@ const backup=()=>{const b=S.backup,s=b.settings,j=S.jobs.backup;BD=BD||{...s};co
 // The page is drawn again every few seconds: a section the user opened stays open (each details element with data-keep is remembered).
 const OPEN=new Set();document.addEventListener('toggle',ev=>{const d=ev.target;if(d?.dataset?.keep){if(d.open)OPEN.add(d.dataset.keep);else OPEN.delete(d.dataset.keep)}},true);
 const render=()=>{if(pressing)return;const a=document.activeElement;if(a&&['INPUT','SELECT','TEXTAREA'].includes(a.tagName)&&view!=='home')return;for(const b of document.querySelectorAll('nav button')){b.classList.toggle('on',b.dataset.v===view);b.setAttribute('aria-current',b.dataset.v===view?'page':'false')}document.getElementById('ver').innerHTML=versionBox();const nd=document.getElementById('navdot');if(nd){nd.className=S.running&&S.allowed&&!S.stopping?'on':S.running?'hold':'';nd.title=S.running?(S.allowed?'Working':'On hold'):'Not running'}const m=document.getElementById('m');const sc=m.querySelector('.log')?.scrollTop;m.innerHTML=topbar()+(msg?`<div class=err role=alert>${e(msg)}</div>`:'')+{home,work,limits,danus,backup,account}[view]();if(sc)m.querySelector('.log').scrollTop=sc};
-document.addEventListener('click',ev=>{const b=ev.target.closest('button');if(!b)return;if(b.dataset.v||b.dataset.go){if(['work','limits'].includes(view)&&dirty()&&!confirm('Discard your unsaved changes?'))return;view=b.dataset.v||b.dataset.go;history.replaceState(null,'','#'+view);msg='';draft={...S.limits};MD=null;MO={};BD=null;return render()}if(b.dataset.pswitch){const q=S.projects.find(p=>p.id===+b.dataset.pswitch);return call('/api/project/pause',{project_id:q.id,paused:!q.paused})}if(b.dataset.tool)return call('/api/tool/'+b.dataset.tool,{tool:b.dataset.n});if(b.dataset.use)return call('/api/limits',{}).then(()=>call('/api/start',{provider:b.dataset.use}));const x=b.dataset.a;if(x==='start')call('/api/start',{provider:S.provider});if(x==='stop'){S.stopping=true;render();call('/api/stop')}if(x==='disconnect'&&confirm('Disconnect this computer?'))call('/api/disconnect');if(x==='connect'&&!connecting){CF={url:document.getElementById('url').value,key:document.getElementById('key').value};connecting=true;connectErr='';render();call('/api/connect',CF).then(()=>{connecting=false;if(msg){connectErr=msg;msg=''}else{CF={};connectErr=''}render();document.getElementById('cerr')?.scrollIntoView({block:'center'})})}if(x==='save')saveAll();if(x==='discard'){draft={...S.limits};MD=null;MO={};render()}if(x==='updatecheck'){checking=true;render();call('/api/update/check').finally(()=>{checking=false;render()})}if(x==='updateapply'&&confirm('Install version '+S.update.latest+' now?\n\n'+updateEffect(S.update)+(S.update.mode==='engine'?' Your settings, accounts and projects are kept.':''))){updating=true;render();call('/api/update/apply').finally(()=>{if(msg){updating=false;render()}else setTimeout(()=>{updating=false;load()},6000)})}if(x==='updateauto')call('/api/update/auto',{on:!S.update.auto});if(x==='backupnow')call('/api/backup/run');if(x==='backupopen')call('/api/backup/open');if(x==='backupsave'){document.activeElement?.blur();call('/api/backup/settings',BD).then(()=>{if(!msg){BD=null;render()}})}if(x==='danus'){if(S.danus.engine==='claude'&&!S.danus.claude_ready){if(S.danus.mode!=='native'){msg='Connect Claude to the isolated machine first: create a token and paste it above.';return render()}if(!confirm(CLAUDE_WARNING))return;call('/api/danus/engine',{engine:'claude',accept:true}).then(()=>{if(!msg)call('/api/danus/setup')})}else call('/api/danus/setup')}if(x==='claudetokenterm')call('/api/danus/claude-setup-token');if(x==='claudetoken'){const i=document.getElementById('ctok'),v=i?.value||'';if(i)i.value='';call('/api/danus/claude-token',{token:v}).then(()=>{if(!msg)CTR=0;render()})}if(x==='claudetokenreplace'){CTR=1;render()}if(x==='claudetokenremove'&&confirm('Remove the Claude token from this computer? Proof searches with Claude in the isolated machine cannot start until you connect Claude again.'))call('/api/danus/claude-token',{remove:true});if(x==='danusmode'){const m=S.danus.mode==='native'?'isolated':'native';if(m==='isolated'||confirm(NATIVE_WARNING))call('/api/danus/mode',{mode:m,accept:m==='native'})}if(x==='danusremoveiso'&&confirm('Remove the isolated machine and free its disk space?'))call('/api/danus/remove',{mode:'isolated'});if(x==='danusstop'&&confirm('Stop the proof search now? Its facts so far are kept.'))call('/api/danus/stop');if(x==='danusrun'){document.activeElement?.blur();const g=R.goal||'',b={project_id:R.project_id,prompt:R.prompt,minutes:R.minutes,stop_session:R.stop_session,stop_weekly:R.stop_weekly,on_limit:R.on_limit,workers:R.workers,finish_round:!!R.finish_round,task_id:g[0]==='t'?+g.slice(1):null,question_id:g[0]==='q'?+g.slice(1):null};if(R.on_limit==='resume'&&!R.minutes&&!confirm('This run continues after every reset until you stop it. Start it?'))return;call('/api/danus/run',b).then(()=>{if(!msg)O={}})}if(x==='danusremove'&&confirm('Remove the prover and its isolated machine?'))call('/api/danus/remove');if(x==='useadvice'){const a=danusAdvice(O[R.project_id]||{},R.goal,S.danus.engine);R.workers=a.workers;R.minutes=a.minutes;render()}});
+document.addEventListener('click',ev=>{const b=ev.target.closest('button');if(!b)return;if(b.dataset.v||b.dataset.go){if(['work','limits'].includes(view)&&dirty()&&!confirm('Discard your unsaved changes?'))return;view=b.dataset.v||b.dataset.go;history.replaceState(null,'','#'+view);msg='';draft={...S.limits};MD=null;MO={};BD=null;return render()}if(b.dataset.pswitch){const q=S.projects.find(p=>p.id===+b.dataset.pswitch);return call('/api/project/pause',{project_id:q.id,paused:!q.paused})}if(b.dataset.tool)return call('/api/tool/'+b.dataset.tool,{tool:b.dataset.n});if(b.dataset.use)return call('/api/limits',{}).then(()=>call('/api/start',{provider:b.dataset.use}));const x=b.dataset.a;if(x==='start')call('/api/start',{provider:S.provider});if(x==='stop'){S.stopping=true;render();call('/api/stop')}if(x==='disconnect'&&confirm('Disconnect this computer?'))call('/api/disconnect');if(x==='connect'&&!connecting){CF={url:document.getElementById('url').value,key:document.getElementById('key').value};connecting=true;connectErr='';render();call('/api/connect',CF).then(()=>{connecting=false;if(msg){connectErr=msg;msg=''}else{CF={};connectErr=''}render();document.getElementById('cerr')?.scrollIntoView({block:'center'})})}if(x==='save')saveAll();if(x==='discard'){draft={...S.limits};MD=null;MO={};render()}if(x==='updatecheck'){checking=true;render();call('/api/update/check').finally(()=>{checking=false;render()})}if(x==='updateapply'&&confirm('Install version '+S.update.latest+' now?\n\n'+updateEffect(S.update)+(S.update.mode==='engine'?' Your settings, accounts and projects are kept.':''))){updating=true;render();call('/api/update/apply').finally(()=>{if(msg){updating=false;render()}else setTimeout(()=>{updating=false;load()},6000)})}if(x==='updateauto')call('/api/update/auto',{on:!S.update.auto});if(x==='backupnow')call('/api/backup/run');if(x==='backupopen')call('/api/backup/open');if(x==='backupsave'){document.activeElement?.blur();call('/api/backup/settings',BD).then(()=>{if(!msg){BD=null;render()}})}if(x==='danus'){if(S.danus.engine==='claude'&&!S.danus.claude_ready){if(S.danus.mode!=='native'){msg='Connect Claude to the isolated machine first: create a token and paste it above.';return render()}if(!confirm(CLAUDE_WARNING()))return;call('/api/danus/engine',{engine:'claude',accept:true}).then(()=>{if(!msg)call('/api/danus/setup')})}else call('/api/danus/setup')}if(x==='claudetokenterm')call('/api/danus/claude-setup-token');if(x==='claudetoken'){const i=document.getElementById('ctok'),v=i?.value||'';if(i)i.value='';call('/api/danus/claude-token',{token:v}).then(()=>{if(!msg)CTR=0;render()})}if(x==='claudetokenreplace'){CTR=1;render()}if(x==='claudetokenremove'&&confirm('Remove the Claude token from this computer? Proof searches with Claude in the isolated machine cannot start until you connect Claude again.'))call('/api/danus/claude-token',{remove:true});if(x==='danusmode'){const m=S.danus.mode==='native'?'isolated':'native';if(m==='isolated'||confirm(NATIVE_WARNING()))call('/api/danus/mode',{mode:m,accept:m==='native'})}if(x==='danusremoveiso'&&confirm('Remove the isolated machine and free its disk space?'))call('/api/danus/remove',{mode:'isolated'});if(x==='danusstop'&&confirm('Stop the proof search now? Its facts so far are kept.'))call('/api/danus/stop');if(x==='danusrun'){document.activeElement?.blur();const g=R.goal||'',b={project_id:R.project_id,prompt:R.prompt,minutes:R.minutes,stop_session:R.stop_session,stop_weekly:R.stop_weekly,on_limit:R.on_limit,workers:R.workers,finish_round:!!R.finish_round,task_id:g[0]==='t'?+g.slice(1):null,question_id:g[0]==='q'?+g.slice(1):null};if(R.on_limit==='resume'&&!R.minutes&&!confirm('This run continues after every reset until you stop it. Start it?'))return;call('/api/danus/run',b).then(()=>{if(!msg)O={}})}if(x==='danusremove'&&confirm('Remove the prover and its isolated machine?'))call('/api/danus/remove');if(x==='useadvice'){const a=danusAdvice(O[R.project_id]||{},R.goal,S.danus.engine);R.workers=a.workers;R.minutes=a.minutes;render()}});
 document.addEventListener('pointerdown',()=>{pressing=true});for(const n of ['pointerup','pointercancel'])document.addEventListener(n,()=>setTimeout(()=>{pressing=false},0));document.addEventListener('input',ev=>{const t=ev.target;if(t.dataset.c){CF[t.dataset.c]=t.value;connectErr=''}if(t.dataset.b&&BD){const k=t.dataset.b;BD[k]=k==='enabled'?t.checked:k==='folder'?t.value:+t.value;if(t.type==='checkbox'||t.tagName==='SELECT')t.blur()}if(t.dataset.l){draft[t.dataset.l]=t.type==='text'?t.value:+t.value;if(t.type==='range'){t.closest('label').firstChild.textContent=t.closest('label').firstChild.textContent.replace(/\d+%/,t.value+'%')}refreshBar()}if(t.dataset.k){draft.kinds=[...document.querySelectorAll('[data-k]')].filter(x=>x.checked).map(x=>x.dataset.k);t.blur();render()}if('danus'in t.dataset)draft.danus_enabled=t.checked;if(t.dataset.r&&R){const k=t.dataset.r;R[k]=k==='finish_round'?(t.checked?1:0):['goal','prompt','on_limit'].includes(k)?t.value:+t.value;if(['workers','minutes','on_limit','finish_round','stop_session','stop_weekly'].includes(k)&&R.preset!=='custom'){R.preset='custom';OPEN.add('danus-advanced');document.querySelectorAll('[data-rp]').forEach(x=>{x.checked=false;x.closest('.preset')?.classList.remove('on')})}if(k==='goal'&&R.preset!=='custom'){applyChoice(R.preset);t.blur();render()}if(k==='project_id'){R.goal='';t.blur();options();render()}const set=(i,v)=>{const x=document.getElementById(i);if(x)x.textContent=v};if(k==='workers')set('rw',t.value);if(k==='stop_session')set('rs',t.value);if(k==='stop_weekly')set('rk',t.value);const n=document.getElementById('runsum');if(n)n.innerHTML=runSummary(R.minutes?fmtMin(R.minutes):'no time limit');const ad=document.getElementById('adv');if(ad)ad.innerHTML=adviceBox()}});
 document.addEventListener('change',ev=>{const t=ev.target,d=t.dataset||{};if(d.rp&&R){applyChoice(d.rp);t.blur();render();return}if(d.pk){draft.procedures={...(draft.procedures||{}),[d.pk]:t.checked};t.blur();render()}if('autop'in d){draft.auto_procedures=t.checked;t.blur();render()}
  if(d.preset&&d.preset!=='custom'){Object.assign(draft,PRESETS[d.preset][2]);t.blur();render()}if(d.preset==='custom'){t.blur();document.querySelector('[data-l=tasks_per_day]')?.focus()}
  if('hall'in d){draft.hours=t.checked?'':'9-18';t.blur();render()}if(d.h!==undefined){const v=[...document.querySelectorAll('[data-h]')].map(x=>x.value);draft.hours=v[0]===v[1]?'':v.join('-');t.blur();render()}
  if(d.l&&t.type==='number'){t.blur();render()}});
-async function saveAll(){document.activeElement?.blur();const{paused,...rest}=draft;await call('/api/limits',rest);if(msg)return;if(MD&&Object.keys(MD).length){const p=modelTool(),{danus,...edits}=MD;await call('/api/models',{provider:p,choices:{...(S.models.choices[p]||{}),...edits},...(danus===undefined?{}:{danus})});if(msg)return}draft={...S.limits};MD=null;MO={};render()}document.addEventListener('click',ev=>{if(ev.target.closest('button')?.dataset.a==='leansetup'&&confirm('Download Lean and Mathlib? This uses about '+(S.lean?.min_free_gb||10)+' GB of disk space.'))call('/api/lean/setup')});document.addEventListener('click',ev=>{const x=ev.target.closest('button')?.dataset.mp;if(x){if(MD&&Object.keys(MD).length&&!confirm('Discard the model changes not saved yet?'))return;MP=x;MD=null;MO={};render()}});document.addEventListener('input',ev=>{const k=ev.target.dataset?.md;if(k)MD={...(MD||{}),[k]:ev.target.value}});document.addEventListener('change',ev=>{const ms=ev.target.dataset?.msel;if(ms){const val=ev.target.value;ev.target.blur();if(val==='__other'){MO={...MO,[ms]:1};MD={...(MD||{}),[ms]:''}}else MD={...(MD||{}),[ms]:val};return render()}const en=ev.target.dataset?.dengine;if(en){ev.target.blur();const here=en==='claude'&&S.danus.mode==='native'&&!S.danus.native_accepted_at;if(here&&!confirm(CLAUDE_WARNING))return load();return call('/api/danus/engine',{engine:en,accept:here})}const dm=ev.target.dataset?.dmode;if(dm){ev.target.blur();if(dm==='native'&&!confirm(S.danus.engine==='claude'?CLAUDE_WARNING:NATIVE_WARNING))return load();return call('/api/danus/mode',{mode:dm,accept:dm==='native'})}const b=ev.target.dataset?.billing;if(!b)return;ev.target.blur();const[bt,bv]=b.split(':'),bn=bt==='claude'?'Claude':'ChatGPT';if(bv==='api'&&!confirm(`Allow a paid ${bn} API key? The AI provider will charge each use of ${bn} to that key. The other AI keeps its own choice.`))return load();call('/api/limits',{ai_billing:{[bt]:bv}}).then(()=>{if(!msg)draft={...S.limits}})});
+async function saveAll(){document.activeElement?.blur();const{paused,...rest}=draft;await call('/api/limits',rest);if(msg)return;if(MD&&Object.keys(MD).length){const p=modelTool(),{danus,...edits}=MD;await call('/api/models',{provider:p,choices:{...(S.models.choices[p]||{}),...edits},...(danus===undefined?{}:{danus})});if(msg)return}draft={...S.limits};MD=null;MO={};render()}document.addEventListener('click',ev=>{if(ev.target.closest('button')?.dataset.a==='leansetup'&&confirm('Download Lean and Mathlib? This uses about '+(S.lean?.min_free_gb||10)+' GB of disk space.'))call('/api/lean/setup')});document.addEventListener('click',ev=>{const x=ev.target.closest('button')?.dataset.mp;if(x){if(MD&&Object.keys(MD).length&&!confirm('Discard the model changes not saved yet?'))return;MP=x;MD=null;MO={};render()}});document.addEventListener('input',ev=>{const k=ev.target.dataset?.md;if(k)MD={...(MD||{}),[k]:ev.target.value}});document.addEventListener('change',ev=>{const ms=ev.target.dataset?.msel;if(ms){const val=ev.target.value;ev.target.blur();if(val==='__other'){MO={...MO,[ms]:1};MD={...(MD||{}),[ms]:''}}else MD={...(MD||{}),[ms]:val};return render()}const en=ev.target.dataset?.dengine;if(en){ev.target.blur();const here=en==='claude'&&S.danus.mode==='native'&&!S.danus.native_accepted_at;if(here&&!confirm(CLAUDE_WARNING()))return load();return call('/api/danus/engine',{engine:en,accept:here})}const dm=ev.target.dataset?.dmode;if(dm){ev.target.blur();if(dm==='native'&&!confirm(S.danus.engine==='claude'?CLAUDE_WARNING():NATIVE_WARNING()))return load();return call('/api/danus/mode',{mode:dm,accept:dm==='native'})}const b=ev.target.dataset?.billing;if(!b)return;ev.target.blur();const[bt,bv]=b.split(':'),bn=bt==='claude'?'Claude':'ChatGPT';if(bv==='api'&&!confirm(`Allow a paid ${bn} API key? The AI provider will charge each use of ${bn} to that key. The other AI keeps its own choice.`))return load();call('/api/limits',{ai_billing:{[bt]:bv}}).then(()=>{if(!msg)draft={...S.limits}})});
 load();setInterval(()=>{if(!document.hidden)load()},3000);
 </script></body></html>
 '''

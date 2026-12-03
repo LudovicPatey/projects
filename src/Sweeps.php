@@ -177,9 +177,13 @@ final class Sweeps
     /** The project-wide lists pendingForFact reads, kept for the request by readMany(). @var array<int, array<string, array<int, true>>> */
     private static array $waiting = [];
 
+    /** How many times waiting() ran in this request: a test sees that a request reading many facts computes it once. */
+    public static int $computed = 0;
+
     /** What waits for each pass in the whole project, as sets of ids: the costly part of pendingForFact. */
     private static function waiting(int $pid): array
     {
+        self::$computed++;
         $graph = FactController::graph($pid);
         $source = [];
         foreach (self::sourceCandidates($pid, $graph) as $group) foreach (array_column($group, 0) as $id) $source[(int)$id] = true;
