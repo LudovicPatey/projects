@@ -1029,3 +1029,23 @@ CREATE TABLE IF NOT EXISTS fact_external_aliases (
   PRIMARY KEY (project_id, external_id),
   FOREIGN KEY (fact_id) REFERENCES facts(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- What an AI client recorded while its user had turned on debug recording (oq.py debug on): each process it ran with its input and
+-- output, each call to the platform, its log, and each task's outcome, keys and tokens removed by the client. Read through the audit
+-- API, to understand a run after the fact; kept 30 days (AiTaskController::TRACE_DAYS).
+CREATE TABLE IF NOT EXISTS client_traces (
+  id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  user_id INT UNSIGNED NOT NULL,
+  client_name VARCHAR(80) NOT NULL,
+  client_version VARCHAR(20) NULL,
+  task_id INT UNSIGNED NULL,              -- the task under way when it was recorded, if any
+  project_id INT UNSIGNED NULL,           -- that task's project
+  kind VARCHAR(20) NOT NULL,              -- start, log, process, http, task, error, state
+  at DATETIME NOT NULL,                   -- when the client recorded it, UTC
+  body_json MEDIUMTEXT NOT NULL,
+  created_at DATETIME NOT NULL,
+  KEY idx_trace_task (task_id),
+  KEY idx_trace_user (user_id, id),
+  KEY idx_trace_created (created_at),
+  FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

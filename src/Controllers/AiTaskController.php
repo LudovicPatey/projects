@@ -835,6 +835,52 @@ final class AiTaskController
         Response::json(['ok' => true]);
     }
 
+    public const TRACE_DAYS = 30;
+    public const TRACE_MAX_ROWS = 300000; // per user: the oldest go first
+
+    /**
+     * A client whose user turned on debug recording sends what it recorded, in batches: each process it ran, each call to the
+     * platform, its log, each task's outcome. Kept TRACE_DAYS days for an audit after the run (GET /api/audit/traces). An entry names
+     * the task under way; one of a task this user did not claim is kept without it.
+     */
+    public static function trace(Request $r): never
+    {
+        self::aiOnly();
+        $me = (int)Auth::id();
+        $entries = $r->input('entries');
+        if (!is_array($entries) || !array_is_list($entries)) throw new HttpError(422, 'Send entries: a list.');
+        if (count($entries) > 1000) throw new HttpError(422, 'At most 1000 entries at a time.');
+        $name = mb_substr(trim($r->str('client_name')), 0, 80) ?: 'computer';
+        $version = mb_substr((string)\App\ClientProtocol::clientVersion(), 0, 20) ?: null;
+        $taskIds = array_values(array_unique(array_filter(array_map(fn($e) => is_array($e) ? (int)($e['task_id'] ?? 0) : 0, $entries))));
+        $tasks = [];
+        if ($taskIds) {
+            [$in, $p] = Db::in($taskIds);
+            foreach (Db::all("SELECT id, project_id FROM ai_tasks WHERE id IN $in AND claimed_by = ?", array_merge($p, [$me])) as $t) $tasks[(int)$t['id']] = (int)$t['project_id'];
+        }
+        $now = Db::now();
+        $kept = 0;
+        foreach ($entries as $e) {
+            if (!is_array($e)) continue;
+            $kind = preg_replace('/[^a-z_]/', '', strtolower((string)($e['kind'] ?? ''))) ?: 'log';
+            $at = is_string($e['at'] ?? null) && preg_match('/^\d{4}-\d\d-\d\d[ T]\d\d:\d\d:\d\d/', $e['at']) ? substr(str_replace('T', ' ', $e['at']), 0, 19) : $now;
+            $body = json_encode($e['data'] ?? null, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
+            if ($body === false) continue;
+            if (strlen($body) > 2_000_000) $body = json_encode(['truncated' => true, 'start' => mb_substr($body, 0, 1_000_000)], JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
+            $task = (int)($e['task_id'] ?? 0);
+            Db::insert('client_traces', ['user_id' => $me, 'client_name' => $name, 'client_version' => $version, 'task_id' => isset($tasks[$task]) ? $task : null,
+                'project_id' => $tasks[$task] ?? null, 'kind' => substr($kind, 0, 20), 'at' => $at, 'body_json' => $body, 'created_at' => $now]);
+            $kept++;
+        }
+        Db::run('DELETE FROM client_traces WHERE created_at < ?', [date('Y-m-d H:i:s', time() - self::TRACE_DAYS * 86400)]);
+        $over = (int)Db::value('SELECT COUNT(*) FROM client_traces WHERE user_id = ?', [$me]) - self::TRACE_MAX_ROWS;
+        if ($over > 0) {
+            $cut = (int)Db::value('SELECT id FROM client_traces WHERE user_id = ? ORDER BY id LIMIT 1 OFFSET ' . min($over, 100000), [$me]);
+            if ($cut) Db::run('DELETE FROM client_traces WHERE user_id = ? AND id < ?', [$me, $cut]);
+        }
+        Response::json(['kept' => $kept, 'days' => self::TRACE_DAYS]);
+    }
+
     public static function complete(Request $r): never
     {
         self::aiOnly();

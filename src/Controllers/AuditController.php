@@ -253,6 +253,32 @@ final class AuditController
         Response::json(['entries' => $out, 'next' => $more ? (int)end($rows)['id'] : null]);
     }
 
+    /**
+     * The debug traces of AI clients (see AiTaskController::trace), 1000 at a time after the id `after`: those of this project's tasks,
+     * except tasks of private conversations, and those recorded between tasks by the computers of its members. `task` narrows to one task.
+     */
+    public static function traces(Request $r): never
+    {
+        $pid = self::key();
+        $after = (int)($r->query['after'] ?? 0);
+        $task = (int)($r->query['task'] ?? 0);
+        $members = array_map('intval', array_column(Db::all('SELECT user_id FROM project_members WHERE project_id = ?', [$pid]), 'user_id'));
+        [$in, $p] = Db::in($members ?: [0]);
+        $where = $task ? 'x.task_id = ? AND x.project_id = ?' : "(x.project_id = ? OR (x.task_id IS NULL AND x.user_id IN $in))";
+        $args = $task ? [$after, $task, $pid] : array_merge([$after, $pid], $p);
+        $rows = Db::all("SELECT x.id, x.client_name, x.client_version, x.task_id, x.kind, x.at, x.body_json, t.conversation_id FROM client_traces x
+                         LEFT JOIN ai_tasks t ON t.id = x.task_id WHERE x.id > ? AND $where ORDER BY x.id LIMIT 1001", $args);
+        $more = count($rows) > 1000;
+        $rows = array_slice($rows, 0, 1000);
+        $out = [];
+        foreach ($rows as $x) {
+            if ($x['conversation_id']) continue;
+            $out[] = ['id' => (int)$x['id'], 'at' => $x['at'], 'client' => $x['client_name'], 'version' => $x['client_version'],
+                'task_id' => $x['task_id'] !== null ? (int)$x['task_id'] : null, 'kind' => $x['kind'], 'data' => json_decode((string)$x['body_json'], true)];
+        }
+        Response::json(['entries' => $out, 'next' => $more ? (int)end($rows)['id'] : null, 'kept_days' => AiTaskController::TRACE_DAYS]);
+    }
+
     /** A likely cause of a task's error, as a hint for the auditor: platform, client, provider, timeout, content or unknown. */
     public static function cause(string $error): string
     {

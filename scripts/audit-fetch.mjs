@@ -4,7 +4,7 @@
 //
 // The key comes from the environment, never from a file of the repository, and is never printed.
 // Everything is written to audit/ (git-ignored): project.json, graph.json, notation.json, facts.json, tasks.json, questions.json,
-// decisions.json, sources.json, prover.json, journal.json, and to read: facts/*.md and failures.md (the AI queue's failures grouped by
+// decisions.json, sources.json, prover.json, journal.json, traces.json (what clients in debug recording sent), and to read: facts/*.md and failures.md (the AI queue's failures grouped by
 // error, the server errors, and what the clients reported).
 import fs from 'node:fs';
 import path from 'node:path';
@@ -41,6 +41,13 @@ for (let after = 0; after !== null;) {
   journal.push(...page.entries);
   after = page.next;
 }
+// What clients with debug recording on sent: each process with its input and output, each call, their log; also by task in traces/.
+const traces = [];
+for (let after = 0; after !== null;) {
+  const page = await get(`/api/audit/traces?after=${after}`).catch(() => ({ entries: [], next: null })); // a server older than this script has none
+  traces.push(...page.entries);
+  after = page.next;
+}
 const facts = [];
 for (let offset = 0; offset !== null;) {
   const page = await get(`/api/audit/facts?offset=${offset}`);
@@ -56,6 +63,12 @@ fs.mkdirSync(path.join(dir, 'facts'), { recursive: true });
 const write = (name, data) => fs.writeFileSync(path.join(dir, name), JSON.stringify(data, null, 1));
 write('project.json', project); write('graph.json', graph); write('notation.json', notation); write('facts.json', facts);
 write('tasks.json', tasks); write('questions.json', questions); write('decisions.json', decisions); write('sources.json', sources); write('prover.json', prover); write('journal.json', journal);
+write('traces.json', traces);
+if (traces.length) {
+  fs.mkdirSync(path.join(dir, 'traces'), { recursive: true });
+  const byTask = Map.groupBy(traces, (t) => t.task_id ?? 'between-tasks');
+  for (const [task, list] of byTask) fs.writeFileSync(path.join(dir, 'traces', `${task === 'between-tasks' ? task : 'task-' + task}.json`), JSON.stringify(list, null, 2));
+}
 // The failures, grouped: one error that failed thirty tasks is one finding, with its likely cause to confirm.
 const failures = ['# Failures of the AI queue', '', `${tasks.tasks.length} tasks read, ${tasks.hidden_private} from private conversations not shown. `
   + `${tasks.waiting_over_a_day} pending for more than a day. Latest client: ${tasks.latest_client_version || 'unknown'}.`, '',
@@ -90,4 +103,4 @@ for (const f of facts) {
 }
 console.log(`Saved to ${dir}: ${facts.length} facts, ${graph.edges.length} dependencies, ${notation.entries.length} notation entries, `
   + `${tasks.tasks.length} AI tasks (${tasks.failures.length} kinds of failure), ${questions.questions.length} questions, ${decisions.consolidation.length} consolidation proposals, `
-  + `${sources.documents.length} files, ${sources.bibliography.length} references, ${prover.campaigns.length} prover campaigns, ${journal.length} journal entries.`);
+  + `${sources.documents.length} files, ${sources.bibliography.length} references, ${prover.campaigns.length} prover campaigns, ${journal.length} journal entries, ${traces.length} debug records.`);

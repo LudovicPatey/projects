@@ -49,6 +49,7 @@ import socket
 import tempfile
 import threading
 import time
+import traceback
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -78,6 +79,7 @@ def say(message):
     print(message, flush=True)
     for sink in SINKS:
         sink(message)
+    trace("log", text=str(message))
 
 
 class Stop(Exception):
@@ -139,6 +141,23 @@ class Api:
         self.url, self.key = url.rstrip("/"), key
 
     def raw(self, method, path, body=None, timeout=120):
+        if path == TRACE_PATH or not debug_on():
+            return self.send(method, path, body, timeout)
+        began, status, out = time.time(), None, None
+        try:
+            out = self.send(method, path, body, timeout)
+            status = 200
+            return out
+        except ApiError as e:
+            status = e.status
+            out = json.dumps(e.data) if e.data else str(e)
+            raise
+        finally:
+            trace("http", method=method, path=path, status=status, seconds=round(time.time() - began, 3),
+                  request=clip(json.dumps(body, ensure_ascii=False), TRACE_HTTP_MAX) if body is not None else None,
+                  response=clip(out.decode("utf-8", "replace") if isinstance(out, bytes) else out, TRACE_HTTP_MAX))
+
+    def send(self, method, path, body=None, timeout=120):
         data = None if body is None else json.dumps(body).encode("utf-8")
         req = urllib.request.Request(self.url + path, data=data, method=method)
         req.add_header("Authorization", f"Bearer {self.key}")
@@ -179,6 +198,241 @@ def connect():
     if not cfg.get("url") or not cfg.get("key"):
         raise Stop("This computer is not connected yet. Run: python3 oq.py setup")
     return Api(cfg["url"], cfg["key"]), cfg
+
+
+# ----- debug recording -----
+# Turned on by its user (oq.py debug on, or the Accounts page), the client records what it does: each process it runs with its input,
+# output and exit code, each call to the platform, its log, each task's start and outcome with the error's traceback. Keys and tokens are
+# removed before anything is written. The records wait in a file of this computer and are sent to the platform in batches, so that an
+# owner can audit a run after the fact (GET /api/audit/traces), on Windows as anywhere; the platform keeps them 30 days.
+
+TRACE_PATH = "/api/ai/clients/trace"
+TRACE_LOCK = threading.RLock()
+TRACE = {"on": False, "checked": 0.0, "secrets": set(), "secrets_at": 0.0, "uploader": False, "name": None, "sent_at": None, "error": None}
+TRACE_FIELD_MAX = 200000  # characters kept of one text: its start and its end
+TRACE_HTTP_MAX = 50000
+TRACE_PENDING_MAX = 200 * 2 ** 20  # bytes waiting to be sent: beyond, recording pauses until they are sent
+SECRET_PATTERN = re.compile(r"sk-ant-[A-Za-z0-9_\-]{8,}|sk-[A-Za-z0-9_\-]{20,}|ouk_[A-Za-z0-9_\-]{8,}|oqa_[A-Za-z0-9_\-]{8,}"
+                            r"|gh[pousr]_[A-Za-z0-9]{20,}|(?i:bearer)\s+[A-Za-z0-9._\-~+/=]{8,}")
+SECRET_NAME = re.compile(r"KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|AUTH", re.I)
+
+
+def debug_path():
+    return data_dir() / "debug.json"
+
+
+def trace_dir():
+    return data_dir() / "debug"
+
+
+def debug_on():
+    now = time.time()
+    if now - TRACE["checked"] > 5:
+        try:
+            TRACE["on"] = bool(json.loads(debug_path().read_text(encoding="utf-8")).get("on"))
+        except (OSError, ValueError, AttributeError):
+            TRACE["on"] = False
+        TRACE["checked"] = now
+    return TRACE["on"]
+
+
+def set_debug(on):
+    data_dir().mkdir(parents=True, exist_ok=True)
+    if on:
+        debug_path().write_text(json.dumps({"on": True, "since": time.strftime("%Y-%m-%d %H:%M:%S")}), encoding="utf-8")
+    else:
+        trace("debug", event="off")
+        try:
+            debug_path().unlink()
+        except OSError:
+            pass
+    TRACE["checked"] = 0.0
+    if on:
+        trace_start("debug recording turned on")
+
+
+def known_secrets():
+    """The values that must never leave this computer: the platform key, the Claude API key and token, and secrets in the environment."""
+    if time.time() - TRACE["secrets_at"] > 60:
+        found = set()
+        for read in (lambda: load_config().get("key"), read_claude_api_key, read_claude_token):
+            try:
+                value = read()
+            except Exception:
+                value = None
+            if value and len(str(value)) >= 8:
+                found.add(str(value))
+        found |= {v for k, v in os.environ.items() if SECRET_NAME.search(k) and v and len(v) >= 8}
+        TRACE["secrets"], TRACE["secrets_at"] = found, time.time()
+    return TRACE["secrets"]
+
+
+def redact(text):
+    for secret in sorted(known_secrets(), key=len, reverse=True):
+        text = text.replace(secret, "[removed]")
+    return SECRET_PATTERN.sub("[removed]", text)
+
+
+def clip(text, limit=TRACE_FIELD_MAX):
+    """A long text keeps its start and its end, where errors are."""
+    if text is None:
+        return None
+    if isinstance(text, bytes):
+        text = text.decode("utf-8", "replace")
+    text = str(text)
+    if len(text) <= limit:
+        return text
+    head = limit // 4
+    return f"{text[:head]}\n[... {len(text) - limit} characters left out ...]\n{text[-(limit - head):]}"
+
+
+def trace_clean(value):
+    if isinstance(value, (str, bytes)):
+        return clip(value)
+    if isinstance(value, dict):
+        return {str(k): trace_clean(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple, set)):
+        return [trace_clean(v) for v in value]
+    if value is None or isinstance(value, (bool, int, float)):
+        return value
+    return clip(str(value))
+
+
+def trace(kind, task_id=None, **data):
+    """Records one entry when debug recording is on. Never fails, and never slows the work down beyond a write to a file."""
+    if not debug_on():
+        return
+    try:
+        entry = {"at": time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime()), "kind": kind,
+                 "task_id": task_id if task_id is not None else NOW.get("id"), "data": trace_clean(data)}
+        line = redact(json.dumps(entry, ensure_ascii=False, default=str))
+        with TRACE_LOCK:
+            trace_dir().mkdir(parents=True, exist_ok=True)
+            path = trace_dir() / "pending.jsonl"
+            if path.exists() and path.stat().st_size > TRACE_PENDING_MAX:
+                return
+            with open(path, "a", encoding="utf-8") as f:
+                f.write(line + "\n")
+        if not TRACE["uploader"]:
+            TRACE["uploader"] = True
+            threading.Thread(target=trace_uploader, daemon=True).start()
+    except Exception:
+        pass
+
+
+def trace_start(reason):
+    """What this computer is: enough to read the rest of the trace without asking its user."""
+    tools = {}
+    for name in ("claude", "codex", "lean", "lake", "pdflatex", "latexmk"):
+        tools[name] = shutil.which(name)
+    try:
+        limits = load_limits()
+    except Exception as e:
+        limits = f"unreadable: {e}"
+    trace("start", reason=reason, version=VERSION, system=platform.platform(), machine=platform.machine(), python=sys.version,
+          executable=sys.executable, cwd=os.getcwd(), frozen=bool(getattr(sys, "frozen", False)), tools=tools, limits=limits,
+          environment=sorted(os.environ), data_dir=str(data_dir()))
+
+
+def trace_waiting():
+    try:
+        return sum(f.stat().st_size for f in trace_dir().glob("*.jsonl"))
+    except OSError:
+        return 0
+
+
+def send_traces(api=None, quick=False):
+    """Sends what was recorded, oldest first, 1000 entries or 3 MB at a time. What could not be sent waits for the next time."""
+    if not TRACE_LOCK.acquire(blocking=False):
+        return False
+    try:
+        folder = trace_dir()
+        pending = folder / "pending.jsonl"
+        if pending.exists() and pending.stat().st_size:
+            pending.replace(folder / f"sending-{time.time():.6f}.jsonl")
+        files = sorted(folder.glob("sending-*.jsonl")) if folder.exists() else []
+        if not files:
+            return True
+        if api is None:
+            cfg = load_config()
+            if not cfg.get("url") or not cfg.get("key"):
+                return False
+            api = Api(cfg["url"], cfg["key"])
+        name = TRACE["name"] or load_prefs().get("name") or platform.node() or "computer"
+        for f in files:
+            lines = [x for x in f.read_text(encoding="utf-8", errors="replace").splitlines() if x.strip()]
+            while lines:
+                batch, size = [], 0
+                while lines and len(batch) < 1000 and (not batch or size + len(lines[0]) < 3 * 2 ** 20):
+                    size += len(lines[0])
+                    try:
+                        batch.append(json.loads(lines.pop(0)))
+                    except ValueError:
+                        pass
+                try:
+                    if batch:
+                        api.raw("POST", TRACE_PATH, {"client_name": name, "entries": batch}, timeout=15 if quick else 120)
+                except Exception as e:
+                    TRACE["error"] = str(e)[:300]
+                    f.write_text("".join(json.dumps(x, ensure_ascii=False) + "\n" for x in batch) + "".join(x + "\n" for x in lines), encoding="utf-8")
+                    return False
+                TRACE["sent_at"], TRACE["error"] = time.time(), None
+            f.unlink()
+        return True
+    except OSError as e:
+        TRACE["error"] = str(e)[:300]
+        return False
+    finally:
+        TRACE_LOCK.release()
+
+
+def trace_uploader():
+    while True:
+        time.sleep(30)
+        try:
+            send_traces()
+        except Exception:
+            pass
+
+
+def debug_public():
+    on = debug_on()
+    since = None
+    if on:
+        try:
+            since = json.loads(debug_path().read_text(encoding="utf-8")).get("since")
+        except (OSError, ValueError):
+            pass
+    return {"on": on, "since": since, "waiting_bytes": trace_waiting(), "sent_at": TRACE["sent_at"], "error": TRACE["error"]}
+
+
+atexit.register(lambda: debug_on() and send_traces(quick=True))
+
+
+class TracedSubprocess:
+    """subprocess, with each run recorded while debug recording is on."""
+    def __getattr__(self, name):
+        return getattr(_subprocess, name)
+
+    def run(self, *args, **kw):
+        if not debug_on():
+            return _subprocess.run(*args, **kw)
+        began, p, error = time.time(), None, None
+        try:
+            p = _subprocess.run(*args, **kw)
+            return p
+        except BaseException as e:
+            error = f"{type(e).__name__}: {e}"
+            raise
+        finally:
+            cmd = args[0] if args else kw.get("args")
+            trace("process", cmd=cmd if isinstance(cmd, (list, tuple)) else str(cmd), cwd=kw.get("cwd"), timeout=kw.get("timeout"),
+                  input=kw.get("input"), returncode=p.returncode if p else None, stdout=getattr(p, "stdout", None), stderr=getattr(p, "stderr", None),
+                  seconds=round(time.time() - began, 3), error=error)
+
+
+_subprocess = subprocess
+subprocess = TracedSubprocess()
 
 
 # ----- AI providers -----
@@ -1155,23 +1409,28 @@ def run_tree(cmd, input=None, timeout=None, **kw):
     else:
         kw["start_new_session"] = True
     kw.setdefault("stdin", subprocess.PIPE if input is not None else subprocess.DEVNULL)
+    began, out, err, outcome = time.time(), None, None, "finished"
     p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **kw)
     LIVE_TREES.add(p)
     try:
         try:
             out, err = p.communicate(input, timeout=timeout)
         except subprocess.TimeoutExpired:
+            outcome = "time limit: the whole process tree was stopped"
             kill_tree(p)
             try:
-                p.communicate(timeout=10)
+                out, err = p.communicate(timeout=10)
             except subprocess.TimeoutExpired:
-                pass
+                outcome += ", but its output stayed open"
             raise subprocess.TimeoutExpired(cmd, timeout)
-        except BaseException:
+        except BaseException as e:
+            outcome = f"stopped by {type(e).__name__}: the whole process tree was stopped"
             kill_tree(p)
             raise
     finally:
         LIVE_TREES.discard(p)
+        trace("process", cmd=cmd, cwd=kw.get("cwd"), timeout=timeout, environment=sorted(kw.get("env") or {}), input=input, pid=p.pid,
+              outcome=outcome, returncode=p.poll(), stdout=out, stderr=err, seconds=round(time.time() - began, 3))
         for f in (p.stdin, p.stdout, p.stderr):
             try:
                 f and f.close()
@@ -1880,6 +2139,7 @@ def claim_task(api, opts, body):
 def report_state(api, name, state, reason, until):
     """Tells the platform when this client goes on hold, resumes or meets an error: the journal keeps it, so that an audit can tell
     a client waiting for a usage limit from a broken one. Never stops the client."""
+    trace("state", state=state, reason=str(reason), until=until)
     try:
         api.post("/api/ai/clients/state", {"client_name": name, "state": state, "reason": str(reason)[:1000],
                                            "until": time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(until)) if until else None})
@@ -1933,6 +2193,8 @@ def work_once(api, opts, name, stop=None):
     NOW.update({"id": task["id"], "kind": procedure_label(task["kind"]), "subject": task.get("subject") or (task.get("context") or {}).get("subject") or "",
                 "project_id": task.get("project_id"), "model": task.get("ai_model") or "", "started": time.time()})
     outcome, summary = "failed", ""
+    trace("task", event="start", task={k: v for k, v in task.items() if k != "lease"}, provider=opts.provider, model=opts.model,
+          hold=opts.hold, limits=limits)
     beat = Heartbeat(api, task)
     beat.start()
     url = f"/api/ai/tasks/{task['id']}"
@@ -1967,9 +2229,14 @@ def work_once(api, opts, name, stop=None):
     except (RuntimeError, ApiError, OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as e:
         say(f"          failed: {e}")
         summary = str(e)[:300]
+        trace("error", error=str(e), traceback=traceback.format_exc())
         safe_fail(api, url, task, str(e)[:900], False)
     finally:
         beat.done.set()
+        if debug_on():
+            trace("task", task_id=task["id"], event="end", outcome=outcome, summary=summary, seconds=round(time.time() - NOW.get("started", time.time())),
+                  error=traceback.format_exc() if sys.exc_info()[0] else None)
+            threading.Thread(target=send_traces, daemon=True).start()
         if NOW.get("id") == task["id"]:
             RECENT.append({**NOW, "outcome": outcome, "summary": summary, "seconds": round(time.time() - NOW["started"]), "at": time.time()})
             NOW.clear()
@@ -1993,6 +2260,9 @@ def safe_fail(api, url, task, error, final):
 
 def run_loop(api, opts, name, stop=None, service=None):
     done, last_hold = 0, None
+    TRACE["name"] = name
+    if debug_on():
+        trace_start(f"the work loop starts, as {name}, with {opts.provider}")
     while not (stop and stop.is_set()):
         try:
             if work_once(api, opts, name, stop):
@@ -5654,6 +5924,7 @@ class Service:
         except Stop as e:
             say(str(e))
         except Exception as e:
+            trace("error", error=str(e), traceback=traceback.format_exc())
             say(f"The client stopped: {e}")
 
     def stop(self):
@@ -5730,7 +6001,7 @@ class Service:
         dm = DanusManager()
         procedures = [{**x, "on": procedure_on(limits, x["id"]), "default_on": x["id"] in PROCEDURES_ON} for x in new_procedures(cfg.get("url"))] if cfg.get("url") else []
         return {"procedures": procedures, "lean": lean_public(), "models": models_public(), "backup": backup_public(projects), "update": read_update(), "danus_run": DanusRun().public(), "version": VERSION, "connected": bool(cfg.get("key")) and not error, "url": cfg.get("url", ""), "error": error, "projects": projects, "tools": tools, "provider": provider,
-                "running": self.running(), "stopping": self.running() and self.stop_flag.is_set(), "allowed": allowed, "reason": reason, "retry_at": retry, "limits": limits, "day": day, "windows": windows, "claude_api": claude_api_public(limits),
+                "running": self.running(), "stopping": self.running() and self.stop_flag.is_set(), "allowed": allowed, "reason": reason, "retry_at": retry, "limits": limits, "day": day, "windows": windows, "claude_api": claude_api_public(limits), "debug": debug_public(),
                 "current": dict(NOW) if NOW and self.running() else None, "recent": list(RECENT)[-12:][::-1], "log": list(self.log)[-60:], "jobs": self.jobs, "danus": {**dm.state(), "engine": danus_engine(), "claude_accepted": danus_claude_accepted(), "claude_ready": danus_claude_ready(), "claude_token": read_claude_token() is not None, "api_only": claude_api_only(limits), "mode": danus_mode(), "can_native": native_possible(), "here": here(), "isolated_installed": sys.platform == "darwin" and danus_mode() == "native" and LimaVm().exists(), "unavailable": dm.unavailable_reason()}}
 
 
@@ -5874,6 +6145,14 @@ def make_handler(service, token, port):
                 if service.jobs.get("danus", {}).get("running"):
                     raise Stop("Wait for the current installation to finish.")
                 DanusManager().choose_mode(b.get("mode"), b.get("accept") is True)
+            elif path == "/api/debug":
+                if b.get("send") is True:
+                    if not send_traces():
+                        raise Stop(f"The records could not be sent yet: {TRACE['error'] or 'this computer is not connected'}. They are kept and sent later.")
+                else:
+                    set_debug(b.get("on") is True)
+                    if b.get("on") is not True:
+                        threading.Thread(target=send_traces, daemon=True).start()
             elif path == "/api/claude-api-key":
                 if b.get("remove") is True:
                     remove_claude_api_key()
@@ -7029,6 +7308,30 @@ def restart_app(port, token):
     os.execv(sys.executable, [sys.executable, str(pathlib.Path(__file__).resolve()), "app", "--no-open", "--port", str(port)])
 
 
+DEBUG_EFFECT = ("While it is on, this computer records each AI process it runs (its prompt, its whole output, its exit code and time), "
+                "each call to the platform, its log, and each task's outcome, with the errors' details. Keys and tokens are removed first. "
+                "It sends them to the platform every 30 seconds, where the owners of the project can read them, through an audit key, "
+                "for 30 days; those of private conversations are never shown. Turning it off keeps what was sent, and sends what is waiting.")
+
+
+def cmd_debug(a):
+    if a.action == "on":
+        set_debug(True)
+        print("Debug recording is on. " + DEBUG_EFFECT)
+    elif a.action == "off":
+        set_debug(False)
+        ok = send_traces()
+        print("Debug recording is off." + ("" if ok else " Some records could not be sent yet: run `python3 oq.py debug send` later."))
+    elif a.action == "send":
+        ok = send_traces()
+        print("Sent." if ok else f"Not sent: {TRACE['error'] or 'this computer is not connected to the platform'}.")
+        return 0 if ok else 1
+    d = debug_public()
+    if a.action == "status":
+        print(f"Debug recording: {'on since ' + str(d['since']) if d['on'] else 'off'}. Waiting to be sent: {d['waiting_bytes']} bytes.")
+    return 0
+
+
 def parser():
     ap = argparse.ArgumentParser(prog="oq.py", description="Open Questions AI client")
     ap.add_argument("--version", action="version", version=VERSION)
@@ -7078,6 +7381,9 @@ def parser():
     b.add_argument("--keep", type=int, help="backups kept per project (default 4)")
     b.add_argument("--folder", help="where backups are stored")
     b.set_defaults(fn=cmd_backup)
+    dg = sub.add_parser("debug", help="record everything the client does, and send it to the platform for an audit of the run")
+    dg.add_argument("action", nargs="?", choices=["status", "on", "off", "send"], default="status")
+    dg.set_defaults(fn=cmd_debug)
     pj = sub.add_parser("projects", help="list your projects, and choose which ones are active")
     pj.add_argument("action", nargs="?", choices=["list", "pause", "resume"], default="list")
     pj.add_argument("ids", nargs="*", type=int, help="project numbers")
@@ -7203,7 +7509,7 @@ label.f{display:grid;gap:4px;margin-bottom:12px;font-weight:650;font-size:13px}l
 .run-form h3{font-size:13px;margin:0 0 8px}.run-form textarea{width:100%;padding:8px 10px;border:1px solid var(--line);border-radius:9px;background:var(--panel);color:var(--text);font:inherit;resize:vertical}.run-btn{width:100%;padding:12px;font-size:15px}.advice .warns{margin:0;padding-left:18px;color:var(--warn)}.run-form h3{margin:14px 0 8px}.run-presets{margin-bottom:10px}
 .err{padding:10px 12px;border-radius:9px;background:var(--badbg);color:var(--bad);margin-bottom:12px;overflow-wrap:anywhere}.note{padding:10px 12px;border-radius:9px;background:var(--soft);font-size:13px;margin:10px 0}.code{font:700 20px ui-monospace,Menlo,monospace;letter-spacing:.06em}
 .steps{display:grid;gap:4px;margin:0 0 14px;padding:0;list-style:none;counter-reset:s}.steps li{display:flex;gap:12px;align-items:flex-start;padding:8px 0}.steps li>span{display:grid;min-width:0}.steps small{color:var(--muted)}.steps i{flex:none;width:24px;height:24px;border-radius:50%;display:grid;place-items:center;background:var(--line);font-style:normal;font-size:12px;font-weight:800}.steps li.ok i{background:var(--good);color:#fff}.steps li.ok b{color:var(--muted)}.steps li.next i{background:var(--accent);color:#fff}
-fieldset.billing{border:0;margin:0 0 10px;padding:0;display:grid;gap:4px;min-width:0}.api-box{margin:6px 0 4px 26px;padding:4px 14px 12px;border:1px solid var(--line);border-radius:9px;display:grid;gap:8px}.api-box>.row{padding:10px 0;border-top:0}.api-box>.row+.row{border-top:1px solid var(--line)}.api-box .f{margin:0}.api-box>.f:last-child{padding-top:12px;border-top:1px solid var(--line)}.cap-row{display:flex;gap:8px;align-items:center}.api-box .row .actions{flex-wrap:nowrap;flex-shrink:0;width:auto}.cap-row input{max-width:140px}fieldset.billing legend{font-weight:650;margin:0 0 4px;padding:0}.mode-pick{display:grid;gap:6px;margin:0 0 12px}.mode-pick>b{grid-column:1/-1}.inst-head{padding-top:0;flex-wrap:wrap}.inst-head .actions{flex-wrap:nowrap;flex-shrink:0;width:auto;justify-content:flex-end}.inst-part{padding-top:12px;border-top:1px solid var(--line)}.inst-part>small.block{display:block;margin:2px 0 10px}.inst-part .mode-pick{grid-template-columns:1fr 1fr;margin:0}.mode-pick .check{align-items:flex-start;padding:9px 10px;border:1px solid var(--line);border-radius:9px}.actions{display:flex;flex-wrap:wrap;gap:8px}
+fieldset.billing{border:0;margin:0 0 10px;padding:0;display:grid;gap:4px;min-width:0}.api-box{margin:6px 0 4px 26px;padding:4px 14px 12px;border:1px solid var(--line);border-radius:9px;display:grid;gap:8px}.api-box>.row{padding:10px 0;border-top:0}.api-box>.row+.row{border-top:1px solid var(--line)}.api-box .f{margin:0}.api-box>.f:last-child{padding-top:12px;border-top:1px solid var(--line)}.cap-row{display:flex;gap:8px;align-items:center}.row small.debug-state{margin-top:6px;color:var(--text);font-weight:500}.api-box .row .actions{flex-wrap:nowrap;flex-shrink:0;width:auto}.cap-row input{max-width:140px}fieldset.billing legend{font-weight:650;margin:0 0 4px;padding:0}.mode-pick{display:grid;gap:6px;margin:0 0 12px}.mode-pick>b{grid-column:1/-1}.inst-head{padding-top:0;flex-wrap:wrap}.inst-head .actions{flex-wrap:nowrap;flex-shrink:0;width:auto;justify-content:flex-end}.inst-part{padding-top:12px;border-top:1px solid var(--line)}.inst-part>small.block{display:block;margin:2px 0 10px}.inst-part .mode-pick{grid-template-columns:1fr 1fr;margin:0}.mode-pick .check{align-items:flex-start;padding:9px 10px;border:1px solid var(--line);border-radius:9px}.actions{display:flex;flex-wrap:wrap;gap:8px}
 .toggle{all:unset;flex:none;display:inline-flex;align-items:center;gap:8px;cursor:pointer;font-size:12.5px;font-weight:700;color:var(--muted);min-width:86px;justify-content:flex-end}.toggle i{position:relative;width:34px;height:20px;border-radius:99px;background:var(--line);transition:background .15s}.toggle i:after{content:"";position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:50%;background:#fff;box-shadow:0 1px 2px #0005;transition:left .15s}.toggle[aria-checked=true]{color:var(--good)}.toggle[aria-checked=true] i{background:var(--good)}.toggle[aria-checked=true] i:after{left:16px}.toggle:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:6px}.row.off b{color:var(--muted)}
 input.switch{-webkit-appearance:none;appearance:none;flex:none;position:relative;width:36px;height:21px;margin:1px 0 0;border-radius:99px;background:var(--line);cursor:pointer;transition:background .15s}input.switch:after{content:"";position:absolute;top:2px;left:2px;width:17px;height:17px;border-radius:50%;background:#fff;box-shadow:0 1px 2px #0005;transition:left .15s}input.switch:checked{background:var(--good)}input.switch:checked:after{left:17px}input.switch:disabled{opacity:.45;cursor:default}
 .wrow{display:grid;grid-template-columns:minmax(0,1fr) minmax(180px,250px);gap:8px 16px;align-items:center;padding:11px 0;border-top:1px solid var(--line)}.panel h2+.wrow,.panel .hint+.wrow{border-top:0}.wmain{display:flex;gap:11px;align-items:flex-start;min-width:0;cursor:pointer}.wmain>span{display:grid;gap:1px;min-width:0}.wmain small{color:var(--muted);font-size:12.5px}.wrow.off .wmain b{color:var(--muted)}.wrow.off select{opacity:.55}.wrow.sub .wmain{cursor:default}.nosw{flex:none;width:36px}.wrow>.btn{justify-self:end}
@@ -7253,7 +7559,7 @@ const danusLine=()=>{const r=S.danus_run||{};if(!r.active)return'';const w=r.sta
 // Each AI signed in here has its own status: one at its subscription limit leaves the other one at work, as the main AI or as the
 // independent checker of the other one's work.
 const aiStatus=()=>{const H=(S.day&&S.day.holds)||{},on=['claude','codex'].filter(t=>S.tools?.[t]?.signed_in);if(on.length<2&&!on.some(t=>H[t]))return'';return`<section class="panel ai-status" aria-label="Status of each AI">${on.map(t=>{const h=H[t],n=t==='claude'?'Claude':'ChatGPT',main=t===S.provider;const k=t==='claude'&&S.claude_api?.active;return`<div class="row ${h&&!k?'hold':'on'}"><span class=dot></span><b>${n}</b><small>${main?'main AI':'checks the other one'}</small><span class=grow></span><span>${k?(h?`Subscription on hold until ${e(when(h.until))}: working with your API key`:'Working with your API key')+` (${money(S.claude_api.spent)}${S.claude_api.cap?' of '+money(S.claude_api.cap):''} this month)`:h?`On hold until ${e(when(h.until))}: ${e(h.reason)}`:'Available'}</span></div>`}).join('')}</section>`};
-const home=()=>`<h1>Home</h1><p class=sub>Your computer helps your research projects, within the limits you set.</p>${updateBanner()}${danusLine()}${!S.connected||!S.provider?onboard():hero()+aiStatus()+usage()+`<div class=grid>${projects()}${recent()}</div>`+setupBox()}<details class=panel data-keep=log ${OPEN.has('log')?'open':''}><summary>Full activity log</summary><div class=log tabindex=0>${S.log.slice().reverse().map(x=>`<div><span>${e(x.at)}</span>${e(x.text)}</div>`).join('')||'<div class=empty>Nothing yet.</div>'}</div></details>`;
+const home=()=>`<h1>Home</h1><p class=sub>Your computer helps your research projects, within the limits you set.</p>${updateBanner()}${danusLine()}${debugLine()}${!S.connected||!S.provider?onboard():hero()+aiStatus()+usage()+`<div class=grid>${projects()}${recent()}</div>`+setupBox()}<details class=panel data-keep=log ${OPEN.has('log')?'open':''}><summary>Full activity log</summary><div class=log tabindex=0>${S.log.slice().reverse().map(x=>`<div><span>${e(x.at)}</span>${e(x.text)}</div>`).join('')||'<div class=empty>Nothing yet.</div>'}</div></details>`;
 // On every page but Home: where the client stands, in one line.
 const topbar=()=>{if(view==='home'||!S)return'';const c=S.current,[t,x]=!S.connected?['hold','Not connected']:S.running&&S.stopping?['hold','Stopping after the task under way']:S.running&&S.allowed?['on',c?'Working: '+c.kind+(c.subject?': '+c.subject:''):'Working: between tasks']:S.running?['hold','On hold: '+S.reason]:['','Not running'];return`<div class="top ${t}" role=status><span class=dot></span><span title="${e(x)}">${e(x)}</span><button class=link data-go=home>Home</button></div>`};
 const num=(k,l,h,min,max)=>`<label class=f>${e(l)}<small>${e(h)}</small><input type=number data-l=${k} min=${min} max=${max} value="${e(draft[k])}"></label>`;
@@ -7288,8 +7594,12 @@ const limits=()=>{const cur=preset(draft),codex=S.tools?.codex?.signed_in||S.pro
 <section class=panel><h2>Working hours</h2><label class=check>${sw('data-hall',!draft.hours,'All day')} <span><b>All day</b></span></label>${draft.hours?`<div class=hours><label class=f>From<select data-h=0>${hourOpts(h1)}</select></label><label class=f>Until<select data-h=1>${hourOpts(h2)}</select></label></div><p class=hint>Overnight works too, for example from 22:00 until 07:00.</p>`:''}</section>${saveBar()}`};
 const setupBox=()=>{const n=(draft||S.limits).kinds.length,l=preset(S.limits);return`<section class=panel><h2>This computer</h2><div class=row><div><b>Work</b><small>${n} kind${n===1?'':'s'} of work turned on</small></div><button class=btn data-go=work>Change</button></div><div class=row><div><b>Limits</b><small>${l==='custom'?'Custom':PRESETS[l][0]} · ${capText(S.limits.tasks_per_day)} tasks and ${S.limits.minutes_per_day?S.limits.minutes_per_day+' minutes':'no time cap'} a day${S.limits.hours?' · '+e(S.limits.hours.replace('-',':00 to '))+':00':''}</small></div><button class=btn data-go=limits>Change</button></div></section>`};
 const account=()=>{const t=n=>{const x=S.tools[n],j=S.jobs['install-'+n]?.running,g=S.jobs['login-'+n]?.running;return`<div class=row><div><b>${toolName(n)}</b><small>${x.installed?(x.signed_in?'Installed and signed in':'Installed, sign-in needed'):'Not installed'}${x.via_app?' · from Claude for Mac':''}</small></div>${!x.installed?`<button class=btn data-tool=install data-n=${n} ${j?'disabled':''}>${j?'Installing…':'Install'}</button>`:!x.signed_in?`<button class="btn primary" data-tool=login data-n=${n} ${g?'disabled':''}>${g?'Check your browser…':'Sign in'}</button>`:`<button class=btn data-use=${n} ${S.provider===n?'disabled':''}>${S.provider===n?'In use':'Use this'}</button>`}</div>`};
- return`<h1>Accounts</h1><p class=sub>The app uses your own AI account, on this computer.</p><section class=panel><h2>1. Choose your AI</h2>${t('claude')}${t('codex')}</section><section class=panel><h2>2. Connect to the platform</h2>${S.connected?`<div class=row><div><b>Connected</b><small>${e(S.url)}</small></div><button class="btn danger" data-a=disconnect>Disconnect</button></div>`:`<label class=f>Platform address<input type=text id=url data-c=url value="${e(CF.url??(S.url||'https://projects.ludovicpatey.com'))}"></label><label class=f>Personal key<small>Create it on your profile page on the platform, then paste it here.</small><input type=password id=key data-c=key autocomplete=off placeholder="ouk_…" value="${e(CF.key||'')}"></label>${connectErr||S.error?`<div class=err id=cerr role=alert>${e(connectErr||S.error)}</div>`:''}<button class="btn primary" data-a=connect ${connecting?'disabled':''}>${connecting?'Connecting…':'Connect'}</button>`}</section><section class=panel><h2>3. How AI use is paid</h2><p class=sub>For each AI, separately.</p>${claudeBilling()}${(()=>{const v=bill('codex');return`<fieldset class=billing><legend>ChatGPT</legend><label class=check><input type=radio name=billing-codex data-billing="codex:subscription" ${v==='subscription'?'checked':''}> <span><b>My subscription only</b> (recommended). ChatGPT API keys on this computer are ignored.</span></label><label class=check><input type=radio name=billing-codex data-billing="codex:api" ${v==='api'?'checked':''}> <span><b>Allow a paid API key.</b> The provider charges each use of ChatGPT.</span></label></fieldset>`})()}<div class=note>If you turned on <b>usage credits</b> in your Claude settings, background work can spend them after your plan limit. Keep them off, or set a monthly cap.</div></section>${updatesPanel()}`};
+ return`<h1>Accounts</h1><p class=sub>The app uses your own AI account, on this computer.</p><section class=panel><h2>1. Choose your AI</h2>${t('claude')}${t('codex')}</section><section class=panel><h2>2. Connect to the platform</h2>${S.connected?`<div class=row><div><b>Connected</b><small>${e(S.url)}</small></div><button class="btn danger" data-a=disconnect>Disconnect</button></div>`:`<label class=f>Platform address<input type=text id=url data-c=url value="${e(CF.url??(S.url||'https://projects.ludovicpatey.com'))}"></label><label class=f>Personal key<small>Create it on your profile page on the platform, then paste it here.</small><input type=password id=key data-c=key autocomplete=off placeholder="ouk_…" value="${e(CF.key||'')}"></label>${connectErr||S.error?`<div class=err id=cerr role=alert>${e(connectErr||S.error)}</div>`:''}<button class="btn primary" data-a=connect ${connecting?'disabled':''}>${connecting?'Connecting…':'Connect'}</button>`}</section><section class=panel><h2>3. How AI use is paid</h2><p class=sub>For each AI, separately.</p>${claudeBilling()}${(()=>{const v=bill('codex');return`<fieldset class=billing><legend>ChatGPT</legend><label class=check><input type=radio name=billing-codex data-billing="codex:subscription" ${v==='subscription'?'checked':''}> <span><b>My subscription only</b> (recommended). ChatGPT API keys on this computer are ignored.</span></label><label class=check><input type=radio name=billing-codex data-billing="codex:api" ${v==='api'?'checked':''}> <span><b>Allow a paid API key.</b> The provider charges each use of ChatGPT.</span></label></fieldset>`})()}<div class=note>If you turned on <b>usage credits</b> in your Claude settings, background work can spend them after your plan limit. Keep them off, or set a monthly cap.</div></section>${updatesPanel()}${debugPanel()}`};
 // Updates: the version, its check, and whether the engine updates itself. The installer of the app is never run by itself.
+const DEBUG_TEXT='Each AI process this computer runs (its prompt, its whole output, its exit code and time), each call to the platform, the log and each task\'s outcome are sent to the platform, with keys and tokens removed. The owners of a project read those of its tasks through an audit key, for 30 days; private conversations stay hidden. It uses disk space and bandwidth: turn it off once the problem is understood.';
+const bytes=b=>b<1e6?Math.max(1,Math.ceil(b/1e3))+' KB':(b/1e6).toFixed(1)+' MB';
+const debugPanel=()=>{const d=S.debug||{},w=d.waiting_bytes||0;const st=d.error?`Not sent yet (${d.error}): kept on this computer and sent later.`:w?`${bytes(w)} waiting, sent within 30 seconds.`:d.sent_at?`Everything sent, last ${when(d.sent_at)}.`:d.on?'Nothing recorded yet: it starts with the next task.':'';return`<section class=panel><h2>5. Debug recording</h2><div class="row${d.on?'':' off'}"><div><b>Record everything for an audit</b><small>For when work goes wrong and the owners of a project need to see why, on any system. ${e(DEBUG_TEXT)}</small>${st?`<small class=debug-state>${d.on?`On since ${e(d.since||'')}. `:''}${e(st)}</small>`:''}</div><button class=toggle role=switch aria-checked=${!!d.on} data-a=debugtoggle title="${d.on?'Stop recording. What was sent stays on the platform for 30 days; what is waiting is still sent':'Start recording everything this computer does, and sending it to the platform'}" aria-label="Record everything for an audit: ${d.on?'on':'off'}">${d.on?'On':'Off'}<i></i></button></div>${d.error&&w?`<div class=row><div><b>${bytes(w)} not sent yet</b><small>Kept on this computer.</small></div><button class=btn data-a=debugsend title="Tries to send the records now. Nothing is lost if it fails.">Send now</button></div>`:''}</section>`};
+const debugLine=()=>{const d=S.debug||{};if(!d.on)return'';return`<section class="panel row on" style="align-items:center"><div><b>Debug recording is on</b><small>Everything this computer does is recorded and sent to the platform, for an audit of the run.</small></div><button class=btn data-go=account title="Opens Accounts, where recording is turned off">Change</button></section>`};
 const updatesPanel=()=>{const u=S.update||{},engine=!!u.shell;const state=u.available?`Version ${u.latest} is available${u.mode==='installer'?(u.needs_app?': it needs the new app, to download and install.':': download the new app.'):'.'}`:u.error?u.error:u.checked_at?`Up to date. Checked ${when(u.checked_at)}.`:'Not checked yet.';return`<section class=panel><h2>4. Updates</h2><div class=row><div><b>Version ${e(S.version)}${engine&&u.shell!==S.version?` <span class="pill muted" title="The version of the app installed on this computer. Its engine updates without reinstalling it.">app ${e(u.shell)}</span>`:''}</b><small>${e(state)}</small></div><div class=actions>${u.available&&u.mode!=='installer'?updateButton(u):''}<button class=btn data-a=updatecheck ${checking?'disabled':''} title="Asks GitHub and the platform for a newer version. Nothing is installed.">${checking?'Checking…':'Check now'}</button></div></div>${engine?`<div class="row${u.auto?'':' off'}"><div><b>Install updates automatically</b><small>Updates of the engine install themselves, between two tasks and never during a proof search; the app restarts and the work resumes. A new version of the app itself is never installed by itself: you are asked to download it.</small></div><button class=toggle role=switch aria-checked=${!!u.auto} data-a=updateauto title="${u.auto?'Stop installing updates by themselves: the app then shows Update now':'Install engine updates by themselves when no work is under way'}" aria-label="Install updates automatically: ${u.auto?'on':'off'}">${u.auto?'On':'Off'}<i></i></button></div>`:''}${u.engine_problem?`<div class=err>${e(u.engine_problem)}</div>`:''}</section>`};
 const fmtMin=m=>{m=Math.round(m);return m>=60?`${Math.floor(m/60)} h ${String(m%60).padStart(2,'0')}`:`${m} min`};
 const runLabels={starting:['Starting','warn'],running:['Running','good'],finishing:['Finishing the round','good'],waiting:['Waiting for the reset','warn'],stopping:['Stopping','warn'],stopped:['Finished',''],failed:['Failed','bad'],cancelled:['Cancelled',''],interrupted:['Interrupted','warn']};
@@ -7347,7 +7657,7 @@ const backup=()=>{const b=S.backup,s=b.settings,j=S.jobs.backup;BD=BD||{...s};co
 // The page is drawn again every few seconds: a section the user opened stays open (each details element with data-keep is remembered).
 const OPEN=new Set();document.addEventListener('toggle',ev=>{const d=ev.target;if(d?.dataset?.keep){if(d.open)OPEN.add(d.dataset.keep);else OPEN.delete(d.dataset.keep)}},true);
 const render=()=>{if(pressing)return;const a=document.activeElement;if(a&&['INPUT','SELECT','TEXTAREA'].includes(a.tagName)&&view!=='home')return;for(const b of document.querySelectorAll('nav button')){b.classList.toggle('on',b.dataset.v===view);b.setAttribute('aria-current',b.dataset.v===view?'page':'false')}document.getElementById('ver').innerHTML=versionBox();const nd=document.getElementById('navdot');if(nd){nd.className=S.running&&S.allowed&&!S.stopping?'on':S.running?'hold':'';nd.title=S.running?(S.allowed?'Working':'On hold'):'Not running'}const m=document.getElementById('m');const sc=m.querySelector('.log')?.scrollTop;m.innerHTML=topbar()+(msg?`<div class=err role=alert>${e(msg)}</div>`:'')+{home,work,limits,danus,backup,account}[view]();if(sc)m.querySelector('.log').scrollTop=sc};
-document.addEventListener('click',ev=>{const b=ev.target.closest('button');if(!b)return;if(b.dataset.v||b.dataset.go){if(['work','limits'].includes(view)&&dirty()&&!confirm('Discard your unsaved changes?'))return;view=b.dataset.v||b.dataset.go;history.replaceState(null,'','#'+view);msg='';draft={...S.limits};MD=null;MO={};BD=null;return render()}if(b.dataset.pswitch){const q=S.projects.find(p=>p.id===+b.dataset.pswitch);return call('/api/project/pause',{project_id:q.id,paused:!q.paused})}if(b.dataset.tool)return call('/api/tool/'+b.dataset.tool,{tool:b.dataset.n});if(b.dataset.use)return call('/api/limits',{}).then(()=>call('/api/start',{provider:b.dataset.use}));const x=b.dataset.a;if(x==='start')call('/api/start',{provider:S.provider});if(x==='stop'){S.stopping=true;render();call('/api/stop')}if(x==='disconnect'&&confirm('Disconnect this computer?'))call('/api/disconnect');if(x==='connect'&&!connecting){CF={url:document.getElementById('url').value,key:document.getElementById('key').value};connecting=true;connectErr='';render();call('/api/connect',CF).then(()=>{connecting=false;if(msg){connectErr=msg;msg=''}else{CF={};connectErr=''}render();document.getElementById('cerr')?.scrollIntoView({block:'center'})})}if(x==='save')saveAll();if(x==='discard'){draft={...S.limits};MD=null;MO={};render()}if(x==='updatecheck'){checking=true;render();call('/api/update/check').finally(()=>{checking=false;render()})}if(x==='updateapply'&&confirm('Install version '+S.update.latest+' now?\n\n'+updateEffect(S.update)+(S.update.mode==='engine'?' Your settings, accounts and projects are kept.':''))){updating=true;render();call('/api/update/apply').finally(()=>{if(msg){updating=false;render()}else setTimeout(()=>{updating=false;load()},6000)})}if(x==='updateauto')call('/api/update/auto',{on:!S.update.auto});if(x==='backupnow')call('/api/backup/run');if(x==='backupopen')call('/api/backup/open');if(x==='backupsave'){document.activeElement?.blur();call('/api/backup/settings',BD).then(()=>{if(!msg){BD=null;render()}})}if(x==='danus'){if(S.danus.engine==='claude'&&!S.danus.claude_ready){if(S.danus.mode!=='native'){msg='Connect Claude to the isolated machine first: create a token and paste it above.';return render()}if(!confirm(CLAUDE_WARNING()))return;call('/api/danus/engine',{engine:'claude',accept:true}).then(()=>{if(!msg)call('/api/danus/setup')})}else call('/api/danus/setup')}if(x==='apikeysave'){const i=document.getElementById('akey'),v=i?.value||'';if(i)i.value='';call('/api/claude-api-key',{key:v}).then(()=>{if(!msg)AKR=0;render()})}if(x==='apikeyreplace'){AKR=1;render()}if(x==='apikeycancel'){AKR=0;render()}if(x==='apikeyremove'&&confirm('Remove the Claude API key from this computer? Claude then works only with your subscription, unless a key is set in this program\'s environment. Your choice of billing is kept.'))call('/api/claude-api-key',{remove:true});if(x==='apicapsave'){const c=document.getElementById('acap');call('/api/limits',{claude_api_cap_usd:c?+c.value:0}).then(()=>{if(!msg)draft={...S.limits}})}if(x==='claudetokenterm')call('/api/danus/claude-setup-token');if(x==='claudetoken'){const i=document.getElementById('ctok'),v=i?.value||'';if(i)i.value='';call('/api/danus/claude-token',{token:v}).then(()=>{if(!msg)CTR=0;render()})}if(x==='claudetokenreplace'){CTR=1;render()}if(x==='claudetokenremove'&&confirm('Remove the Claude token from this computer? Proof searches with Claude in the isolated machine cannot start until you connect Claude again.'))call('/api/danus/claude-token',{remove:true});if(x==='danusmode'){const m=S.danus.mode==='native'?'isolated':'native';if(m==='isolated'||confirm(NATIVE_WARNING()))call('/api/danus/mode',{mode:m,accept:m==='native'})}if(x==='danusremoveiso'&&confirm('Remove the isolated machine and free its disk space?'))call('/api/danus/remove',{mode:'isolated'});if(x==='danusstop'&&confirm('Stop the proof search now? Its facts so far are kept.'))call('/api/danus/stop');if(x==='danusrun'){document.activeElement?.blur();const g=R.goal||'',b={project_id:R.project_id,prompt:R.prompt,minutes:R.minutes,stop_session:R.stop_session,stop_weekly:R.stop_weekly,on_limit:R.on_limit,workers:R.workers,finish_round:!!R.finish_round,task_id:g[0]==='t'?+g.slice(1):null,question_id:g[0]==='q'?+g.slice(1):null};if(R.on_limit==='resume'&&!R.minutes&&!confirm('This run continues after every reset until you stop it. Start it?'))return;call('/api/danus/run',b).then(()=>{if(!msg)O={}})}if(x==='danusremove'&&confirm('Remove the prover and its isolated machine?'))call('/api/danus/remove');if(x==='useadvice'){const a=danusAdvice(O[R.project_id]||{},R.goal,S.danus.engine);R.workers=a.workers;R.minutes=a.minutes;render()}});
+document.addEventListener('click',ev=>{const b=ev.target.closest('button');if(!b)return;if(b.dataset.v||b.dataset.go){if(['work','limits'].includes(view)&&dirty()&&!confirm('Discard your unsaved changes?'))return;view=b.dataset.v||b.dataset.go;history.replaceState(null,'','#'+view);msg='';draft={...S.limits};MD=null;MO={};BD=null;return render()}if(b.dataset.pswitch){const q=S.projects.find(p=>p.id===+b.dataset.pswitch);return call('/api/project/pause',{project_id:q.id,paused:!q.paused})}if(b.dataset.tool)return call('/api/tool/'+b.dataset.tool,{tool:b.dataset.n});if(b.dataset.use)return call('/api/limits',{}).then(()=>call('/api/start',{provider:b.dataset.use}));const x=b.dataset.a;if(x==='start')call('/api/start',{provider:S.provider});if(x==='stop'){S.stopping=true;render();call('/api/stop')}if(x==='disconnect'&&confirm('Disconnect this computer?'))call('/api/disconnect');if(x==='connect'&&!connecting){CF={url:document.getElementById('url').value,key:document.getElementById('key').value};connecting=true;connectErr='';render();call('/api/connect',CF).then(()=>{connecting=false;if(msg){connectErr=msg;msg=''}else{CF={};connectErr=''}render();document.getElementById('cerr')?.scrollIntoView({block:'center'})})}if(x==='save')saveAll();if(x==='discard'){draft={...S.limits};MD=null;MO={};render()}if(x==='updatecheck'){checking=true;render();call('/api/update/check').finally(()=>{checking=false;render()})}if(x==='updateapply'&&confirm('Install version '+S.update.latest+' now?\n\n'+updateEffect(S.update)+(S.update.mode==='engine'?' Your settings, accounts and projects are kept.':''))){updating=true;render();call('/api/update/apply').finally(()=>{if(msg){updating=false;render()}else setTimeout(()=>{updating=false;load()},6000)})}if(x==='updateauto')call('/api/update/auto',{on:!S.update.auto});if(x==='backupnow')call('/api/backup/run');if(x==='backupopen')call('/api/backup/open');if(x==='backupsave'){document.activeElement?.blur();call('/api/backup/settings',BD).then(()=>{if(!msg){BD=null;render()}})}if(x==='danus'){if(S.danus.engine==='claude'&&!S.danus.claude_ready){if(S.danus.mode!=='native'){msg='Connect Claude to the isolated machine first: create a token and paste it above.';return render()}if(!confirm(CLAUDE_WARNING()))return;call('/api/danus/engine',{engine:'claude',accept:true}).then(()=>{if(!msg)call('/api/danus/setup')})}else call('/api/danus/setup')}if(x==='debugtoggle'){const on=!S.debug?.on;if(on&&!confirm('Record everything for an audit?\n\n'+DEBUG_TEXT))return;call('/api/debug',{on})}if(x==='debugsend')call('/api/debug',{send:true});if(x==='apikeysave'){const i=document.getElementById('akey'),v=i?.value||'';if(i)i.value='';call('/api/claude-api-key',{key:v}).then(()=>{if(!msg)AKR=0;render()})}if(x==='apikeyreplace'){AKR=1;render()}if(x==='apikeycancel'){AKR=0;render()}if(x==='apikeyremove'&&confirm('Remove the Claude API key from this computer? Claude then works only with your subscription, unless a key is set in this program\'s environment. Your choice of billing is kept.'))call('/api/claude-api-key',{remove:true});if(x==='apicapsave'){const c=document.getElementById('acap');call('/api/limits',{claude_api_cap_usd:c?+c.value:0}).then(()=>{if(!msg)draft={...S.limits}})}if(x==='claudetokenterm')call('/api/danus/claude-setup-token');if(x==='claudetoken'){const i=document.getElementById('ctok'),v=i?.value||'';if(i)i.value='';call('/api/danus/claude-token',{token:v}).then(()=>{if(!msg)CTR=0;render()})}if(x==='claudetokenreplace'){CTR=1;render()}if(x==='claudetokenremove'&&confirm('Remove the Claude token from this computer? Proof searches with Claude in the isolated machine cannot start until you connect Claude again.'))call('/api/danus/claude-token',{remove:true});if(x==='danusmode'){const m=S.danus.mode==='native'?'isolated':'native';if(m==='isolated'||confirm(NATIVE_WARNING()))call('/api/danus/mode',{mode:m,accept:m==='native'})}if(x==='danusremoveiso'&&confirm('Remove the isolated machine and free its disk space?'))call('/api/danus/remove',{mode:'isolated'});if(x==='danusstop'&&confirm('Stop the proof search now? Its facts so far are kept.'))call('/api/danus/stop');if(x==='danusrun'){document.activeElement?.blur();const g=R.goal||'',b={project_id:R.project_id,prompt:R.prompt,minutes:R.minutes,stop_session:R.stop_session,stop_weekly:R.stop_weekly,on_limit:R.on_limit,workers:R.workers,finish_round:!!R.finish_round,task_id:g[0]==='t'?+g.slice(1):null,question_id:g[0]==='q'?+g.slice(1):null};if(R.on_limit==='resume'&&!R.minutes&&!confirm('This run continues after every reset until you stop it. Start it?'))return;call('/api/danus/run',b).then(()=>{if(!msg)O={}})}if(x==='danusremove'&&confirm('Remove the prover and its isolated machine?'))call('/api/danus/remove');if(x==='useadvice'){const a=danusAdvice(O[R.project_id]||{},R.goal,S.danus.engine);R.workers=a.workers;R.minutes=a.minutes;render()}});
 document.addEventListener('pointerdown',()=>{pressing=true});for(const n of ['pointerup','pointercancel'])document.addEventListener(n,()=>setTimeout(()=>{pressing=false},0));document.addEventListener('input',ev=>{const t=ev.target;if(t.dataset.c){CF[t.dataset.c]=t.value;connectErr=''}if(t.dataset.b&&BD){const k=t.dataset.b;BD[k]=k==='enabled'?t.checked:k==='folder'?t.value:+t.value;if(t.type==='checkbox'||t.tagName==='SELECT')t.blur()}if(t.dataset.l){draft[t.dataset.l]=t.type==='text'?t.value:+t.value;if(t.type==='range'){t.closest('label').firstChild.textContent=t.closest('label').firstChild.textContent.replace(/\d+%/,t.value+'%')}refreshBar()}if(t.dataset.k){draft.kinds=[...document.querySelectorAll('[data-k]')].filter(x=>x.checked).map(x=>x.dataset.k);t.blur();render()}if('danus'in t.dataset)draft.danus_enabled=t.checked;if(t.dataset.r&&R){const k=t.dataset.r;R[k]=k==='finish_round'?(t.checked?1:0):['goal','prompt','on_limit'].includes(k)?t.value:+t.value;if(['workers','minutes','on_limit','finish_round','stop_session','stop_weekly'].includes(k)&&R.preset!=='custom'){R.preset='custom';OPEN.add('danus-advanced');document.querySelectorAll('[data-rp]').forEach(x=>{x.checked=false;x.closest('.preset')?.classList.remove('on')})}if(k==='goal'&&R.preset!=='custom'){applyChoice(R.preset);t.blur();render()}if(k==='project_id'){R.goal='';t.blur();options();render()}const set=(i,v)=>{const x=document.getElementById(i);if(x)x.textContent=v};if(k==='workers')set('rw',t.value);if(k==='stop_session')set('rs',t.value);if(k==='stop_weekly')set('rk',t.value);const n=document.getElementById('runsum');if(n)n.innerHTML=runSummary(R.minutes?fmtMin(R.minutes):'no time limit');const ad=document.getElementById('adv');if(ad)ad.innerHTML=adviceBox()}});
 document.addEventListener('change',ev=>{const t=ev.target,d=t.dataset||{};if(d.rp&&R){applyChoice(d.rp);t.blur();render();return}if(d.pk){draft.procedures={...(draft.procedures||{}),[d.pk]:t.checked};t.blur();render()}if('autop'in d){draft.auto_procedures=t.checked;t.blur();render()}
  if(d.preset&&d.preset!=='custom'){Object.assign(draft,PRESETS[d.preset][2]);t.blur();render()}if(d.preset==='custom'){t.blur();document.querySelector('[data-l=tasks_per_day]')?.focus()}
