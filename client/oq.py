@@ -22,6 +22,7 @@ The AI runs in a read-only sandbox and never receives your API key. It returns a
 answer, which this program checks and sends to the platform. Python 3.8+, no dependency.
 """
 import argparse
+import atexit
 import base64
 import collections
 import getpass
@@ -40,6 +41,7 @@ import re
 import secrets
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tarfile
@@ -54,7 +56,7 @@ import webbrowser
 import zipfile
 import zlib
 
-VERSION = "1.26.3"
+VERSION = "1.26.4"
 # The oldest desktop app this engine runs in. Raise it, with the app's version, only when the app itself must change (main.js,
 # engine.js, or a module the packaged build lacks): its users then get the full installer instead of an engine update.
 MIN_SHELL_VERSION = "1.26.0"
@@ -1115,6 +1117,73 @@ def provider_command(provider, schema_path, schema, out_path, workdir, model, we
     return cmd + (["-"] if provider == "codex" else [])
 
 
+LIVE_TREES = set()  # the AI processes running now, stopped with their children if the client stops
+
+
+def kill_tree(p):
+    """Stop a process and every process it started. subprocess only kills the command itself: on Windows `codex` is `codex.cmd`,
+    which starts node, which starts codex.exe, and killing the wrapper left the real AI running, and spending, for hours."""
+    if os.name == "nt":
+        try:
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(p.pid)], stdin=subprocess.DEVNULL, capture_output=True, timeout=30)
+        except (OSError, subprocess.SubprocessError):
+            pass
+    else:
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except (OSError, ProcessLookupError):
+            pass
+    try:
+        p.kill()
+    except OSError:
+        pass
+
+
+def kill_live_trees():
+    for p in list(LIVE_TREES):
+        kill_tree(p)
+
+
+atexit.register(kill_live_trees)
+
+
+def run_tree(cmd, input=None, timeout=None, **kw):
+    """subprocess.run with captured output, for an AI: the command runs in its own process group, and at the time limit the whole
+    group is stopped, then TimeoutExpired is raised. Without that, the call waited for grandchildren that still held its output."""
+    if os.name == "nt":
+        kw["creationflags"] = kw.get("creationflags", 0) | subprocess.CREATE_NEW_PROCESS_GROUP
+    else:
+        kw["start_new_session"] = True
+    kw.setdefault("stdin", subprocess.PIPE if input is not None else subprocess.DEVNULL)
+    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **kw)
+    LIVE_TREES.add(p)
+    try:
+        try:
+            out, err = p.communicate(input, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            kill_tree(p)
+            try:
+                p.communicate(timeout=10)
+            except subprocess.TimeoutExpired:
+                pass
+            raise subprocess.TimeoutExpired(cmd, timeout)
+        except BaseException:
+            kill_tree(p)
+            raise
+    finally:
+        LIVE_TREES.discard(p)
+        for f in (p.stdin, p.stdout, p.stderr):
+            try:
+                f and f.close()
+            except OSError:
+                pass
+        try:
+            p.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            pass
+    return subprocess.CompletedProcess(cmd, p.returncode, out, err)
+
+
 def run_ai(provider, prompt, schema, workdir, model, web, timeout):
     schema_path, out_path = workdir / ".schema.json", workdir / ".answer.json"
     schema_path.write_text(json.dumps(schema), encoding="utf-8")
@@ -1123,7 +1192,7 @@ def run_ai(provider, prompt, schema, workdir, model, web, timeout):
     api = provider == "claude" and claude_api_now()
     started = time.time()
     try:
-        p = subprocess.run(cmd, input=prompt, text=True, encoding="utf-8", capture_output=True, cwd=str(workdir), env=safe_env(provider, api), timeout=timeout)
+        p = run_tree(cmd, input=prompt, text=True, encoding="utf-8", errors="replace", cwd=str(workdir), env=safe_env(provider, api), timeout=timeout)
     except subprocess.TimeoutExpired:
         raise RuntimeError(f"The AI did not finish within {timeout} seconds.")
     seconds = round(time.time() - started, 3)
@@ -5307,7 +5376,7 @@ def prover_round(api, campaign, round_, opts):
                 left = box.deadline - time.time()
                 began = time.time()
                 try:
-                    p = subprocess.run(cmd, input=prompt, text=True, encoding="utf-8", capture_output=True, cwd=str(workdir), env=env, timeout=max(30, left))
+                    p = run_tree(cmd, input=prompt, text=True, encoding="utf-8", errors="replace", cwd=str(workdir), env=env, timeout=max(30, left))
                     out = p.stdout
                     active += time.time() - began
                     Ledger().add(seconds=time.time() - began, tokens=count_tokens(opts.provider, out))
@@ -7090,6 +7159,9 @@ def main(argv=None):
         return 1
     use_bundled_certificates()
     extend_path()
+    if threading.current_thread() is threading.main_thread() and hasattr(signal, "SIGTERM"):
+        # The desktop app stops the client with SIGTERM: stop the AI it is running too, since that runs in its own process group.
+        signal.signal(signal.SIGTERM, lambda *_: (kill_live_trees(), os._exit(143)))
     args = parser().parse_args(argv)
     try:
         return args.fn(args)

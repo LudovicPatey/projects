@@ -107,6 +107,7 @@ export const ConsolidationPanel = {
                 <ai-pending v-if="s.status === 'proposed'" :items="s.ai_pending" compact/>
                 <p v-if="s.second_verdict === 'unsure' || s.second_verdict === 'apply'" class="cons-reason cons-second small"><icon name="eye" :size="12"/> <b>Second reading{{ s.second_verdict === 'apply' ? ', agreed but could not apply it' : ', left to you' }}:</b> <math-text :text="s.second_reason || ''"/> <ai-meta compact :model="s.second_ai_model"/></p>
                 <p v-else-if="s.second_verdict === 'kept'" class="muted small">Brought back by a member after the second reading dropped it.</p>
+                <p v-else-if="s.second_verdict === 'people'" class="muted small"><icon name="user" :size="12"/> <math-text :text="s.second_reason"/> Accept merges the two facts; Reject keeps both.</p>
               </div>
               <div class="notation-actions">
                 <button class="btn sm endorse" :disabled="busy || ownerOnly(s)" :title="ownerOnly(s) ? 'Only an owner applies this' : explain(acceptAction(s.kind))" @click="decide(s, true)"><icon name="check" :size="13"/> Accept</button>

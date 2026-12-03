@@ -1,7 +1,7 @@
 {
  "min_version": "1.0.0",
- "client_version": "1.26.2",
- "fingerprint": "17425fca3462e08e51a6741372d02871a6e7b180560fdba0555360494216e027",
+ "client_version": "1.26.4",
+ "fingerprint": "db6312fead1b250a13469376fa420d5fca7b7adacffbad17437b725d29c33598",
  "routes": [
   "GET /api/ai/procedures AiTaskController::procedures",
   "GET /api/bib/{id}/pdf BibController::pdf",
@@ -227,6 +227,7 @@
   "ConsolidationController::context": "7744997a89f86fc3642ec53c3802b069b7331c6a9a0696aa5b2ddbf4a638e81c",
   "ConsolidationController::decode": "2d50f1a3ab202f1f609cb42c485557c7ad9f24ad71ef6df3b75286e79b9697d1",
   "ConsolidationController::factId": "7ba853665a37e13ced89dd9a3422ca7f777ea04edbb797bf11fed831b749e06b",
+  "ConsolidationController::forPeople": "1c5967e74f1a003829a352afda205f1989582a54e2fc7ac2dafc539050e01200",
   "ConsolidationController::known": "2662e0ff2f4c355a6eae97a93cc56114b8bb509d7cc14c3f37b71e487d5e3011",
   "ConsolidationController::list": "3c074155995a628a76bc3b5fc409749505059bd3eca203dda06a1226d44dace4",
   "ConsolidationController::live": "0af99775dcce67c8c9abe6f186c07409b2f9f18c0f9fc5f759e5941de95cac46",
@@ -237,7 +238,7 @@
   "ConsolidationController::present": "1a87ef4d2ddd26041af80366bd5a0cdcf1bbefa4484f7973bd14a4226456a52e",
   "ConsolidationController::second": "e80c1decf85c72092af455f19bb867b2b910acad95b64e70062ab2a71e452bc4",
   "ConsolidationController::secondContext": "8fc253cf516d053fe53f9385b6c3a75d4ca7f934932e6e9dd40b092be092892b",
-  "ConsolidationController::store": "4aaf8d3f980d2334b98e6cf70b3f2cc93aac0e67c943838f5551c79442fd650a",
+  "ConsolidationController::store": "694ffef7ca394bca358a18d9b17baaffbd1320944d7c6154718cc9e4746e2134",
   "ConsolidationController::suggest": "27602b0ff8edf504c5a744ab0de0223ef58ac6c1ee878e456380cf80cfac26ec",
   "ConsolidationController::toQuestion": "78fcbb968862d34d5330bc23ca6dea8ca9a7c77717839d7ee69c24d0cedc86f2",
   "ConsolidationController::topics": "78fa2bed5a80d92e9b494facdebd86e5f5947d5f897e9dada0b79f84aafd5b0c",
@@ -2560,6 +2561,17 @@
     "ExportController::readme",
     "Sweeps::waiting",
     "+Sweeps::readMany"
+   ]
+  },
+  {
+   "date": "2026-12-03",
+   "decision": "compatible",
+   "client_version": "1.26.4",
+   "min_version": "1.0.0",
+   "note": "Consolidation answers are accepted as before; the server only keeps merges of corrected facts and variants for people instead of applying them.",
+   "changed": [
+    "ConsolidationController::store",
+    "+ConsolidationController::forPeople"
    ]
   }
  ]

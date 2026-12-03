@@ -166,6 +166,24 @@ final class ConsolidationController
     }
 
     /**
+     * Why a proposal must wait for people, neither applied at once nor given to the second reading, or null. Merging a fact that
+     * replaced another by a decided correction, or a variant a member asked for, undoes a choice people made on purpose: on 3 December
+     * an automatic merge folded a corrected statement back into the one its correction had replaced, judging the change of its
+     * hypotheses a mere label.
+     */
+    public static function forPeople(array $s): ?string
+    {
+        if ($s['kind'] !== 'same') return null;
+        $row = Db::one('SELECT new_fact_id, relation FROM fact_supersessions WHERE new_fact_id IN (?, ?) AND undone_at IS NULL ORDER BY id LIMIT 1', [(int)$s['fact_id'], (int)$s['other_fact_id']]);
+        if (!$row) return null;
+        $f = Db::one('SELECT title, label FROM facts WHERE id = ?', [(int)$row['new_fact_id']]);
+        $name = '“' . (string)($f['title'] ?? '' ?: ($f['label'] ?? '#' . $row['new_fact_id'])) . '”';
+        return $row['relation'] === 'variant'
+            ? "Left to people: $name is a variant a member asked for, so no AI merges it."
+            : "Left to people: $name replaced another fact by a decided correction, so no AI merges it into another fact.";
+    }
+
+    /**
      * Records the proposals that are valid and new. Those the AI is highly confident about are applied at once when the project
      * allows it, and stay listed with what they changed, so that anyone can undo them. One that fails waits for people instead.
      * @return array{created: list<int>, skipped: list<array>, applied: list<int>}
@@ -184,8 +202,10 @@ final class ConsolidationController
                     continue;
                 }
                 if ($why = self::known($pid, $s)) { $skipped[] = ['index' => $i, 'reason' => $why]; continue; }
-                $created[] = $sid = Db::insert('fact_suggestions', $s + $stamp + ['project_id' => $pid, 'task_id' => $taskId, 'status' => 'proposed', 'ai_model' => $model, 'created_at' => Db::now()]);
-                if ($auto && self::autoApplies($s)) {
+                $people = self::forPeople($s);
+                $created[] = $sid = Db::insert('fact_suggestions', $s + $stamp + ['project_id' => $pid, 'task_id' => $taskId, 'status' => 'proposed', 'ai_model' => $model, 'created_at' => Db::now()]
+                    + ($people ? ['second_verdict' => 'people', 'second_reason' => $people] : []));
+                if ($auto && !$people && self::autoApplies($s)) {
                     if (self::applySafely($sid)) $applied[] = $sid;
                     self::$graph = null; // the change may settle a reference another proposal names
                 }

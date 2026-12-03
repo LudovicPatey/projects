@@ -1,6 +1,6 @@
 // Consolidation: after extractions, an AI reads the whole facts database and proposes what no single extraction saw.
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -114,6 +114,29 @@ test('two facts stating the same result are merged: links, stars, sources and th
   const q = (await app.call(ann, 'GET', `/api/questions/${qid}`)).data;
   assert.ok(JSON.stringify(q).includes(`"target_id":${keep}`), 'the question link follows');
   assert.equal((await list()).suggestions.find((x) => x.kind === 'topics' && x.fact_id === dup).status, 'obsolete');
+});
+
+// On 3 December an automatic merge folded a corrected statement (in ACA, decided by a member's repair) back into the ACA₀ fact its
+// correction had replaced, the AI calling the change of base theory a mere label. Such merges must wait for people.
+test('a merge of a corrected fact or of a variant is never applied by an AI: it waits for people, saying why', async () => {
+  const sql = (q) => execFileSync('php', ['-r', `$p = new PDO('sqlite:' . $argv[1]); $p->exec($argv[2]);`, path.join(app.dir, 'storage/t.sqlite'), q]);
+  const { old, fixed, base, varnt } = await facts([F('old'), F('fixed'), F('base'), F('varnt')]);
+  sql(`INSERT INTO fact_supersessions (project_id, old_fact_id, new_fact_id, relation, created_by, created_at) VALUES (${pid}, ${old}, ${fixed}, 'supersedes', ${ann.id}, '2026-12-03 09:47:00'),
+    (${pid}, ${base}, ${varnt}, 'variant', ${ann.id}, '2026-12-03 09:47:00')`);
+  assert.equal((await app.call(ann, 'POST', `/api/projects/${pid}/consolidation/settings`, { auto: true })).status, 200);
+  await suggest([
+    { kind: 'same', fact: old, other_fact: fixed, confidence: 'high', reason: 'Only the base-theory label differs.' },
+    { kind: 'same', fact: base, other_fact: varnt, confidence: 'high', reason: 'Same statement.' },
+  ]);
+  const all = (await list()).suggestions;
+  for (const [a, label] of [[old, '“fixed”'], [base, '“varnt”']]) {
+    const s = all.find((x) => x.kind === 'same' && x.fact_id === a);
+    assert.equal(s.status, 'proposed', 'not applied automatically');
+    assert.equal(s.second_verdict, 'people', 'and not left to the second reading');
+    assert.ok(s.second_reason.includes(label), s.second_reason);
+  }
+  assert.ok((await graph()).facts.some((f) => f.id === fixed), 'the corrected fact is still there');
+  await app.call(ann, 'POST', `/api/projects/${pid}/consolidation/settings`, { auto: false });
 });
 
 test('a remark asking an open question becomes a question, linked to its source', async () => {
