@@ -270,3 +270,11 @@ test('the Linux build in Docker gets every file the app and its engine build nee
     assert.match(dockerfile, new RegExp(`COPY [^\\n]*client/desktop/${f.replace('.', '\\.')}`), `the Dockerfile copies ${f}`);
   }
 });
+
+// Regression: the Linux build runs on Debian 11's Python 3.9, which has no sys.stdlib_module_names (Python 3.10+): listing the
+// modules failed and the release of 1.26.0 got no Linux installer. Without that list, the standard library is found on disk.
+test('the standard library is listed on Python 3.9 too, which has no sys.stdlib_module_names', () => {
+  const modules = execFileSync('python3', ['-I', '-c', `import sys\ntry:\n    del sys.stdlib_module_names\nexcept AttributeError:\n    pass\n${STDLIB_LIST}`], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 }).split('\n');
+  for (const m of ['sqlite3', 'email.mime.text', 'json', 'ssl', 'http.server', 'concurrent.futures', 'runpy', 'zlib']) assert.ok(modules.includes(m), m);
+  for (const m of ['tkinter', 'test', 'idlelib', 'pip', 'certifi']) assert.ok(!modules.includes(m), m);
+});

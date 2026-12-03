@@ -3,10 +3,14 @@
 export const LEFT_OUT = ['tkinter', 'turtle', 'turtledemo', 'idlelib', 'test', 'lib2to3', 'ensurepip', 'venv', 'pydoc_data', 'antigravity', 'this', '__phello__', '_tkinter', '_testcapi', '_testinternalcapi', '_testbuffer', '_testimportmultiple', '_testmultiphase', '_testclinic', '_testsinglephase', '_xxtestfuzz', 'xxsubtype', 'xxlimited', 'xxlimited_35', '_xxsubinterpreters', '_xxinterpchannels'];
 
 export const STDLIB_LIST = `
-import importlib.util, pkgutil, sys
+import importlib.util, os, pkgutil, sys, sysconfig
 left = set(${JSON.stringify(LEFT_OUT)})
 out = set()
-for name in sorted(sys.stdlib_module_names):
+names = getattr(sys, 'stdlib_module_names', None)
+if names is None:  # before Python 3.10 (Debian 11, where the Linux build runs): the modules of the standard library's own folders
+    lib = sysconfig.get_paths()['stdlib']
+    names = set(sys.builtin_module_names) | {m.name for m in pkgutil.iter_modules([lib, os.path.join(lib, 'lib-dynload')])}
+for name in sorted(names):
     if name in left or name.startswith('_test') or name.startswith('test_'):
         continue
     try:

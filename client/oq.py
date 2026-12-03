@@ -54,7 +54,7 @@ import webbrowser
 import zipfile
 import zlib
 
-VERSION = "1.26.0"
+VERSION = "1.26.1"
 # The oldest desktop app this engine runs in. Raise it, with the app's version, only when the app itself must change (main.js,
 # engine.js, or a module the packaged build lacks): its users then get the full installer instead of an engine update.
 MIN_SHELL_VERSION = "1.26.0"
