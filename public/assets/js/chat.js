@@ -3,13 +3,14 @@
 import { api } from './api.js';
 import { store, attempt, toast, link, isOnline } from './store.js';
 import { groupMessages, chatTime, COPY_COUNTS, copyDefaults } from './chat-model.js';
+import { lastOwn, seenBy, seenLine } from './seen-model.js';
 
 const POLL_MS = 3000;
 
 export const ChatDock = {
   data() {
     return { open: false, screen: 'rooms', room: 'project', rooms: [], messages: [], more: false, since: '', text: '', sending: false, aiPending: 0, timer: null,
-      copying: false, copy: { subject: '', count: 30 }, highlight: null, lastSent: false };
+      copying: false, copy: { subject: '', count: 30 }, highlight: null, lastSent: false, readers: [], seenOpen: false, editing: null, editText: '', saving: false };
   },
   computed: {
     store() { return store; },
@@ -21,6 +22,13 @@ export const ChatDock = {
     other() { return this.direct ? store.project?.members.find((m) => m.id === this.current.user_id) : null; },
     onlineNow() { return (store.project?.members || []).filter(isOnline).length; },
     lastId() { const live = this.messages; return live.length ? live[live.length - 1].id : 0; },
+    // "Seen" under one's last message: the other member of a direct chat, or who of the project has read that far.
+    seen() {
+      const last = lastOwn(this.messages, (m) => m.mine);
+      if (!last) return null;
+      const others = this.direct ? 1 : Math.max(0, (store.project?.members || []).filter((m) => m.kind !== 'agent').length - 1);
+      return { id: last.id, ...seenLine(seenBy(last, this.readers), others, this.direct) };
+    },
   },
   watch: {
     // A link to a chat or one of its messages opens it: "?chat=project&msg=12".
@@ -40,7 +48,7 @@ export const ChatDock = {
       this.open = true; this.screen = 'room'; this.room = room; this.messages = []; this.copying = false; this.highlight = msg;
       const r = await attempt(() => api.get(`api/projects/${store.project.id}/chat?room=${encodeURIComponent(room)}&read=1`));
       if (!r) { this.screen = 'rooms'; return; }
-      Object.assign(this, { messages: r.messages, more: r.more, rooms: r.rooms, since: r.now, aiPending: r.ai_pending });
+      Object.assign(this, { messages: r.messages, more: r.more, rooms: r.rooms, since: r.now, aiPending: r.ai_pending, readers: r.readers || [], seenOpen: false, editing: null });
       this.start(); this.unreadDown(); this.$nextTick(() => this.scrollEnd(msg));
     },
     async older() {
@@ -63,7 +71,7 @@ export const ChatDock = {
         const gone = new Map(r.changed.map((m) => [m.id, m]));
         if (gone.size) this.messages = this.messages.map((m) => gone.get(m.id) || m);
         if (fresh.length) { this.messages = [...this.messages, ...fresh]; if (atEnd) this.$nextTick(() => this.scrollEnd()); }
-        this.rooms = r.rooms; this.since = r.now; this.aiPending = r.ai_pending; this.unreadDown();
+        this.rooms = r.rooms; this.since = r.now; this.aiPending = r.ai_pending; this.readers = r.readers || this.readers; this.unreadDown();
       } catch { /* a missed poll is retried in a few seconds */ }
     },
     unreadDown() { store.counters.chat = this.rooms.reduce((n, r) => n + (r.room === this.room ? 0 : r.unread), 0); },
@@ -89,6 +97,17 @@ export const ChatDock = {
       if (!confirm('Remove this message? It shows as removed for everyone in this chat. A copy already made in Mail is not changed.')) return;
       if (await attempt(() => api.del(`api/chat/${m.id}`), 'Message removed')) this.messages = this.messages.map((x) => (x.id === m.id ? { ...x, deleted: true, body_html: '' } : x));
     },
+    startEdit(m) { this.editing = m.id; this.editText = m.text || ''; this.$nextTick(() => this.$refs.edit?.[0]?.focus()); },
+    async saveEdit(m) {
+      const text = this.editText.trim(); if (!text || this.saving) return;
+      if (text === (m.text || '').trim()) { this.editing = null; return; }
+      this.saving = true;
+      const r = await attempt(() => api.patch(`api/chat/${m.id}`, { text }));
+      this.saving = false;
+      if (!r) return;
+      this.messages = this.messages.map((x) => (x.id === m.id ? r.message : x)); this.editing = null;
+    },
+    editKey(e, m) { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); this.saveEdit(m); } else if (e.key === 'Escape') { e.stopPropagation(); this.editing = null; } },
     startCopy() { this.copying = true; this.copy = copyDefaults(this.direct, this.current.title); },
     async doCopy() {
       const r = await attempt(() => api.post(`api/projects/${store.project.id}/chat/to-conversation`, { room: this.room, subject: this.copy.subject, count: +this.copy.count }));
@@ -137,10 +156,25 @@ export const ChatDock = {
             <avatar v-if="!g.mine" :name="g.author.name" :id="g.author.id" :kind="g.author.kind" :size="26"/>
             <div class="chat-col">
               <div class="chat-meta"><b v-if="!g.mine">{{ g.author.name }}</b><span v-if="g.ai" class="tag" :title="'Answer to @AI, written by ' + (g.model || 'an AI model')">{{ g.model || 'AI' }}</span><time :title="g.at + ' UTC'">{{ chatTime(g.at) }}</time></div>
-              <div v-for="m in g.items" :key="m.id" class="chat-bubble" :class="{gone: m.deleted, hl: m.id === highlight}" :data-msg="m.id">
+              <template v-for="m in g.items" :key="m.id">
+              <form v-if="editing === m.id" class="chat-edit-form" @submit.prevent="saveEdit(m)">
+                <textarea ref="edit" v-model="editText" rows="2" maxlength="4000" aria-label="Edit your message" @keydown="editKey($event, m)"></textarea>
+                <div class="row-end"><button type="button" class="btn xs" @click="editing = null">Cancel</button><button class="btn xs primary" :disabled="!editText.trim() || saving" title="Save (Enter). Everyone in this chat sees the new text, marked as edited.">Save</button></div>
+              </form>
+              <div v-else class="chat-bubble" :class="{gone: m.deleted, hl: m.id === highlight}" :data-msg="m.id">
                 <i v-if="m.deleted">Message removed</i><rich-content v-else :html="m.body_html"/>
-                <button v-if="m.mine && !m.deleted" class="chat-del" title="Remove this message for everyone in this chat" aria-label="Remove this message" @click="remove(m)"><icon name="x" :size="11"/></button>
+                <small v-if="m.edited_at && !m.deleted" class="chat-edited" :title="'Edited ' + chatTime(m.edited_at)">edited</small>
+                <span v-if="m.mine && !m.deleted" class="chat-acts">
+                  <button class="chat-act" title="Edit this message: everyone in this chat sees the new text, marked as edited" aria-label="Edit this message" @click="startEdit(m)"><icon name="edit" :size="11"/></button>
+                  <button class="chat-act" title="Remove this message for everyone in this chat" aria-label="Remove this message" @click="remove(m)"><icon name="x" :size="11"/></button>
+                </span>
               </div>
+              <div v-if="seen && seen.id === m.id && editing !== m.id" class="chat-seen" :class="{on: seen.names.length}">
+                <button v-if="!direct && seen.names.length" type="button" class="chat-seen-btn" :aria-expanded="seenOpen" :title="seen.title + '. Click for the list.'" @click="seenOpen = !seenOpen"><icon name="check" :size="11"/> {{ seen.text }}</button>
+                <span v-else :title="seen.title"><icon v-if="seen.names.length" name="check" :size="11"/> {{ seen.text }}</span>
+                <ul v-if="seenOpen && !direct" class="chat-seen-list" role="list" :aria-label="seen.title"><li class="chat-seen-head">Seen by</li><li v-for="n in seen.names" :key="n">{{ n }}</li></ul>
+              </div>
+              </template>
             </div>
           </div>
           <p v-if="aiPending && !direct" class="chat-ai-wait"><icon name="sparkles" :size="12"/> {{ aiPending === 1 ? 'An answer to @AI is on its way' : aiPending + ' answers to @AI are on their way' }}: the next AI client of a member writes it here.</p>

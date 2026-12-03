@@ -2059,8 +2059,22 @@ input:focus-visible, select:focus-visible, textarea:focus-visible { outline: non
 .chat-bubble.gone { background: none; color: var(--muted); font-size: 12.5px; }
 .chat-group.mine .chat-bubble.gone { background: none; border-color: var(--line); color: var(--muted); }
 .chat-bubble.hl { box-shadow: 0 0 0 2px #f59e0b; }
-.chat-del { position: absolute; top: -7px; left: -7px; display: none; place-items: center; width: 18px; height: 18px; padding: 0; border: 1px solid var(--line); border-radius: 50%; background: var(--panel); color: var(--muted); cursor: pointer; }
-.chat-bubble:hover .chat-del, .chat-del:focus-visible { display: grid; }
+/* Editing one's own chat message in place, and "Seen" under one's last message (its list opens on click in a group). */
+.chat-acts { position: absolute; top: -8px; left: -8px; display: none; gap: 3px; }
+.chat-bubble:hover .chat-acts, .chat-acts:focus-within { display: flex; }
+.chat-act { display: grid; place-items: center; width: 18px; height: 18px; padding: 0; border: 1px solid var(--line); border-radius: 50%; background: var(--panel); color: var(--muted); cursor: pointer; }
+.chat-act:hover { color: var(--text); }
+.chat-edited { display: block; margin-top: 2px; font-size: 10.5px; opacity: .75; }
+.chat-edit-form { display: grid; gap: 4px; width: min(100%, 320px); }
+.chat-edit-form textarea { min-height: 52px; padding: 6px 9px; border: 1px solid var(--accent); border-radius: 10px; background: var(--panel); color: var(--text); font: inherit; font-size: 13.5px; resize: vertical; }
+.chat-seen { position: relative; display: flex; justify-content: flex-end; font-size: 11px; color: var(--muted); }
+.chat-seen.on { color: var(--accent); }
+.chat-seen-btn { display: inline-flex; align-items: center; gap: 3px; padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; text-decoration: underline dotted; }
+.chat-seen-list { position: absolute; right: 0; bottom: calc(100% + 4px); z-index: 5; min-width: 140px; max-height: 200px; overflow-y: auto; margin: 0; padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); box-shadow: var(--shadow); color: var(--text); list-style: none; font-size: 12px; }
+.chat-seen-list li { padding: 2px 0; white-space: nowrap; }
+.chat-seen-list .chat-seen-head { color: var(--muted); font-size: 11px; font-weight: 600; }
+.msg-seen { position: relative; display: flex; justify-content: flex-end; margin-top: 4px; font-size: 11.5px; color: var(--muted); }
+.msg-seen.on { color: var(--accent); }
 .chat-ai-wait { display: flex; align-items: center; gap: 6px; margin: 0; color: #6d28d9; font-size: 12px; }
 .chat-compose { display: flex; align-items: flex-end; gap: 8px; padding: 10px; border-top: 1px solid var(--line); }
 .chat-compose textarea { flex: 1; min-height: 38px; max-height: 140px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); color: var(--text); font: inherit; font-size: 13.5px; resize: none; }

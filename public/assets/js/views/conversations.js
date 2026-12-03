@@ -4,6 +4,7 @@ import { timeAgo, fullDate, parseDate } from '../util.js';
 import { conversationExtraction, opinionStatus, privateExtractionNotice } from '../ai-model.js';
 import { ACCESS_FINAL, CONVERSATION_ACCESS, accessOf, createBody, whoLine } from '../conversation-model.js';
 import { explain } from '../action-help.js';
+import { lastOwn, seenBy, seenLine } from '../seen-model.js';
 
 const first = (r) => (Array.isArray(r) ? r[0] : r);
 
@@ -15,10 +16,18 @@ export const ConversationsView = {
       conv: null, convError: null, composing: false,
       draft: { subject: '', access: 'chosen', participants: [] }, sending: false,
       pending: null, threads: [], activeThread: null,
-      adding: false, addSel: [], editingMsg: null, selBtn: null, flashId: null, extracting: false,
+      adding: false, addSel: [], editingMsg: null, seenOpen: false, selBtn: null, flashId: null, extracting: false,
     };
   },
   computed: {
+    // "Seen" under one's last message: who of the other participants opened the conversation after it.
+    seen() {
+      const c = this.conv; if (!c?.messages) return null;
+      const last = lastOwn(c.messages, (m) => m.author_id === this.me);
+      if (!last) return null;
+      const others = (c.participants || []).filter((p) => p.id !== this.me && p.kind !== 'agent').length;
+      return { id: last.id, ...seenLine(seenBy(last, (c.seen || []).filter((x) => x.kind !== 'agent')), others, others === 1) };
+    },
     me() { return store.user.id; },
     access() { return CONVERSATION_ACCESS; },
     accessFinal() { return ACCESS_FINAL; },
@@ -63,7 +72,8 @@ export const ConversationsView = {
   },
   mounted() {
     this.loadList();
-    this.timer = setInterval(() => { this.loadList(); if (this.conv && !this.editingMsg) this.loadConv(true); }, 20000);
+    // A hidden tab does not reopen the conversation: the others would see it as "Seen" while nobody read it.
+    this.timer = setInterval(() => { if (document.hidden) return; this.loadList(); if (this.conv && !this.editingMsg) this.loadConv(true); }, 20000);
     document.addEventListener('selectionchange', this.onSelChange);
   },
   unmounted() {
@@ -182,6 +192,11 @@ export const ConversationsView = {
                 <button class="btn primary sm" @click="saveEdit(m)">Save</button></div>
             </div>
             <rich-content v-else :html="m.body_html" class="msg-body"/>
+            <div v-if="seen && seen.id === m.id && editingMsg !== m.id" class="msg-seen" :class="{on: seen.names.length}">
+              <button v-if="seen.names.length > 1 || (seen.names.length && !seen.all)" type="button" class="chat-seen-btn" :aria-expanded="seenOpen" :title="seen.title + '. Click for the list.'" @click="seenOpen = !seenOpen"><icon name="check" :size="12"/> {{ seen.text }}</button>
+              <span v-else :title="seen.title"><icon v-if="seen.names.length" name="check" :size="12"/> {{ seen.text }}</span>
+              <ul v-if="seenOpen" class="chat-seen-list" role="list" :aria-label="seen.title"><li class="chat-seen-head">Seen by</li><li v-for="n in seen.names" :key="n">{{ n }}</li></ul>
+            </div>
           </div>
         </article>
       </div>

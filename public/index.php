@@ -210,6 +210,7 @@ $routes = [
     ['POST',   '/api/projects/{id}/chat',                 [ChatController::class, 'post']],
     ['POST',   '/api/projects/{id}/chat/to-conversation', [ChatController::class, 'toConversation']],
     ['DELETE', '/api/chat/{id}',                          [ChatController::class, 'delete']],
+    ['PATCH',  '/api/chat/{id}',                          [ChatController::class, 'edit']],
     ['POST',   '/api/conversations/{id}/participants',    [ConversationController::class, 'addParticipants']],
     ['POST',   '/api/conversations/{id}/leave',           [ConversationController::class, 'leave']],
     ['PATCH',  '/api/conversations/{id}/flags',           [ConversationController::class, 'flags']],

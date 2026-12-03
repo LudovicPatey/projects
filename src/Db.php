@@ -210,6 +210,9 @@ final class Db
             $migrations[] = "ALTER TABLE $t ADD COLUMN ai_generation_ms INT UNSIGNED NULL";
         }
         $migrations[] = 'ALTER TABLE fact_lean ADD COLUMN check_user_id INT UNSIGNED NULL';
+        // Edits in the live chat, and "Seen" in Mail (the last time each participant opened a conversation; never set back).
+        $migrations[] = 'ALTER TABLE chat_messages ADD COLUMN edited_at DATETIME NULL';
+        $migrations[] = 'ALTER TABLE conversation_participants ADD COLUMN seen_at DATETIME NULL';
         // Corrections of statements share the table of proof repairs.
         $migrations[] = "ALTER TABLE proof_repairs ADD COLUMN kind VARCHAR(10) NOT NULL DEFAULT 'proof'";
         $migrations[] = 'ALTER TABLE proof_repairs ADD COLUMN proposal_json MEDIUMTEXT NULL';
@@ -279,6 +282,8 @@ final class Db
             try { self::pdo()->exec($m); } catch (\PDOException) { /* already applied */ }
         }
         self::pdo()->exec("UPDATE ai_tasks SET kind = 'consolidate' WHERE kind = 'consolidat'");
+        // "Seen" in Mail starts from the last reading already recorded.
+        self::pdo()->exec('UPDATE conversation_participants SET seen_at = last_read_at WHERE seen_at IS NULL AND last_read_at IS NOT NULL');
         // Every member takes part in a whole-project conversation, whichever way they joined.
         Access::syncProjectConversations();
         // Existing AI content gets its author's model, or an explicit "unspecified".

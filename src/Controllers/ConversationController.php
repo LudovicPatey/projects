@@ -105,10 +105,15 @@ final class ConversationController
         $c['last_activity_id'] = Activity::latest((int)$c['project_id'], 'conversation', (int)$c['id']);
         $c['extraction'] = AiTaskController::conversationExtraction((int)$c['project_id'], (int)$c['id']);
         $c['ai_opinion'] = AiTaskController::conversationOpinion((int)$c['id']);
-        // An AI client reading on the user's behalf must not mark messages as read.
+        // An AI client reading on the user's behalf must not mark messages as read, nor show them as seen.
         if (!Auth::isClient()) {
-            Db::update('conversation_participants', ['last_read_at' => Db::now()], 'conversation_id = :c AND user_id = :u', ['c' => $c['id'], 'u' => $me]);
+            $now = Db::now();
+            Db::update('conversation_participants', ['last_read_at' => $now, 'seen_at' => $now], 'conversation_id = :c AND user_id = :u', ['c' => $c['id'], 'u' => $me]);
         }
+        // Who has seen what: the others, with the last time they opened it. Marking a conversation unread does not take this back.
+        $c['seen'] = array_map(fn($x) => ['user_id' => (int)$x['id'], 'name' => $x['name'], 'kind' => $x['kind'], 'seen_at' => $x['seen_at']],
+            Db::all('SELECT u.id, u.name, u.kind, cp.seen_at FROM conversation_participants cp JOIN users u ON u.id = cp.user_id
+                     WHERE cp.conversation_id = ? AND cp.user_id <> ? AND cp.seen_at IS NOT NULL ORDER BY u.name', [$c['id'], $me]));
         Response::json($c);
     }
 
@@ -125,7 +130,7 @@ final class ConversationController
         Db::update('conversations', ['last_message_at' => $now], 'id = :id', ['id' => $c['id']]);
         // A new message brings archived conversations back to the inbox.
         Db::run('UPDATE conversation_participants SET archived = 0 WHERE conversation_id = ?', [$c['id']]);
-        Db::update('conversation_participants', ['last_read_at' => $now], 'conversation_id = :c AND user_id = :u', ['c' => $c['id'], 'u' => Auth::id()]);
+        Db::update('conversation_participants', ['last_read_at' => $now, 'seen_at' => $now], 'conversation_id = :c AND user_id = :u', ['c' => $c['id'], 'u' => Auth::id()]);
         Notify::mentions((int)$c['project_id'], 'message', $mid, $body['mentions'], ['view' => 'conversations', 'id' => (int)$c['id']],
             $body['text'], Access::audience('conversation', (int)$c['id']));
         AiTaskController::queueMention((int)$c['project_id'], 'message', $mid, $body['html'], (int)$c['id']);

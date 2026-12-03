@@ -155,6 +155,7 @@ CREATE TABLE IF NOT EXISTS conversation_participants (
   conversation_id INT UNSIGNED NOT NULL,
   user_id INT UNSIGNED NOT NULL,
   last_read_at DATETIME NULL,
+  seen_at DATETIME NULL,                  -- the last time this participant opened the conversation: "Seen" for the others; never set back
   starred TINYINT(1) NOT NULL DEFAULT 0,
   archived TINYINT(1) NOT NULL DEFAULT 0,
   PRIMARY KEY (conversation_id, user_id),
@@ -187,6 +188,7 @@ CREATE TABLE IF NOT EXISTS chat_messages (
   ai_generation_ms INT UNSIGNED NULL,
   body_html MEDIUMTEXT NOT NULL,
   created_at DATETIME NOT NULL,
+  edited_at DATETIME NULL,                -- changed by its author: shown as edited, the earlier text kept in the journal
   deleted_at DATETIME NULL,               -- removed by its author: shown as removed, kept in the journal
   KEY idx_chat_room (project_id, room, id),
   FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,

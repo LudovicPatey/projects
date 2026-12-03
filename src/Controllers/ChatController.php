@@ -39,11 +39,11 @@ final class ChatController
             : array_reverse(Db::all('SELECT * FROM chat_messages WHERE project_id = ? AND room = ?' . ($before ? ' AND id < ' . $before : '') . ' ORDER BY id DESC LIMIT ' . self::PAGE, [$pid, $room]));
         // An edit or a removal changes a message already shown: the interface reloads those it has, by the time of their change.
         $since = (string)($r->query['since'] ?? '');
-        $changed = $since !== '' ? Db::all('SELECT * FROM chat_messages WHERE project_id = ? AND room = ? AND deleted_at IS NOT NULL AND deleted_at > ?', [$pid, $room, $since]) : [];
+        $changed = $since !== '' ? Db::all('SELECT * FROM chat_messages WHERE project_id = ? AND room = ? AND ((deleted_at IS NOT NULL AND deleted_at > ?) OR (edited_at IS NOT NULL AND edited_at > ?))', [$pid, $room, $since, $since]) : [];
         $last = $rows ? (int)end($rows)['id'] : 0;
         if (($r->query['read'] ?? '') === '1' && $last) self::markRead($pid, $room, $last);
         Response::json(['room' => $room, 'messages' => array_map([self::class, 'present'], $rows), 'changed' => array_map([self::class, 'present'], $changed),
-            'more' => !$after && count($rows) === self::PAGE, 'rooms' => self::rooms($pid), 'now' => Db::now(),
+            'more' => !$after && count($rows) === self::PAGE, 'rooms' => self::rooms($pid), 'now' => Db::now(), 'readers' => self::readers($pid, $room),
             'ai_pending' => $room === self::ROOM ? self::aiPending($pid) : 0]);
     }
 
@@ -62,6 +62,40 @@ final class ChatController
         if ($body['mentions']) Notify::mentions($pid, 'chat', $id, $body['mentions'], ['view' => 'chat', 'query' => ['room' => $room]], $body['text'], $audience);
         if ($room === self::ROOM) AiTaskController::queueMention($pid, 'chat', $id, $body['html'], null);
         Response::json(['message' => self::present(Db::one('SELECT * FROM chat_messages WHERE id = ?', [$id])), 'ai' => $room === self::ROOM && AiTaskController::mentionsAi($body['html'])], 201);
+    }
+
+    /** Changes one's own message: {text}. The chat shows that it was edited; the journal keeps the earlier text. */
+    public static function edit(Request $r): never
+    {
+        if (Auth::isAi()) throw new HttpError(403, 'The live chat is for people.');
+        $m = Db::one('SELECT * FROM chat_messages WHERE id = ? AND deleted_at IS NULL', [$r->int('id')]) ?: throw new HttpError(404, 'No such message.');
+        $pid = (int)$m['project_id'];
+        Access::member($pid);
+        if ((int)$m['author_id'] !== Auth::id()) throw new HttpError(403, 'You can edit only your own messages.');
+        $text = trim((string)$r->input('text', ''));
+        if ($text === '') throw new HttpError(422, 'Write a message, or remove it.');
+        if (mb_strlen($text) > self::MAX_TEXT) throw new HttpError(422, 'A chat message has at most ' . self::MAX_TEXT . ' characters: write longer texts in Mail.');
+        $body = Sanitizer::clean(Sanitizer::textToHtml($text, $pid));
+        if ($body['html'] !== $m['body_html']) {
+            Db::update('chat_messages', ['body_html' => $body['html'], 'edited_at' => Db::now()], 'id = :id', ['id' => $m['id']]);
+            // Only someone named for the first time is told: an edit does not notify again those the message already named.
+            $before = array_map(fn($x) => $x['type'] . ':' . $x['id'], Sanitizer::clean($m['body_html'])['mentions']);
+            $new = array_values(array_filter($body['mentions'], fn($x) => !in_array($x['type'] . ':' . $x['id'], $before, true)));
+            if ($new) Notify::mentions($pid, 'chat', (int)$m['id'], $new, ['view' => 'chat', 'query' => ['room' => $m['room']]], $body['text'], $m['room'] === self::ROOM ? null : self::pair($m['room']));
+        }
+        Response::json(['message' => self::present(Db::one('SELECT * FROM chat_messages WHERE id = ?', [$m['id']]))]);
+    }
+
+    /**
+     * How far each other person of the room has read: the last message id they saw, for "Seen" under one's messages. The project room
+     * lists every other researcher who opened it; a direct chat, the other member. AIs are not readers.
+     */
+    private static function readers(int $pid, string $room): array
+    {
+        $rows = Db::all("SELECT r.user_id, u.name, r.last_read_id FROM chat_reads r JOIN users u ON u.id = r.user_id
+                         JOIN project_members pm ON pm.project_id = r.project_id AND pm.user_id = r.user_id
+                         WHERE r.project_id = ? AND r.room = ? AND r.user_id <> ? AND u.kind = 'human' ORDER BY u.name", [$pid, $room, Auth::id()]);
+        return array_map(fn($x) => ['user_id' => (int)$x['user_id'], 'name' => $x['name'], 'last_read_id' => (int)$x['last_read_id']], $rows);
     }
 
     /** Removes one's own message: it stays in the journal, and the chat shows that it was removed. */
@@ -158,7 +192,8 @@ final class ChatController
         $u = Db::one('SELECT id, name, kind FROM users WHERE id = ?', [$m['author_id']]);
         $gone = $m['deleted_at'] !== null;
         return ['id' => (int)$m['id'], 'room' => $m['room'], 'author' => ['id' => (int)$u['id'], 'name' => $u['name'], 'kind' => $u['kind']], 'ai_model' => $m['ai_model'],
-            'body_html' => $gone ? '' : $m['body_html'], 'deleted' => $gone, 'created_at' => $m['created_at'], 'mine' => (int)$m['author_id'] === Auth::id()];
+            'body_html' => $gone ? '' : $m['body_html'], 'deleted' => $gone, 'created_at' => $m['created_at'], 'edited_at' => $gone ? null : ($m['edited_at'] ?? null),
+            'mine' => (int)$m['author_id'] === Auth::id(), 'text' => !$gone && (int)$m['author_id'] === Auth::id() ? Sanitizer::toText($m['body_html']) : null];
     }
 
     /** A member of the project, never an AI agent or an AI client. @return int the project */
