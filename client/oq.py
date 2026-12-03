@@ -4057,8 +4057,10 @@ class DanusRun:
                 self.collect(vm)
                 s = self.read()
                 # Every agent stopped on errors (a model the AI refuses, a broken setup): the run says so instead of seeming to work.
+                # A usage limit comes first: agents that stopped on it are the limit's work (the run ends or waits for the reset as
+                # chosen), not a broken setup. Claude's limit failed five rounds within seconds, before this check (2 December).
                 failed = danus_agents_failed(dm.sh(vm, f"cat {DANUS_HOME}/runtime/projects/{name}/workers/*/.status.json 2>/dev/null", timeout=60).stdout)
-                if failed:
+                if failed and not danus_block(s):
                     raise RuntimeError(f"Every agent stopped: {failed}. The last round logs are in the Danus project {name}.")
                 try:
                     if dm.sh(vm, f"[ -f {hb} ] && touch {hb}", timeout=30).returncode != 0:

@@ -351,3 +351,22 @@ except ValueError:
 assert refused_tool, "a hold always names its AI"
 `);
 });
+
+// Regression (live, 3 December 2026): Claude's 5-hour limit failed five rounds within seconds ("You've hit your 5-hour limit ·
+// resets 10am"). The client read it as Claude's limit, but the check for agents that all stopped ran first and ended the run as
+// "Every agent stopped: 5 consecutive failed rounds" — and a run set to wait for the reset would have ended too.
+test('agents stopped by a usage limit are the limit\'s work, not a broken setup', () => {
+  python(fresh(), `
+m, vm = installed(); run = oq.DanusRun(); run.write(status="running", engine="claude", model="claude-fable-5-2", project_id=1, on_limit="resume")
+oq.tool_signed_in = lambda name: True; oq.billing_problem = lambda *a: None
+events = vm.tools / "danus-claude-events.jsonl"
+events.write_text(json.dumps({"role": "worker", "failed": True, "error": "You've hit your 5-hour limit · resets 10am (Europe/Paris)", "tokens": 0}) + "\\n")
+run.collect(vm)
+statuses = '{"state": "error", "error": "5 consecutive failed rounds"}'
+assert oq.danus_agents_failed(statuses) == "5 consecutive failed rounds"
+b = oq.danus_block(run.read())
+assert b and b[0].startswith("Claude reports that its limit"), b
+`);
+  const src = fs.readFileSync(CLIENT, 'utf8');
+  assert.match(src, /failed = danus_agents_failed\([^\n]*\n\s+if failed and not danus_block\(s\):/, 'the limit is handled first, as the run chose: end or wait');
+});
