@@ -1999,6 +1999,16 @@ def danus_pull(api, graph, project):
 
 
 def cmd_danus(a):
+    if a.action == "claude-token":
+        # Connects Claude to the isolated machine: the token of `claude setup-token`, read without echo, never printed.
+        if getattr(a, "remove_token", False):
+            remove_claude_token()
+            print("The Claude token was removed from this computer.")
+            return 0
+        token = getpass.getpass("Paste the token of claude setup-token (it is not shown): ") if sys.stdin.isatty() else sys.stdin.readline()
+        save_claude_token(token)
+        print("Claude is connected to the isolated machine. It is copied there when a proof search starts.")
+        return 0
     if a.action in ("setup", "status", "remove", "run", "stop"):
         if a.action == "run" and not a.project:
             raise Stop("Give the project: --project ID.")
@@ -3200,10 +3210,17 @@ def build(p, env, folder):
 
 
 def child_env(env):
-    """Subscription only, and nothing from the session that launched Danus."""
+    """Subscription only, and nothing from the session that launched Danus. In an isolated machine, Claude signs in with the token
+    the member created with `claude setup-token`, read from a file only this program reads: Claude gets it, nothing else does."""
     out = {k: v for k, v in env.items() if not k.startswith(("ANTHROPIC_", "CLAUDE", "OPENAI_", "AZURE_OPENAI", "CODEX_")) and k != "AWS_BEARER_TOKEN_BEDROCK"}
-    out.update(HOME=settings().get("home") or pwd.getpwuid(os.getuid()).pw_dir, MCP_TOOL_TIMEOUT="3600000", MCP_TIMEOUT="60000",
+    conf = settings()
+    out.update(HOME=conf.get("home") or pwd.getpwuid(os.getuid()).pw_dir, MCP_TOOL_TIMEOUT="3600000", MCP_TIMEOUT="60000",
                CLAUDE_CODE_DISABLE_AUTO_MEMORY="1", DISABLE_AUTOUPDATER="1", DISABLE_TELEMETRY="1")
+    if conf.get("token_file"):
+        try:
+            out["CLAUDE_CODE_OAUTH_TOKEN"] = pathlib.Path(conf["token_file"]).read_text(encoding="utf-8").strip()
+        except OSError:
+            raise Refused("the Claude token of this machine is missing: connect Claude again on the Prove new facts page")
     return out
 
 
@@ -3288,6 +3305,36 @@ if __name__ == "__main__":
     sys.exit(main(sys.argv[1:]))
 '''
 CLAUDE_BLOCK = ("# oq-claude-begin", "# oq-claude-end")
+
+
+def danus_env_without_claude(text):
+    """The lines of Danus's settings, without the ones this client wrote for Claude."""
+    kept, inside = [], False
+    for line in (text or "").splitlines():
+        if line == CLAUDE_BLOCK[0]:
+            inside = True
+        elif line == CLAUDE_BLOCK[1]:
+            inside = False
+        elif not inside:
+            kept.append(line)
+    return kept
+
+
+CLAUDE_CODE_VERSION = "2.1.330"  # the version installed in the isolated machine
+
+# Claude Code in the isolated machine, with Anthropic's own installer at a fixed version: prints the machine's home folder and the
+# path of the program. Installed once; a later version of this client installs its own.
+CLAUDE_VM_INSTALL = """set -e
+v=__VERSION__
+b="$HOME/.local/bin/claude"
+if ! "$b" --version 2>/dev/null | grep -q "^$v "; then
+  command -v curl >/dev/null || { echo "curl is missing in the isolated machine" >&2; exit 1; }
+  curl -fsSL https://claude.ai/install.sh | bash -s "$v" >/dev/null
+fi
+"$b" --version | grep -q "^$v " || { echo "Claude Code $v did not install" >&2; exit 1; }
+printf '%s\\n' "$HOME"
+readlink -f "$b"
+""".replace("__VERSION__", CLAUDE_CODE_VERSION)
 
 
 class NativeMacVm:
@@ -3433,6 +3480,51 @@ def danus_claude_accepted():
     return st.get("engine") == "claude" and danus_mode() == "native" and bool(st.get("native_accepted_at"))
 
 
+# In the isolated machine, Claude Code (CLAUDE_CODE_VERSION) signs in with a long-lived token the member creates on their own
+# computer with `claude setup-token`: the machine cannot use the sign-in kept in the Mac's keychain.
+CLAUDE_TOKEN = re.compile(r"sk-ant-[A-Za-z0-9_-]{20,400}")
+OQ_CLAUDE_DIR = f"{DANUS_HOME}/runtime/oq-claude"  # in the isolated machine: the adapter, its settings and the token, out of the agents' reach
+
+
+def claude_token_path():
+    return data_dir() / "claude_token"
+
+
+def read_claude_token():
+    """The token that signs Claude in inside the isolated machine, or None. Never printed, never sent anywhere but that machine."""
+    try:
+        token = claude_token_path().read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    return token if CLAUDE_TOKEN.fullmatch(token) else None
+
+
+def save_claude_token(token):
+    token = str(token or "").strip()
+    if not CLAUDE_TOKEN.fullmatch(token):
+        raise Stop("This is not a Claude token. Run claude setup-token in a terminal, sign in, and paste the token it prints (it starts with sk-ant-).")
+    data_dir().mkdir(parents=True, exist_ok=True)
+    path = claude_token_path()
+    fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(token + "\n")
+    os.chmod(str(path), 0o600)
+
+
+def remove_claude_token():
+    try:
+        claude_token_path().unlink()
+    except OSError:
+        pass
+
+
+def danus_claude_ready():
+    """Claude can prove: directly on this Mac once the member accepted it, or in the isolated machine once they connected Claude to it."""
+    if danus_engine() != "claude":
+        return False
+    return danus_claude_accepted() if danus_mode() == "native" else read_claude_token() is not None
+
+
 def danus_mode():
     return "native" if sys.platform == "darwin" and DanusManager().state().get("mode") == "native" else "isolated"
 
@@ -3490,12 +3582,16 @@ class DanusManager:
 
     def unavailable_reason(self):
         if danus_engine() == "claude":
-            if not shutil.which("claude"):
-                return "Proving with Claude needs Claude Code. Install it on the Accounts page first."
-            if not danus_claude_accepted():
-                return None  # proposed: setting up asks for the member's consent first
+            if danus_mode() == "native":
+                if not shutil.which("claude"):
+                    return "Proving with Claude needs Claude Code. Install it on the Accounts page first."
+                if not danus_claude_accepted():
+                    return None  # proposed: setting up asks for the member's consent first
+            # In the isolated machine, Claude Code is installed inside it: the member connects it with a token before setting up.
             vm = pick_vm()
-            return vm.missing() if getattr(vm, "native", False) else "Proving with Claude runs directly on a Mac."
+            if not vm:
+                return "This computer needs Docker or Podman to isolate the proof search."
+            return vm.missing() if getattr(vm, "native", False) else None
         if not shutil.which("codex"):
             # The engine is a choice of its own on the Prove new facts page: the models chosen under Work do not change it.
             if sys.platform == "darwin":
@@ -3515,29 +3611,23 @@ class DanusManager:
         if engine == "claude":
             if sys.platform != "darwin":
                 raise Stop("Proving with Claude is only available on a Mac for now.")
-            if danus_mode() != "native" or not self.state().get("native_accepted_at"):
-                if not accept:
-                    raise Stop("Proving with Claude runs directly on this Mac, and this must be accepted.")
-                self.choose_mode("native", True)
+            # `accept`: the member chose to run it directly on this Mac. Otherwise it runs where proving runs: in the isolated machine
+            # it needs no consent (it needs a token instead), directly on the Mac it needs the consent given once.
+            if accept:
+                if danus_mode() != "native" or not self.state().get("native_accepted_at"):
+                    self.choose_mode("native", True)
+            elif danus_mode() == "native" and not self.state().get("native_accepted_at"):
+                raise Stop("Proving with Claude directly on this Mac must be accepted.")
         self.save(engine=engine, error=None, login=None)
 
     def apply_engine(self, vm, model=None):
         """Points Danus at the chosen engine, and at `model`: the run's, else the one chosen on the Work page. Returns True when its
         services must restart."""
         if not getattr(vm, "native", False):
-            if danus_engine() == "claude":
-                raise Stop("Proving with Claude runs directly on a Mac.")
-            return False
+            return self.apply_engine_isolated(vm, model)
         path = vm.home / "config" / "danus.env"
         before = path.read_text(encoding="utf-8") if path.exists() else ""
-        kept, inside = [], False
-        for line in before.splitlines():
-            if line == CLAUDE_BLOCK[0]:
-                inside = True
-            elif line == CLAUDE_BLOCK[1]:
-                inside = False
-            elif not inside:
-                kept.append(line)
+        kept = danus_env_without_claude(before)
         if danus_engine() == "claude":
             binary = shutil.which("claude")
             if not binary:
@@ -3557,11 +3647,43 @@ class DanusManager:
         path.write_text(after, encoding="utf-8")
         return True
 
+    def apply_engine_isolated(self, vm, model=None):
+        """The same, inside the isolated machine: with Claude, Claude Code is installed there at a fixed version, the adapter and its
+        settings are written next to the token, out of the agents' reach, and Danus is pointed at the adapter."""
+        before = self.sh(vm, f"cat {DANUS_HOME}/config/danus.env 2>/dev/null", timeout=60).stdout
+        kept = danus_env_without_claude(before)
+        if danus_engine() == "claude":
+            token = read_claude_token()
+            if not token:
+                raise Stop("Connect Claude to the isolated machine first: paste the token of claude setup-token on the Prove new facts page.")
+            model = model or load_prefs().get("danus_claude_model") or MODEL_AUTO["claude"]["derive"]
+            p = self.sh(vm, CLAUDE_VM_INSTALL, timeout=900)
+            lines = [x for x in (p.stdout or "").splitlines() if x.strip()]
+            if p.returncode != 0 or len(lines) < 2:
+                raise Stop("Claude Code could not be installed in the isolated machine: " + (p.stderr or p.stdout or "").strip()[-300:])
+            home, binary = lines[-2].strip(), lines[-1].strip()
+            d = shlex.quote(OQ_CLAUDE_DIR)
+            steps = [(f"umask 077; mkdir -p {d} && cat > {d}/token && chmod 600 {d}/token", token + "\n"),
+                     (f"umask 077; cat > {d}/danus-claude && chmod 700 {d}/danus-claude", "#!/usr/bin/env python3\n" + DANUS_CLAUDE_ADAPTER),
+                     (f"umask 077; cat > {d}/danus-claude.json && chmod 600 {d}/danus-claude.json",
+                      json.dumps({"bin": binary, "model": model, "effort": "high", "home": home, "token_file": f"{OQ_CLAUDE_DIR}/token"}))]
+            for script, text in steps:
+                r = self.sh(vm, script, timeout=60, input_text=text)
+                if r.returncode != 0:
+                    raise Stop("Claude could not be prepared in the isolated machine: " + (r.stderr or r.stdout or "").strip()[-300:])
+            kept += [CLAUDE_BLOCK[0], f"DANUS_CODEX_BIN={OQ_CLAUDE_DIR}/danus-claude", f"DANUS_MAIN_MODEL={model}", f"DANUS_WORKER_MODEL={model}",
+                     f"DANUS_VERIFY_MODEL={model}", CLAUDE_BLOCK[1]]
+        after = "\n".join(kept) + "\n"
+        if not before or after == before:
+            return False
+        r = self.sh(vm, f"cat > {DANUS_HOME}/config/danus.env", timeout=60, input_text=after)
+        if r.returncode != 0:
+            raise Stop("The prover could not be set up for the chosen AI: " + (r.stderr or r.stdout or "").strip()[-300:])
+        return True
+
     def choose_mode(self, mode, accept=False):
         if mode not in ("isolated", "native"):
             raise Stop("Choose isolated or native.")
-        if mode == "isolated" and danus_engine() == "claude":
-            raise Stop("Proving with Claude runs directly on this Mac. Choose ChatGPT first.")
         if mode == "native" and sys.platform != "darwin":
             raise Stop("Running directly on the computer is only available on a Mac.")
         if mode == "native" and not accept:
@@ -3601,8 +3723,10 @@ class DanusManager:
         reason = self.unavailable_reason()
         if reason:
             raise Stop(reason)
-        if danus_engine() == "claude" and not danus_claude_accepted():
-            raise Stop("Proving with Claude runs directly on this Mac, and this must be accepted: choose Claude under AI engine.")
+        if danus_engine() == "claude" and not danus_claude_ready():
+            if danus_mode() == "native":
+                raise Stop("Proving with Claude runs directly on this Mac, and this must be accepted: choose Claude under AI engine.")
+            raise Stop("Connect Claude to the isolated machine first: run claude setup-token, then paste its token on the Prove new facts page.")
         vm = pick_vm()
         mode = "native" if getattr(vm, "native", False) else "isolated"
         self.save(ready=False, ready_modes=sorted(set(self.state().get("ready_modes") or []) - {mode}), error=None, step="Starting", login=None)
@@ -3630,8 +3754,10 @@ class DanusManager:
         self.assert_isolated(vm)
         self.apply_engine(vm)
         if danus_engine() == "claude":
-            if not tool_signed_in("claude"):
+            if getattr(vm, "native", False) and not tool_signed_in("claude"):
                 raise Stop("Sign in to Claude on the Accounts page, then press Set up proving again.")
+            if not getattr(vm, "native", False) and not read_claude_token():
+                raise Stop("Connect Claude to the isolated machine first: paste the token of claude setup-token on the Prove new facts page.")
         elif self.sh(vm, f"cd {DANUS_HOME} && bin/codex login status", timeout=60).returncode != 0:
             step("Waiting for you to sign in to ChatGPT")
             self.device_login(vm)
@@ -3783,8 +3909,10 @@ class DanusRun:
                 raise Stop("Choose a Claude model for this proof search.")
             if not run["minutes"]:
                 raise Stop("Claude does not report its usage to the client, so a proof search with Claude needs a time limit.")
-            if not tool_signed_in("claude"):
+            if danus_mode() == "native" and not tool_signed_in("claude"):
                 raise Stop("Sign in to Claude on the Accounts page first.")
+            if danus_mode() != "native" and not read_claude_token():
+                raise Stop("Connect Claude to the isolated machine first: paste the token of claude setup-token on the Prove new facts page.")
         else:
             model = raw.get("model") or load_prefs().get("danus_model") or codex_fallback(True)
         run["engine"] = engine
@@ -3973,7 +4101,12 @@ class DanusRun:
         vm.start(say)
         dm.assert_isolated(vm)
         if dm.apply_engine(vm, s.get("model") if danus_engine() == "claude" else None):
-            vm.stop()  # the verifier must restart on the chosen engine
+            # The verifier must restart on the chosen engine. Stopping the isolated machine would stop the machine itself: only its
+            # services are stopped there; on this Mac, stopping is stopping the services.
+            if getattr(vm, "native", False):
+                vm.stop()
+            else:
+                dm.sh(vm, f"cd {DANUS_HOME} && bash scripts/services.sh down all", timeout=120)
         p = dm.sh(vm, f"cd {DANUS_HOME} && bash scripts/services.sh up verify", timeout=300)
         if p.returncode != 0:
             raise RuntimeError("The proof verifier could not start: " + (p.stderr or p.stdout)[-300:])
@@ -4120,13 +4253,22 @@ class DanusRun:
         """Claude runs report their tokens, real model, limits and errors, since Claude has no usage reading."""
         if self.read().get("engine") != "claude":
             return
-        path, taken = vm.tools / "danus-claude-events.jsonl", vm.tools / "danus-claude-events.reading"
-        try:
-            os.replace(str(path), str(taken))
-            lines = taken.read_text(encoding="utf-8", errors="replace").splitlines()
-            taken.unlink()
-        except OSError:
-            return
+        if getattr(vm, "native", False):
+            path, taken = vm.tools / "danus-claude-events.jsonl", vm.tools / "danus-claude-events.reading"
+            try:
+                os.replace(str(path), str(taken))
+                lines = taken.read_text(encoding="utf-8", errors="replace").splitlines()
+                taken.unlink()
+            except OSError:
+                return
+        else:  # the adapter writes them inside the isolated machine
+            try:
+                p = DanusManager().sh(vm, f"cd {shlex.quote(OQ_CLAUDE_DIR)} 2>/dev/null && [ -f danus-claude-events.jsonl ] && mv danus-claude-events.jsonl danus-claude-events.reading && cat danus-claude-events.reading && rm -f danus-claude-events.reading", timeout=60)
+            except subprocess.SubprocessError:
+                return
+            lines = (p.stdout or "").splitlines() if p.returncode == 0 else []
+            if not lines:
+                return
         failures = int(self.read().get("claude_failures") or 0)
         for line in lines:
             try:
@@ -5224,7 +5366,7 @@ class Service:
         procedures = [{**x, "on": procedure_on(limits, x["id"]), "default_on": x["id"] in PROCEDURES_ON} for x in new_procedures(cfg.get("url"))] if cfg.get("url") else []
         return {"procedures": procedures, "lean": lean_public(), "models": models_public(), "backup": backup_public(projects), "update": read_update(), "danus_run": DanusRun().public(), "version": VERSION, "connected": bool(cfg.get("key")) and not error, "url": cfg.get("url", ""), "error": error, "projects": projects, "tools": tools, "provider": provider,
                 "running": self.running(), "stopping": self.running() and self.stop_flag.is_set(), "allowed": allowed, "reason": reason, "retry_at": retry, "limits": limits, "day": day, "windows": windows,
-                "current": dict(NOW) if NOW and self.running() else None, "recent": list(RECENT)[-12:][::-1], "log": list(self.log)[-60:], "jobs": self.jobs, "danus": {**dm.state(), "engine": danus_engine(), "claude_accepted": danus_claude_accepted(), "mode": danus_mode(), "can_native": sys.platform == "darwin", "isolated_installed": sys.platform == "darwin" and danus_mode() == "native" and LimaVm().exists(), "unavailable": dm.unavailable_reason()}}
+                "current": dict(NOW) if NOW and self.running() else None, "recent": list(RECENT)[-12:][::-1], "log": list(self.log)[-60:], "jobs": self.jobs, "danus": {**dm.state(), "engine": danus_engine(), "claude_accepted": danus_claude_accepted(), "claude_ready": danus_claude_ready(), "claude_token": read_claude_token() is not None, "mode": danus_mode(), "can_native": sys.platform == "darwin", "isolated_installed": sys.platform == "darwin" and danus_mode() == "native" and LimaVm().exists(), "unavailable": dm.unavailable_reason()}}
 
 
 def load_prefs():
@@ -5367,6 +5509,17 @@ def make_handler(service, token, port):
                 if service.jobs.get("danus", {}).get("running"):
                     raise Stop("Wait for the current installation to finish.")
                 DanusManager().choose_mode(b.get("mode"), b.get("accept") is True)
+            elif path == "/api/danus/claude-token":
+                if DanusRun().alive():
+                    raise Stop("Stop the proof search first.")
+                if b.get("remove") is True:
+                    remove_claude_token()
+                else:
+                    save_claude_token(b.get("token"))
+            elif path == "/api/danus/claude-setup-token":
+                if not shutil.which("claude"):
+                    raise Stop("Claude Code is not installed on this computer. Run claude setup-token on a computer where it is, and paste the token here.")
+                open_login_terminal("claude", ["setup-token"])
             elif path == "/api/danus/engine":
                 if service.jobs.get("danus", {}).get("running"):
                     raise Stop("Wait for the current installation to finish.")
@@ -5411,25 +5564,26 @@ def danus_options(project):
             "open_questions": len(open_q), "requests": requests}
 
 
-def open_login_terminal(name):
-    """Opens a terminal window on the tool's own sign-in."""
+def open_login_terminal(name, args=None):
+    """Opens a terminal window on the tool's own sign-in, or on `args` of that tool."""
     path = shutil.which(name)
-    command = f"{shlex.quote(path)} {' '.join(TOOL_LOGIN[name][1:])}"
+    args = list(args) if args is not None else TOOL_LOGIN[name][1:]
+    command = f"{shlex.quote(path)} {' '.join(args)}"
     try:
         if sys.platform == "darwin":
             text = command.replace("\\", "\\\\").replace('"', '\\"')
             subprocess.Popen(["osascript", "-e", f'tell application "Terminal" to do script "{text}"', "-e", 'tell application "Terminal" to activate'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             return
         if os.name == "nt":
-            subprocess.Popen(["cmd", "/c", "start", "", "cmd", "/k", path, *TOOL_LOGIN[name][1:]])
+            subprocess.Popen(["cmd", "/c", "start", "", "cmd", "/k", path, *args])
             return
         for term, flag in (("x-terminal-emulator", "-e"), ("gnome-terminal", "--"), ("konsole", "-e"), ("xterm", "-e")):
             if shutil.which(term):
-                subprocess.Popen([term, flag, path, *TOOL_LOGIN[name][1:]], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                subprocess.Popen([term, flag, path, *args], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                 return
     except OSError:
         pass
-    raise Stop(f"Open a terminal and run: {name} {' '.join(TOOL_LOGIN[name][1:])}")
+    raise Stop(f"Open a terminal and run: {name} {' '.join(args)}")
 
 
 def check_run(cmd, label, tool=None):
@@ -5603,9 +5757,11 @@ def cmd_danus_managed(a):
         if a.native and a.isolated:
             raise Stop("Choose --native or --isolated.")
         if a.engine:
-            if a.engine == "claude" and not a.accept_risk and not (danus_mode() == "native" and dm.state().get("native_accepted_at")):
-                raise Stop("Proving with Claude runs directly on this Mac. Add --accept-risk to confirm.")
-            dm.choose_engine(a.engine, a.accept_risk)
+            if a.engine == "claude" and (a.native or (danus_mode() == "native" and not a.isolated)) and not a.accept_risk and not (danus_mode() == "native" and dm.state().get("native_accepted_at")):
+                raise Stop("Proving with Claude directly on this Mac must be accepted: add --accept-risk, or use --isolated with a Claude token (oq.py danus claude-token).")
+            if a.engine == "claude" and a.isolated:
+                dm.choose_mode("isolated")
+            dm.choose_engine(a.engine, a.accept_risk and not a.isolated)
         if a.native:
             if not a.accept_risk:
                 raise Stop("With --native, the agents can read the files of your account. Add --accept-risk to confirm.")
@@ -6308,7 +6464,7 @@ def parser():
     l.add_argument("--resume", action="store_true")
     l.set_defaults(fn=cmd_limits)
     d = sub.add_parser("danus", help="install Danus, or synchronize your own fact graph")
-    d.add_argument("action", choices=["run", "stop", "status", "setup", "remove", "push", "pull", "watch", "serve"])
+    d.add_argument("action", choices=["run", "stop", "status", "setup", "remove", "push", "pull", "watch", "serve", "claude-token"])
     d.add_argument("path", nargs="?", help="for push, pull, watch, serve: the fact_graph folder")
     d.add_argument("--project", type=int)
     d.add_argument("--model", help="model used by Danus")
@@ -6325,6 +6481,7 @@ def parser():
     d.add_argument("--isolated", action="store_true", help="for setup or remove: use the isolated machine")
     d.add_argument("--accept-risk", action="store_true", help="with setup --native or --engine claude: accept running directly on this Mac")
     d.add_argument("--engine", choices=["chatgpt", "claude"], help="for setup: the AI that runs the proof search")
+    d.add_argument("--remove-token", action="store_true", help="for claude-token: remove the Claude token from this computer")
     d.add_argument("--dry-run", action="store_true")
     d.add_argument("--once", action="store_true")
     d.add_argument("--interval", type=int, default=60)
@@ -6427,7 +6584,7 @@ button.link{all:unset;cursor:pointer;color:var(--accent);font-weight:600}button.
 @media(max-width:680px){.app{display:block}nav{flex-direction:row;overflow-x:auto;padding:8px;position:sticky;z-index:6;height:auto}.brand{display:none}nav button{flex:none;padding:7px 9px}nav button span{display:none}nav button.on span{display:inline}nav button em{margin-left:2px}.ver{margin:0 0 0 auto;flex:none;display:flex;align-items:center;gap:8px;padding:0 6px;border:0}.ver small:first-child,.ver a{display:none}.update{flex-wrap:wrap}.row{flex-wrap:wrap}.row>.actions{width:100%}main{padding:16px}.grid{grid-template-columns:minmax(0,1fr)}.hero{flex-wrap:wrap;padding:18px}.hero .btn{width:100%}.tiles{grid-template-columns:repeat(2,minmax(0,1fr))}}
 </style></head><body><div class="app"><nav aria-label="Sections"><div class="brand"><i>OQ</i>Open Questions AI</div><button data-v="home"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></svg><span>Home</span><em id=navdot></em></button><button data-v="work"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6h11M9 12h11M9 18h11"/><path d="m3.5 6 1 1 2-2M3.5 12l1 1 2-2M3.5 18l1 1 2-2"/></svg><span>Work</span></button><button data-v="limits"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.3 19a10 10 0 1 1 17.4 0"/><path d="m12 14 4-4"/></svg><span>Limits</span></button><button data-v="danus"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/><path d="M19 16v5M16.5 18.5h5"/></svg><span>Prove new facts</span></button><button data-v="backup"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="4" rx="1"/><path d="M5 8v11a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8M10 12h4"/></svg><span>Backups</span></button><button data-v="account"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg><span>Accounts</span></button><div class=ver id=ver></div></nav><main id="m">Loading…</main></div>
 <script>
-const T='__TOKEN__';const VIEWS=['home','work','limits','danus','backup','account'];let OP={},S=null,view=VIEWS.includes(location.hash.slice(1))?location.hash.slice(1):'home',draft=null,msg='',paint=0,R=null,O={},checking=false,updating=false,BD=null,CF={},connectErr='',connecting=false,pressing=false;
+const T='__TOKEN__';const VIEWS=['home','work','limits','danus','backup','account'];let OP={},CTR=0,S=null,view=VIEWS.includes(location.hash.slice(1))?location.hash.slice(1):'home',draft=null,msg='',paint=0,R=null,O={},checking=false,updating=false,BD=null,CF={},connectErr='',connecting=false,pressing=false;
 const e=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const call=async(p,b={})=>{msg='';try{const r=await fetch(p,{method:'POST',headers:{'Content-Type':'application/json','X-OQ-Token':T},body:JSON.stringify(b)});const d=await r.json();if(!r.ok)msg=d.error||'Error';}catch{msg='The app is not responding.'}await load()};
 const load=async()=>{try{const r=await fetch('/api/state',{headers:{'X-OQ-Token':T}});S=await r.json();if(!draft)draft={...S.limits};render()}catch{document.getElementById('m').innerHTML='<div class=err>The app stopped. Close this window and open it again.</div>'}};
@@ -6531,9 +6688,10 @@ const adviceBox=()=>{const a=danusAdvice(O[R.project_id]||{},R.goal,S.danus.engi
  return w.length?`<div class="note advice"><ul class=warns>${w.map(x=>`<li>${e(x)}</li>`).join('')}</ul></div>`:''};
 const runSummary=t=>`Runs for <b>${t}</b>${R.minutes&&R.finish_round?', then lets each agent finish its round':''}, and stops ${S.danus.engine==='claude'?'at your daily caps or when Claude reports a limit':`at <b>${R.stop_session}%</b> of the session or <b>${R.stop_weekly}%</b> of the week`}. ${R.on_limit==='resume'?(R.minutes?'It waits for each reset, then continues until the time is used.':'<b>It continues after every reset until you stop it.</b>'):'It ends at the first limit.'}`;
 const options=async()=>{const id=R?.project_id;if(!id||O[id]||OP[id])return;OP[id]=1;try{const r=await fetch('/api/danus/options',{method:'POST',headers:{'Content-Type':'application/json','X-OQ-Token':T},body:JSON.stringify({project_id:id})});if(r.ok){O[id]=await r.json();if(R&&R.preset&&R.preset!=='custom')applyChoice(R.preset);if(view==='danus'){const a=document.activeElement;if(a?.dataset?.r!=='goal')render()}}}catch{}finally{delete OP[id]}};
-const CLAUDE_WARNING='Prove with Claude, directly on this Mac?\n\nThe agents have no shell. They can read only their folder, their project and their instructions, and write only in their folder. They can search the web, and what they read is sent to Claude. This uses your Claude subscription, and Claude does not report how much of it remains.';const engineChoice=d=>d.can_native?`<div class=mode-pick role=radiogroup aria-label="AI engine"><b>AI engine</b><label class=check><input type=radio name=dengine data-dengine=chatgpt ${d.engine!=='claude'?'checked':''} ${S.danus_run?.active?'disabled':''}> <span><b>ChatGPT</b>. Reports its usage, and can run in an isolated machine.</span></label><label class=check><input type=radio name=dengine data-dengine=claude ${d.engine==='claude'?'checked':''} ${S.danus_run?.active?'disabled':''}> <span><b>Claude</b> (experimental). Uses your Claude plan, directly on this Mac.</span></label></div>`:'';const NATIVE_WARNING='Run proof searches directly on this Mac?\n\nThe AI agents stay inside the Codex sandbox: they can write only in their folder and temporary folders, and have no direct network access. But they CAN READ the files of your macOS account, and what they read can be sent to ChatGPT as part of their work. An isolated machine prevents this. Choose this only if you trust the problems and sources you give them.';
-const modeChoice=d=>d.can_native?`<div class=mode-pick role=radiogroup aria-label="Where proving runs"><label class=check><input type=radio name=dmode data-dmode=isolated ${d.mode!=='native'?'checked':''}> <span><b>Isolated machine</b> (recommended). The agents cannot see your files. Can use about 8 GB of disk.</span></label><label class=check><input type=radio name=dmode data-dmode=native ${d.mode==='native'?'checked':''}> <span><b>Directly on this Mac</b>. About 1 GB. The agents can write only in their folder and temporary folders, but <b>can read your files</b>.</span></label></div>`:'<p>The agents run in a separate machine that cannot see your files. It can use about 8 GB of disk.</p>';
-const danus=()=>{const d=S.danus,j=S.jobs.danus?.running,r=S.danus_run||{};return`<h1>Prove new facts</h1><p class=sub>A team of AI agents searches for new proofs, using the open-source system Danus. It is the heaviest use of your subscription, so it runs only when you press Start.</p>${d.error?`<div class=err>${e(d.error)}</div>`:''}${d.login?`<section class=panel><div class=note><b>Sign in to ChatGPT to start proving</b><br>Open <a href="${e(d.login.url)}" target=_blank rel="noopener noreferrer">${e(d.login.url)}</a> and enter:<div class=code>${e(d.login.code)}</div></div></section>`:''}${d.ready?runStatus(r)+(r.active?'':runForm())+`<section class=panel><div class=row><div><b>Installed</b><small>${d.engine==='claude'?'Runs on Claude, directly on this Mac, with no shell.':d.mode==='native'?'Runs directly on this Mac, inside the Codex sandbox.':'Runs in an isolated '+e(d.backend||'machine')+'.'}</small>${engineChoice(d)}</div><div class=actions>${d.can_native&&d.engine!=='claude'?`<button class=btn data-a=danusmode ${j||r.active?'disabled':''}>${d.mode==='native'?'Use an isolated machine':'Run directly on this Mac'}</button>`:''}<button class="btn danger" data-a=danusremove ${j||r.active?'disabled':''}>Remove the prover</button></div></div>${d.isolated_installed?`<div class=row><div><b>Isolated machine</b><small>Still on this Mac, and can use about 8 GB.</small></div><button class="btn danger" data-a=danusremoveiso ${j||r.active?'disabled':''}>Remove it</button></div>`:''}</section>`:`<section class=panel>${d.unavailable?`<div class=note>${e(d.unavailable)}</div>${engineChoice(d)}`:j?`<div class=row><div><b>${e(d.step||'Installing')}</b><small>You can keep using your computer.</small></div><span class=pill>In progress</span></div>`:`<p>The first installation takes several minutes.</p>${engineChoice(d)}${d.engine==='claude'?'':modeChoice(d)}<button class="btn primary" data-a=danus>Set up proving</button>`}</section>`}`};
+const CLAUDE_WARNING='Prove with Claude, directly on this Mac?\n\nThe agents have no shell. They can read only their folder, their project and their instructions, and write only in their folder. They can search the web, and what they read is sent to Claude. This uses your Claude subscription, and Claude does not report how much of it remains.';const engineChoice=d=>d.can_native?`<div class=mode-pick role=radiogroup aria-label="AI engine"><b>AI engine</b><label class=check><input type=radio name=dengine data-dengine=chatgpt ${d.engine!=='claude'?'checked':''} ${S.danus_run?.active?'disabled':''}> <span><b>ChatGPT</b>. Reports its usage.</span></label><label class=check><input type=radio name=dengine data-dengine=claude ${d.engine==='claude'?'checked':''} ${S.danus_run?.active?'disabled':''}> <span><b>Claude</b> (experimental). Uses your Claude plan. In the isolated machine, it needs a token you create once.</span></label></div>`:'';const NATIVE_WARNING='Run proof searches directly on this Mac?\n\nThe AI agents stay inside the Codex sandbox: they can write only in their folder and temporary folders, and have no direct network access. But they CAN READ the files of your macOS account, and what they read can be sent to ChatGPT as part of their work. An isolated machine prevents this. Choose this only if you trust the problems and sources you give them.';
+const modeChoice=d=>d.can_native?`<div class=mode-pick role=radiogroup aria-label="Where proving runs"><label class=check><input type=radio name=dmode data-dmode=isolated ${d.mode!=='native'?'checked':''}> <span><b>Isolated machine</b> (recommended). The agents cannot see your files. Can use about 8 GB of disk.${d.engine==='claude'?' Claude signs in there with a token you create once.':''}</span></label><label class=check><input type=radio name=dmode data-dmode=native ${d.mode==='native'?'checked':''}> <span><b>Directly on this Mac</b>. About 1 GB. ${d.engine==='claude'?'The agents have no shell, and read only their folder and project; Claude uses the sign-in of this Mac.':'The agents can write only in their folder and temporary folders, but <b>can read your files</b>.'}</span></label></div>`:'<p>The agents run in a separate machine that cannot see your files. It can use about 8 GB of disk.</p>';
+const claudeConnect=d=>{if(d.engine!=='claude'||d.mode==='native')return'';if(d.claude_token&&!CTR)return`<div class=row><div><b>Claude is connected to the isolated machine</b><small>With the token you created. It is kept on this computer and copied into the machine when a proof search starts; only Claude reads it.</small></div><div class=actions><button class=btn data-a=claudetokenreplace>Replace the token</button><button class="btn danger" data-a=claudetokenremove>Remove it</button></div></div>`;return`<div class=note><b>Connect Claude to the isolated machine</b><br>The machine cannot use the sign-in of this computer, so Claude signs in there with a token you create once.<ol><li><button class=btn data-a=claudetokenterm>Open a terminal with claude setup-token</button> Sign in in your browser: the terminal then shows a token that starts with <code>sk-ant-</code>.</li><li><label class=f>Paste the token<input id=ctok type=password autocomplete=off spellcheck=false placeholder="sk-ant-…"></label><button class="btn primary" data-a=claudetoken>Save the token</button></li></ol><small>It stays on this computer and in the isolated machine, and only Claude reads it: the agents cannot. Remove it here at any time.</small></div>`};
+const danus=()=>{const d=S.danus,j=S.jobs.danus?.running,r=S.danus_run||{};return`<h1>Prove new facts</h1><p class=sub>A team of AI agents searches for new proofs, using the open-source system Danus. It is the heaviest use of your subscription, so it runs only when you press Start.</p>${d.error?`<div class=err>${e(d.error)}</div>`:''}${d.login?`<section class=panel><div class=note><b>Sign in to ChatGPT to start proving</b><br>Open <a href="${e(d.login.url)}" target=_blank rel="noopener noreferrer">${e(d.login.url)}</a> and enter:<div class=code>${e(d.login.code)}</div></div></section>`:''}${d.ready?runStatus(r)+(r.active?'':runForm())+`<section class=panel><div class=row><div><b>Installed</b><small>${d.engine==='claude'?(d.mode==='native'?'Runs on Claude, directly on this Mac, with no shell.':'Runs on Claude in an isolated '+e(d.backend||'machine')+', with no shell.'):d.mode==='native'?'Runs directly on this Mac, inside the Codex sandbox.':'Runs in an isolated '+e(d.backend||'machine')+'.'}</small>${engineChoice(d)}</div><div class=actions>${d.can_native?`<button class=btn data-a=danusmode ${j||r.active?'disabled':''}>${d.mode==='native'?'Use an isolated machine':'Run directly on this Mac'}</button>`:''}<button class="btn danger" data-a=danusremove ${j||r.active?'disabled':''}>Remove the prover</button></div></div>${claudeConnect(d)}${d.isolated_installed?`<div class=row><div><b>Isolated machine</b><small>Still on this Mac, and can use about 8 GB.</small></div><button class="btn danger" data-a=danusremoveiso ${j||r.active?'disabled':''}>Remove it</button></div>`:''}</section>`:`<section class=panel>${d.unavailable?`<div class=note>${e(d.unavailable)}</div>${engineChoice(d)}`:j?`<div class=row><div><b>${e(d.step||'Installing')}</b><small>You can keep using your computer.</small></div><span class=pill>In progress</span></div>`:`<p>The first installation takes several minutes.</p>${engineChoice(d)}${modeChoice(d)}${claudeConnect(d)}<button class="btn primary" data-a=danus>Set up proving</button>`}</section>`}`};
 const size=n=>n>=1048576?(n/1048576).toFixed(1)+' MB':n?Math.max(1,Math.round(n/1024))+' KB':'0 KB';
 const longDate=t=>t?new Date(t*1000).toLocaleDateString([],{day:'numeric',month:'short',year:'numeric'}):'';
 const backup=()=>{const b=S.backup,s=b.settings,j=S.jobs.backup;BD=BD||{...s};const busy=j?.running||b.current;const fails=b.projects.filter(p=>p.error).length;const next=b.projects.map(p=>p.next_at).filter(Boolean).sort((x,y)=>x-y)[0];
@@ -6542,13 +6700,13 @@ const backup=()=>{const b=S.backup,s=b.settings,j=S.jobs.backup;BD=BD||{...s};co
 // The page is drawn again every few seconds: a section the user opened stays open (each details element with data-keep is remembered).
 const OPEN=new Set();document.addEventListener('toggle',ev=>{const d=ev.target;if(d?.dataset?.keep){if(d.open)OPEN.add(d.dataset.keep);else OPEN.delete(d.dataset.keep)}},true);
 const render=()=>{if(pressing)return;const a=document.activeElement;if(a&&['INPUT','SELECT','TEXTAREA'].includes(a.tagName)&&view!=='home')return;for(const b of document.querySelectorAll('nav button')){b.classList.toggle('on',b.dataset.v===view);b.setAttribute('aria-current',b.dataset.v===view?'page':'false')}document.getElementById('ver').innerHTML=versionBox();const nd=document.getElementById('navdot');if(nd){nd.className=S.running&&S.allowed&&!S.stopping?'on':S.running?'hold':'';nd.title=S.running?(S.allowed?'Working':'On hold'):'Not running'}const m=document.getElementById('m');const sc=m.querySelector('.log')?.scrollTop;m.innerHTML=topbar()+(msg?`<div class=err role=alert>${e(msg)}</div>`:'')+{home,work,limits,danus,backup,account}[view]();if(sc)m.querySelector('.log').scrollTop=sc};
-document.addEventListener('click',ev=>{const b=ev.target.closest('button');if(!b)return;if(b.dataset.v||b.dataset.go){if(['work','limits'].includes(view)&&dirty()&&!confirm('Discard your unsaved changes?'))return;view=b.dataset.v||b.dataset.go;history.replaceState(null,'','#'+view);msg='';draft={...S.limits};MD=null;MO={};BD=null;return render()}if(b.dataset.pswitch){const q=S.projects.find(p=>p.id===+b.dataset.pswitch);return call('/api/project/pause',{project_id:q.id,paused:!q.paused})}if(b.dataset.tool)return call('/api/tool/'+b.dataset.tool,{tool:b.dataset.n});if(b.dataset.use)return call('/api/limits',{}).then(()=>call('/api/start',{provider:b.dataset.use}));const x=b.dataset.a;if(x==='start')call('/api/start',{provider:S.provider});if(x==='stop'){S.stopping=true;render();call('/api/stop')}if(x==='disconnect'&&confirm('Disconnect this computer?'))call('/api/disconnect');if(x==='connect'&&!connecting){CF={url:document.getElementById('url').value,key:document.getElementById('key').value};connecting=true;connectErr='';render();call('/api/connect',CF).then(()=>{connecting=false;if(msg){connectErr=msg;msg=''}else{CF={};connectErr=''}render();document.getElementById('cerr')?.scrollIntoView({block:'center'})})}if(x==='save')saveAll();if(x==='discard'){draft={...S.limits};MD=null;MO={};render()}if(x==='updatecheck'){checking=true;render();call('/api/update/check').finally(()=>{checking=false;render()})}if(x==='updateapply'&&confirm('Install version '+S.update.latest+' now? The client restarts.')){updating=true;render();call('/api/update/apply').finally(()=>{setTimeout(()=>{updating=false;load()},2500)})}if(x==='backupnow')call('/api/backup/run');if(x==='backupopen')call('/api/backup/open');if(x==='backupsave'){document.activeElement?.blur();call('/api/backup/settings',BD).then(()=>{if(!msg){BD=null;render()}})}if(x==='danus'){if(S.danus.engine==='claude'&&!S.danus.claude_accepted){if(!confirm(CLAUDE_WARNING))return;call('/api/danus/engine',{engine:'claude',accept:true}).then(()=>{if(!msg)call('/api/danus/setup')})}else call('/api/danus/setup')}if(x==='danusmode'){const m=S.danus.mode==='native'?'isolated':'native';if(m==='isolated'||confirm(NATIVE_WARNING))call('/api/danus/mode',{mode:m,accept:m==='native'})}if(x==='danusremoveiso'&&confirm('Remove the isolated machine and free its disk space?'))call('/api/danus/remove',{mode:'isolated'});if(x==='danusstop'&&confirm('Stop the proof search now? Its facts so far are kept.'))call('/api/danus/stop');if(x==='danusrun'){document.activeElement?.blur();const g=R.goal||'',b={project_id:R.project_id,prompt:R.prompt,minutes:R.minutes,stop_session:R.stop_session,stop_weekly:R.stop_weekly,on_limit:R.on_limit,workers:R.workers,finish_round:!!R.finish_round,task_id:g[0]==='t'?+g.slice(1):null,question_id:g[0]==='q'?+g.slice(1):null};if(R.on_limit==='resume'&&!R.minutes&&!confirm('This run continues after every reset until you stop it. Start it?'))return;call('/api/danus/run',b).then(()=>{if(!msg)O={}})}if(x==='danusremove'&&confirm('Remove the prover and its isolated machine?'))call('/api/danus/remove');if(x==='useadvice'){const a=danusAdvice(O[R.project_id]||{},R.goal,S.danus.engine);R.workers=a.workers;R.minutes=a.minutes;render()}});
+document.addEventListener('click',ev=>{const b=ev.target.closest('button');if(!b)return;if(b.dataset.v||b.dataset.go){if(['work','limits'].includes(view)&&dirty()&&!confirm('Discard your unsaved changes?'))return;view=b.dataset.v||b.dataset.go;history.replaceState(null,'','#'+view);msg='';draft={...S.limits};MD=null;MO={};BD=null;return render()}if(b.dataset.pswitch){const q=S.projects.find(p=>p.id===+b.dataset.pswitch);return call('/api/project/pause',{project_id:q.id,paused:!q.paused})}if(b.dataset.tool)return call('/api/tool/'+b.dataset.tool,{tool:b.dataset.n});if(b.dataset.use)return call('/api/limits',{}).then(()=>call('/api/start',{provider:b.dataset.use}));const x=b.dataset.a;if(x==='start')call('/api/start',{provider:S.provider});if(x==='stop'){S.stopping=true;render();call('/api/stop')}if(x==='disconnect'&&confirm('Disconnect this computer?'))call('/api/disconnect');if(x==='connect'&&!connecting){CF={url:document.getElementById('url').value,key:document.getElementById('key').value};connecting=true;connectErr='';render();call('/api/connect',CF).then(()=>{connecting=false;if(msg){connectErr=msg;msg=''}else{CF={};connectErr=''}render();document.getElementById('cerr')?.scrollIntoView({block:'center'})})}if(x==='save')saveAll();if(x==='discard'){draft={...S.limits};MD=null;MO={};render()}if(x==='updatecheck'){checking=true;render();call('/api/update/check').finally(()=>{checking=false;render()})}if(x==='updateapply'&&confirm('Install version '+S.update.latest+' now? The client restarts.')){updating=true;render();call('/api/update/apply').finally(()=>{setTimeout(()=>{updating=false;load()},2500)})}if(x==='backupnow')call('/api/backup/run');if(x==='backupopen')call('/api/backup/open');if(x==='backupsave'){document.activeElement?.blur();call('/api/backup/settings',BD).then(()=>{if(!msg){BD=null;render()}})}if(x==='danus'){if(S.danus.engine==='claude'&&!S.danus.claude_ready){if(S.danus.mode!=='native'){msg='Connect Claude to the isolated machine first: create a token and paste it above.';return render()}if(!confirm(CLAUDE_WARNING))return;call('/api/danus/engine',{engine:'claude',accept:true}).then(()=>{if(!msg)call('/api/danus/setup')})}else call('/api/danus/setup')}if(x==='claudetokenterm')call('/api/danus/claude-setup-token');if(x==='claudetoken'){const i=document.getElementById('ctok'),v=i?.value||'';if(i)i.value='';call('/api/danus/claude-token',{token:v}).then(()=>{if(!msg)CTR=0;render()})}if(x==='claudetokenreplace'){CTR=1;render()}if(x==='claudetokenremove'&&confirm('Remove the Claude token from this computer? Proof searches with Claude in the isolated machine cannot start until you connect Claude again.'))call('/api/danus/claude-token',{remove:true});if(x==='danusmode'){const m=S.danus.mode==='native'?'isolated':'native';if(m==='isolated'||confirm(NATIVE_WARNING))call('/api/danus/mode',{mode:m,accept:m==='native'})}if(x==='danusremoveiso'&&confirm('Remove the isolated machine and free its disk space?'))call('/api/danus/remove',{mode:'isolated'});if(x==='danusstop'&&confirm('Stop the proof search now? Its facts so far are kept.'))call('/api/danus/stop');if(x==='danusrun'){document.activeElement?.blur();const g=R.goal||'',b={project_id:R.project_id,prompt:R.prompt,minutes:R.minutes,stop_session:R.stop_session,stop_weekly:R.stop_weekly,on_limit:R.on_limit,workers:R.workers,finish_round:!!R.finish_round,task_id:g[0]==='t'?+g.slice(1):null,question_id:g[0]==='q'?+g.slice(1):null};if(R.on_limit==='resume'&&!R.minutes&&!confirm('This run continues after every reset until you stop it. Start it?'))return;call('/api/danus/run',b).then(()=>{if(!msg)O={}})}if(x==='danusremove'&&confirm('Remove the prover and its isolated machine?'))call('/api/danus/remove');if(x==='useadvice'){const a=danusAdvice(O[R.project_id]||{},R.goal,S.danus.engine);R.workers=a.workers;R.minutes=a.minutes;render()}});
 document.addEventListener('pointerdown',()=>{pressing=true});for(const n of ['pointerup','pointercancel'])document.addEventListener(n,()=>setTimeout(()=>{pressing=false},0));document.addEventListener('input',ev=>{const t=ev.target;if(t.dataset.c){CF[t.dataset.c]=t.value;connectErr=''}if(t.dataset.b&&BD){const k=t.dataset.b;BD[k]=k==='enabled'?t.checked:k==='folder'?t.value:+t.value;if(t.type==='checkbox'||t.tagName==='SELECT')t.blur()}if(t.dataset.l){draft[t.dataset.l]=t.type==='text'?t.value:+t.value;if(t.type==='range'){t.closest('label').firstChild.textContent=t.closest('label').firstChild.textContent.replace(/\d+%/,t.value+'%')}refreshBar()}if(t.dataset.k){draft.kinds=[...document.querySelectorAll('[data-k]')].filter(x=>x.checked).map(x=>x.dataset.k);t.blur();render()}if('danus'in t.dataset)draft.danus_enabled=t.checked;if(t.dataset.r&&R){const k=t.dataset.r;R[k]=k==='finish_round'?(t.checked?1:0):['goal','prompt','on_limit'].includes(k)?t.value:+t.value;if(['workers','minutes','on_limit','finish_round','stop_session','stop_weekly'].includes(k)&&R.preset!=='custom'){R.preset='custom';OPEN.add('danus-advanced');document.querySelectorAll('[data-rp]').forEach(x=>{x.checked=false;x.closest('.preset')?.classList.remove('on')})}if(k==='goal'&&R.preset!=='custom'){applyChoice(R.preset);t.blur();render()}if(k==='project_id'){R.goal='';t.blur();options();render()}const set=(i,v)=>{const x=document.getElementById(i);if(x)x.textContent=v};if(k==='workers')set('rw',t.value);if(k==='stop_session')set('rs',t.value);if(k==='stop_weekly')set('rk',t.value);const n=document.getElementById('runsum');if(n)n.innerHTML=runSummary(R.minutes?fmtMin(R.minutes):'no time limit');const ad=document.getElementById('adv');if(ad)ad.innerHTML=adviceBox()}});
 document.addEventListener('change',ev=>{const t=ev.target,d=t.dataset||{};if(d.rp&&R){applyChoice(d.rp);t.blur();render();return}if(d.pk){draft.procedures={...(draft.procedures||{}),[d.pk]:t.checked};t.blur();render()}if('autop'in d){draft.auto_procedures=t.checked;t.blur();render()}
  if(d.preset&&d.preset!=='custom'){Object.assign(draft,PRESETS[d.preset][2]);t.blur();render()}if(d.preset==='custom'){t.blur();document.querySelector('[data-l=tasks_per_day]')?.focus()}
  if('hall'in d){draft.hours=t.checked?'':'9-18';t.blur();render()}if(d.h!==undefined){const v=[...document.querySelectorAll('[data-h]')].map(x=>x.value);draft.hours=v[0]===v[1]?'':v.join('-');t.blur();render()}
  if(d.l&&t.type==='number'){t.blur();render()}});
-async function saveAll(){document.activeElement?.blur();const{paused,...rest}=draft;await call('/api/limits',rest);if(msg)return;if(MD&&Object.keys(MD).length){const p=modelTool(),{danus,...edits}=MD;await call('/api/models',{provider:p,choices:{...(S.models.choices[p]||{}),...edits},...(danus===undefined?{}:{danus})});if(msg)return}draft={...S.limits};MD=null;MO={};render()}document.addEventListener('click',ev=>{if(ev.target.closest('button')?.dataset.a==='leansetup'&&confirm('Download Lean and Mathlib? This uses about '+(S.lean?.min_free_gb||10)+' GB of disk space.'))call('/api/lean/setup')});document.addEventListener('click',ev=>{const x=ev.target.closest('button')?.dataset.mp;if(x){if(MD&&Object.keys(MD).length&&!confirm('Discard the model changes not saved yet?'))return;MP=x;MD=null;MO={};render()}});document.addEventListener('input',ev=>{const k=ev.target.dataset?.md;if(k)MD={...(MD||{}),[k]:ev.target.value}});document.addEventListener('change',ev=>{const ms=ev.target.dataset?.msel;if(ms){const val=ev.target.value;ev.target.blur();if(val==='__other'){MO={...MO,[ms]:1};MD={...(MD||{}),[ms]:''}}else MD={...(MD||{}),[ms]:val};return render()}const en=ev.target.dataset?.dengine;if(en){ev.target.blur();if(en==='claude'&&!confirm(CLAUDE_WARNING))return load();return call('/api/danus/engine',{engine:en,accept:en==='claude'})}const dm=ev.target.dataset?.dmode;if(dm){ev.target.blur();if(dm==='native'&&!confirm(NATIVE_WARNING))return load();return call('/api/danus/mode',{mode:dm,accept:dm==='native'})}const b=ev.target.dataset?.billing;if(!b)return;ev.target.blur();const[bt,bv]=b.split(':'),bn=bt==='claude'?'Claude':'ChatGPT';if(bv==='api'&&!confirm(`Allow a paid ${bn} API key? The AI provider will charge each use of ${bn} to that key. The other AI keeps its own choice.`))return load();call('/api/limits',{ai_billing:{[bt]:bv}}).then(()=>{if(!msg)draft={...S.limits}})});
+async function saveAll(){document.activeElement?.blur();const{paused,...rest}=draft;await call('/api/limits',rest);if(msg)return;if(MD&&Object.keys(MD).length){const p=modelTool(),{danus,...edits}=MD;await call('/api/models',{provider:p,choices:{...(S.models.choices[p]||{}),...edits},...(danus===undefined?{}:{danus})});if(msg)return}draft={...S.limits};MD=null;MO={};render()}document.addEventListener('click',ev=>{if(ev.target.closest('button')?.dataset.a==='leansetup'&&confirm('Download Lean and Mathlib? This uses about '+(S.lean?.min_free_gb||10)+' GB of disk space.'))call('/api/lean/setup')});document.addEventListener('click',ev=>{const x=ev.target.closest('button')?.dataset.mp;if(x){if(MD&&Object.keys(MD).length&&!confirm('Discard the model changes not saved yet?'))return;MP=x;MD=null;MO={};render()}});document.addEventListener('input',ev=>{const k=ev.target.dataset?.md;if(k)MD={...(MD||{}),[k]:ev.target.value}});document.addEventListener('change',ev=>{const ms=ev.target.dataset?.msel;if(ms){const val=ev.target.value;ev.target.blur();if(val==='__other'){MO={...MO,[ms]:1};MD={...(MD||{}),[ms]:''}}else MD={...(MD||{}),[ms]:val};return render()}const en=ev.target.dataset?.dengine;if(en){ev.target.blur();const here=en==='claude'&&S.danus.mode==='native'&&!S.danus.native_accepted_at;if(here&&!confirm(CLAUDE_WARNING))return load();return call('/api/danus/engine',{engine:en,accept:here})}const dm=ev.target.dataset?.dmode;if(dm){ev.target.blur();if(dm==='native'&&!confirm(S.danus.engine==='claude'?CLAUDE_WARNING:NATIVE_WARNING))return load();return call('/api/danus/mode',{mode:dm,accept:dm==='native'})}const b=ev.target.dataset?.billing;if(!b)return;ev.target.blur();const[bt,bv]=b.split(':'),bn=bt==='claude'?'Claude':'ChatGPT';if(bv==='api'&&!confirm(`Allow a paid ${bn} API key? The AI provider will charge each use of ${bn} to that key. The other AI keeps its own choice.`))return load();call('/api/limits',{ai_billing:{[bt]:bv}}).then(()=>{if(!msg)draft={...S.limits}})});
 load();setInterval(()=>{if(!document.hidden)load()},3000);
 </script></body></html>
 '''
