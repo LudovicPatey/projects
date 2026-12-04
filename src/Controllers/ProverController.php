@@ -29,7 +29,7 @@ final class ProverController
     public const AUDIT_EVERY = 4 * 3600;  // the lead's macro audit, recorded as a checkpoint (after Pharos)
     public const ROUTE_STATUSES = ['primary', 'secondary', 'parked', 'dead', 'untried'];
     public const ROUTE_PROGRESS = ['substantial', 'modest', 'none', 'untested'];
-    public const ROUTE_ORIGINS = ['expert', 'literature', 'lead'];
+    public const ROUTE_ORIGINS = ['expert', 'team', 'literature', 'lead'];
 
     // ----- campaigns -----
 
@@ -158,7 +158,13 @@ final class ProverController
         $model = $x['ai_model'];
         $sid = $c['strategy_id'] ? (int)$c['strategy_id'] : null;
         if ($c['question_id']) {
-            $board = $routes ? "\n\n**Routes**\n\n" . implode("\n", array_map(fn($x) => "- **{$x['name']}** ({$x['status']}, progress: {$x['progress']}): {$x['mechanism']}"
+            // A route that develops a team strategy names it: only a live strategy of the question, never the prover's own.
+            $team = array_column(self::teamStrategies($c), 'title', 'id');
+            foreach ($routes as &$route) if (($route['strategy'] ?? null) !== null && !isset($team[$route['strategy']])) $route['strategy'] = null;
+            unset($route);
+            $g['routes'] = $routes;
+            $follows = QuestionController::follows(array_map(fn($x) => ['id' => $x['strategy'], 'route' => $x['status']], array_filter($routes, fn($x) => ($x['strategy'] ?? null) !== null)), (int)$c['question_id'], (int)$sid);
+            $board = $routes ? "\n\n**Routes**\n\n" . implode("\n", array_map(fn($x) => "- **{$x['name']}** ({$x['status']}, progress: {$x['progress']}" . (($x['strategy'] ?? null) !== null ? ", from the team's strategy “{$team[$x['strategy']]}”" : '') . "): {$x['mechanism']}"
                 . ($x['frontier'] !== '' ? " Frontier: {$x['frontier']}" : '') . ($x['obstruction'] !== '' ? " Obstruction: {$x['obstruction']}" : ''), $routes)) : '';
             $cpIn = $r->input('checkpoint');
             $audit = is_array($cpIn) && ($cpIn['write'] ?? false) === true && trim((string)($cpIn['verdict'] ?? '')) !== ''
@@ -166,17 +172,18 @@ final class ProverController
             $html = Sanitizer::clean(Sanitizer::textToHtml("**State of the search**\n\n{$g['summary']}{$audit}\n\n{$g['elaboration']}{$board}\n\n**Guidance**\n\n{$g['guidance']}\n\n**Lanes**\n\n"
                 . implode("\n", array_map(fn($l) => "- **{$l['title']}**: {$l['task']}", $lanes)), (int)$c['project_id']))['html'];
             $stamp = Provenance::stamp($model, $r->input('generation_seconds'));
-            Db::tx(function () use (&$sid, $c, $html, $model, $stamp) {
+            Db::tx(function () use (&$sid, $c, $html, $model, $stamp, $follows) {
                 $now = Db::now();
                 $s = $sid ? Db::one('SELECT * FROM proof_strategies WHERE id = ? AND deleted_at IS NULL', [$sid]) : null;
                 if (!$s) {
                     $sid = Db::insert('proof_strategies', ['project_id' => $c['project_id'], 'question_id' => $c['question_id'], 'title' => 'Proof search with the native prover', 'status' => 'active',
                         'current_revision' => 1, 'created_by' => Auth::id(), 'created_at' => $now, 'updated_at' => $now]);
-                    QuestionController::revision($sid, 1, 'Proof search with the native prover', 'active', $html, 'First state of the search', $model, $stamp);
+                    QuestionController::revision($sid, 1, 'Proof search with the native prover', 'active', $html, 'First state of the search', $model, $stamp, $follows);
                     Activity::touch((int)$c['project_id'], 'strategy', $sid, 'created');
-                } elseif ((string)Db::value('SELECT body_html FROM strategy_revisions WHERE strategy_id = ? AND revision_no = ?', [$sid, $s['current_revision']]) !== $html) {
+                } elseif (($cur = Db::one('SELECT body_html, follows_json FROM strategy_revisions WHERE strategy_id = ? AND revision_no = ?', [$sid, $s['current_revision']]))
+                          && ((string)$cur['body_html'] !== $html || $cur['follows_json'] !== ($follows ? json_encode($follows) : null))) {
                     $no = (int)$s['current_revision'] + 1;
-                    QuestionController::revision($sid, $no, $s['title'], $s['status'], $html, 'New state of the search', $model, $stamp);
+                    QuestionController::revision($sid, $no, $s['title'], $s['status'], $html, 'New state of the search', $model, $stamp, $follows);
                     Db::update('proof_strategies', ['current_revision' => $no, 'updated_at' => $now], 'id = :id', ['id' => $sid]);
                     Activity::touch((int)$c['project_id'], 'strategy', $sid, 'updated');
                 }
@@ -368,7 +375,9 @@ final class ProverController
             $out[] = ['name' => $text($x, 'name', 200), 'mechanism' => $text($x, 'mechanism', 4000), 'origin' => $pick('origin', self::ROUTE_ORIGINS, 'lead'),
                 'status' => $pick('status', self::ROUTE_STATUSES, 'untried'), 'progress' => $pick('progress', self::ROUTE_PROGRESS, 'untested'),
                 'evidence' => $text($x, 'evidence', 4000), 'frontier' => $text($x, 'frontier', 4000), 'obstruction' => $text($x, 'obstruction', 4000), 'revisit' => $text($x, 'revisit', 2000),
-                'lanes' => array_values(array_unique(array_filter(array_map('intval', is_array($x['lanes'] ?? null) ? $x['lanes'] : []), fn($i) => $i >= 0 && $i < $lanes)))];
+                'lanes' => array_values(array_unique(array_filter(array_map('intval', is_array($x['lanes'] ?? null) ? $x['lanes'] : []), fn($i) => $i >= 0 && $i < $lanes))),
+                // The team's strategy the route develops, if any: checked against the question in lead().
+                'strategy' => is_numeric($x['strategy'] ?? null) && (int)$x['strategy'] > 0 ? (int)$x['strategy'] : null];
         }
         return $out;
     }
@@ -379,6 +388,15 @@ final class ProverController
         $x = Db::one('SELECT id, round_id, trigger_text, body_json, ai_model, created_at FROM prover_checkpoints WHERE campaign_id = ? ORDER BY id DESC LIMIT 1', [$cid]);
         if (!$x) return null;
         return ['id' => (int)$x['id'], 'trigger' => $x['trigger_text'], 'model' => $x['ai_model'], 'at' => $x['created_at']] + (json_decode((string)$x['body_json'], true) ?: []);
+    }
+
+    /** The strategies of the campaign's question that the team wrote: everything but the campaign's own, which the lead writes. */
+    private static function teamStrategies(array $c): array
+    {
+        if (!$c['question_id']) return [];
+        $rows = Db::all('SELECT s.id, s.title, s.status, v.body_html FROM proof_strategies s JOIN strategy_revisions v ON v.strategy_id = s.id AND v.revision_no = s.current_revision
+                         WHERE s.question_id = ? AND s.deleted_at IS NULL AND s.id <> ? ORDER BY s.id', [$c['question_id'], (int)$c['strategy_id']]);
+        return array_map(fn($x) => ['id' => (int)$x['id'], 'title' => $x['title'], 'status' => $x['status'], 'body' => mb_substr(Sanitizer::toText((string)$x['body_html']), 0, 4000)], $rows);
     }
 
     private static function guidance(array $c): array
@@ -394,7 +412,7 @@ final class ProverController
             'status' => $c['status'], 'lead_mode' => $c['lead_mode'] ?? 'periodic', 'strategy_id' => $c['strategy_id'] ? (int)$c['strategy_id'] : null, 'lead_at' => $c['lead_at'], 'created_at' => $c['created_at'],
             'guidance' => $g ?: null, 'checkpoint' => $cp = self::checkpoint((int)$c['id']), 'checkpoints' => (int)Db::value('SELECT COUNT(*) FROM prover_checkpoints WHERE campaign_id = ?', [$c['id']]),
             // The macro audit is due when no checkpoint is recorded since the lead started, or the latest is four hours old.
-            'audit_due' => $g !== [] && (!$cp || strtotime((string)$cp['at']) < time() - self::AUDIT_EVERY), 'rounds' => (int)$stats['rounds'], 'running' => (int)$stats['running'], 'seconds' => (int)$stats['seconds'], 'facts' => (int)$stats['facts'], 'rejected' => (int)$stats['rejected']];
+            'audit_due' => $g !== [] && (!$cp || strtotime((string)$cp['at']) < time() - self::AUDIT_EVERY), 'team_strategies' => self::teamStrategies($c), 'rounds' => (int)$stats['rounds'], 'running' => (int)$stats['running'], 'seconds' => (int)$stats['seconds'], 'facts' => (int)$stats['facts'], 'rejected' => (int)$stats['rejected']];
     }
 
     private static function ints(array $row, array $keys): array

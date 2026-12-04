@@ -154,11 +154,12 @@ final class QuestionController
         self::guardResult($status, null, self::HUMAN_ONLY_STRATEGY, 'mark a strategy as successful');
         $model = Provenance::agentModel($r);
         $stamp = Provenance::stamp($model, $r->input('generation_seconds'));
-        $sid = Db::tx(function () use ($q, $pid, $title, $body, $status, $model, $stamp, $r) {
+        $follows = Auth::isAi() ? self::follows($r->input('follows'), (int)$q['id'], 0) : null;
+        $sid = Db::tx(function () use ($q, $pid, $title, $body, $status, $model, $stamp, $r, $follows) {
             $now = Db::now();
             $sid = Db::insert('proof_strategies', ['project_id' => $pid, 'question_id' => $q['id'], 'title' => $title, 'status' => $status,
                 'current_revision' => 1, 'created_by' => Auth::id(), 'created_at' => $now, 'updated_at' => $now]);
-            self::revision($sid, 1, $title, $status, $body['html'], mb_substr($r->str('change_note'), 0, 500) ?: 'First version', $model, $stamp);
+            self::revision($sid, 1, $title, $status, $body['html'], mb_substr($r->str('change_note'), 0, 500) ?: 'First version', $model, $stamp, $follows);
             Activity::touch($pid, 'strategy', $sid, 'created');
             Notify::mentions($pid, 'strategy', $sid, $body['mentions'], self::strategyLink((int)$q['id'], $sid), $title);
             return $sid;
@@ -181,15 +182,17 @@ final class QuestionController
         self::guardResult($status, $s['status'], self::HUMAN_ONLY_STRATEGY, 'mark a strategy as successful');
         $body = self::strategyBody($r, $pid);
         $html = $body['html'] ?? $cur['body_html'];
-        if ($title === $s['title'] && $status === $s['status'] && $html === $cur['body_html']) {
+        // What a prover's strategy follows is the prover's to say: a person's edit, or an answer without it, keeps it.
+        $follows = Auth::isAi() && $r->input('follows') !== null ? self::follows($r->input('follows'), (int)$s['question_id'], (int)$s['id']) : self::followsOf($cur);
+        if ($title === $s['title'] && $status === $s['status'] && $html === $cur['body_html'] && $follows === self::followsOf($cur)) {
             Response::json(['id' => (int)$s['id'], 'question' => self::present(Access::question((int)$s['question_id']))]);
         }
         $model = Provenance::agentModel($r);
         $stamp = Provenance::stamp($model, $r->input('generation_seconds'));
         $note = mb_substr($r->str('change_note'), 0, 500) ?: self::describe($s, $title, $status, $html, $cur['body_html']);
-        Db::tx(function () use ($s, $pid, $title, $status, $html, $note, $model, $stamp, $body) {
+        Db::tx(function () use ($s, $pid, $title, $status, $html, $note, $model, $stamp, $body, $follows) {
             $no = (int)$s['current_revision'] + 1;
-            self::revision((int)$s['id'], $no, $title, $status, $html, $note, $model, $stamp);
+            self::revision((int)$s['id'], $no, $title, $status, $html, $note, $model, $stamp, $follows);
             Db::update('proof_strategies', ['title' => $title, 'status' => $status, 'current_revision' => $no, 'updated_at' => Db::now()], 'id = :id', ['id' => $s['id']]);
             Activity::touch($pid, 'strategy', (int)$s['id'], 'revision');
             if ($body !== null) Notify::mentions($pid, 'strategy', (int)$s['id'], $body['mentions'], self::strategyLink((int)$s['question_id'], (int)$s['id']), $title, null, false);
@@ -207,7 +210,7 @@ final class QuestionController
         if ((int)$old['revision_no'] === (int)$s['current_revision']) throw new HttpError(422, 'This is already the current revision.');
         Db::tx(function () use ($s, $old) {
             $no = (int)$s['current_revision'] + 1;
-            self::revision((int)$s['id'], $no, $old['title'], $old['status'], $old['body_html'], "Restored revision {$old['revision_no']}", null, ['ai_user_id' => null, 'ai_generation_ms' => null]);
+            self::revision((int)$s['id'], $no, $old['title'], $old['status'], $old['body_html'], "Restored revision {$old['revision_no']}", null, ['ai_user_id' => null, 'ai_generation_ms' => null], self::followsOf($old));
             Db::update('proof_strategies', ['title' => $old['title'], 'status' => $old['status'], 'current_revision' => $no, 'updated_at' => Db::now()], 'id = :id', ['id' => $s['id']]);
             Activity::touch((int)$s['project_id'], 'strategy', (int)$s['id'], 'revision');
         });
@@ -526,10 +529,10 @@ final class QuestionController
             $sid = (int)$s['id'];
             foreach (['id', 'question_id', 'current_revision', 'created_by'] as $k) $s[$k] = (int)$s[$k];
             $s['revisions'] = Db::all('SELECT r.id, r.revision_no, r.title, r.status, r.body_html, r.change_note, r.author_id, u.name AS author_name, u.kind AS author_kind,
-                                              r.ai_model, r.ai_user_id, au.name AS ai_user_name, r.ai_generation_ms, r.created_at
+                                              r.ai_model, r.ai_user_id, au.name AS ai_user_name, r.ai_generation_ms, r.follows_json, r.created_at
                                        FROM strategy_revisions r JOIN users u ON u.id = r.author_id LEFT JOIN users au ON au.id = r.ai_user_id
                                        WHERE r.strategy_id = ? ORDER BY r.revision_no DESC', [$sid]);
-            foreach ($s['revisions'] as &$rev) { $rev['revision_no'] = (int)$rev['revision_no']; $rev['body_text'] = Sanitizer::toText((string)$rev['body_html']); }
+            foreach ($s['revisions'] as &$rev) { $rev['revision_no'] = (int)$rev['revision_no']; $rev['body_text'] = Sanitizer::toText((string)$rev['body_html']); $rev['follows'] = self::followsOf($rev) ?? []; unset($rev['follows_json']); }
             unset($rev);
             $s['body_html'] = $s['revisions'][0]['body_html'] ?? '';
             $s['body_text'] = $s['revisions'][0]['body_text'] ?? '';
@@ -537,6 +540,22 @@ final class QuestionController
             $s['last_activity_id'] = Activity::latest($pid, 'strategy', $sid);
             $s['comment_count'] = (int)Db::value("SELECT COUNT(*) FROM comments WHERE target_type = 'strategy' AND target_id = ?", [$sid]);
             unset($s['deleted_at']);
+        }
+        unset($s);
+        // A prover's strategy names the team's strategies it follows; each of those shows the provers that follow it.
+        $byId = array_column($strategies, null, 'id');
+        $named = fn(array $f) => isset($byId[$f['id']]) ? ['id' => $f['id'], 'route' => $f['route'] ?? null, 'title' => $byId[$f['id']]['title'], 'status' => $byId[$f['id']]['status']] : null;
+        foreach ($strategies as &$s) {
+            foreach ($s['revisions'] as &$rev) $rev['follows'] = array_values(array_filter(array_map($named, $rev['follows'])));
+            unset($rev);
+            $s['follows'] = $s['revisions'][0]['follows'] ?? [];
+        }
+        unset($s);
+        foreach ($strategies as &$s) {
+            $s['followed_by'] = [];
+            foreach ($strategies as $o) foreach ($o['follows'] as $f) if ($f['id'] === $s['id']) {
+                $s['followed_by'][] = ['id' => $o['id'], 'title' => $o['title'], 'status' => $o['status'], 'route' => $f['route'], 'ai_model' => $o['revisions'][0]['ai_model'] ?? null, 'updated_at' => $o['updated_at']];
+            }
         }
         unset($s);
         $path = [];
@@ -589,10 +608,41 @@ final class QuestionController
 
     // ---------------------------------------------------------------------
 
-    public static function revision(int $sid, int $no, string $title, string $status, string $html, string $note, ?string $model, array $stamp): void
+    public static function revision(int $sid, int $no, string $title, string $status, string $html, string $note, ?string $model, array $stamp, ?array $follows = null): void
     {
         Db::insert('strategy_revisions', $stamp + ['strategy_id' => $sid, 'revision_no' => $no, 'title' => $title, 'status' => $status, 'body_html' => $html,
-            'change_note' => $note, 'author_id' => Auth::id(), 'ai_model' => $model, 'created_at' => Db::now()]);
+            'change_note' => $note, 'author_id' => Auth::id(), 'ai_model' => $model, 'follows_json' => $follows ? json_encode($follows) : null, 'created_at' => Db::now()]);
+    }
+
+    /** How a prover pursues a team strategy, best first: a strategy followed by two routes shows the more active one. */
+    public const FOLLOW_ROUTES = ['primary', 'secondary', 'untried', 'parked', 'dead'];
+
+    /**
+     * The team's strategies that a prover's strategy follows: ids, or {id, route} with the route's status on the prover's board.
+     * Only live strategies of the same question count, never the strategy itself; anything else is dropped, not refused, so
+     * that a prover's answer is never lost for a stale id. Null when nothing is followed.
+     */
+    public static function follows(mixed $raw, int $qid, int $self): ?array
+    {
+        if (!is_array($raw)) return null;
+        $live = array_map('intval', array_column(Db::all('SELECT id FROM proof_strategies WHERE question_id = ? AND deleted_at IS NULL', [$qid]), 'id'));
+        $out = [];
+        foreach (array_slice($raw, 0, 32) as $x) {
+            $id = is_array($x) ? (int)($x['id'] ?? 0) : (is_numeric($x) ? (int)$x : 0);
+            $route = is_array($x) && in_array($x['route'] ?? null, self::FOLLOW_ROUTES, true) ? $x['route'] : null;
+            if (!$id || $id === $self || !in_array($id, $live, true)) continue;
+            $rank = fn($r) => $r === null ? count(self::FOLLOW_ROUTES) : array_search($r, self::FOLLOW_ROUTES, true);
+            if (!isset($out[$id]) || $rank($route) < $rank($out[$id]['route'])) $out[$id] = ['id' => $id, 'route' => $route];
+        }
+        ksort($out);
+        return $out ? array_values($out) : null;
+    }
+
+    /** What a stored revision follows, as follows() returns it. */
+    private static function followsOf(array $rev): ?array
+    {
+        $x = json_decode((string)($rev['follows_json'] ?? ''), true);
+        return is_array($x) && $x ? $x : null;
     }
 
     private static function currentRevision(array $s): array

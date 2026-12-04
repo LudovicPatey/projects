@@ -257,7 +257,7 @@ export const ARTICLES = [
   },
   {
     slug: 'proof-strategies', category: 'project', title: 'Proof strategies', summary: 'Track each approach to a question and how it evolves.',
-    keywords: 'proof strategy strategies approach plan attempt idea blocked failed succeeded revision history version evolve timeline restore',
+    keywords: 'proof strategy strategies approach plan attempt idea blocked failed succeeded revision history version evolve timeline restore prover danus follows followed route',
     blocks: [
       p('Each question can have several **proof strategies**, the approaches being tried in parallel. A strategy has a name, a status, a description, comments, links, and a full history.'),
       live((c) => [
@@ -269,6 +269,10 @@ export const ARTICLES = [
       h('How a strategy evolves'),
       p('Click **Revise** to change it, and say what changed and why. Each change of name, status or text creates a **new version**. The **How it evolved** timeline shows who changed what, and when, with the AI model if any.'),
       list('**View** displays an earlier version.', '**Restore** brings it back as a new version, so nothing is lost.', 'If someone revised the strategy while you were editing, your save is refused instead of overwriting their work.'),
+      h('Strategies followed by a prover'),
+      p('A proof search writes its progress in a strategy of its own, such as **Proof search with the native prover** or **Proof search with Danus**. It reads the strategies the team wrote on the question, and when it develops one of them, both strategies say so:'),
+      list('the prover\'s strategy starts with **Follows the team\'s strategy** and the strategies it develops, each with how it pursues it: its main route, a secondary route, a route not tried yet, set aside or given up;', 'the team\'s strategy says **Followed by** and the prover\'s strategy, with when it last changed; closed, it shows a robot with the number of provers that follow it.'),
+      p('A prover never changes a strategy written by the team: its progress is only in its own. Revising the prover\'s strategy yourself keeps what it follows, until the next state of the search. An earlier version of the prover\'s strategy shows what it followed then.'),
       h('Status'),
       table(['Status', 'Meaning'], ['**Idea**', 'Proposed, not tried yet'], ['**Being tried**', 'Work in progress'], ['**Blocked**', 'Stuck on an obstacle'], ['**Succeeded**', 'It works. Only a human can set this'], ['**Failed**', 'It cannot work, or was shown not to'], ['**Abandoned**', 'No longer pursued']),
       p('In lists, a strategy\'s status is an icon (a bulb for an idea, a route while tried, a lock when blocked); point at it for its meaning, and at the date for its version.'),

@@ -127,3 +127,60 @@ test('the lead keeps a route board and records its audits as checkpoints', async
   const s = (await app.call(ann, 'GET', `/api/questions/${q2}`)).data.strategies[0];
   assert.ok(s, 'the strategy of the question shows the board');
 });
+
+// Asked on 4 December 2026: a member's strategy showed nothing when a prover pursued it, and the prover's strategy did not say whose
+// approach it was developing. The lead now sees the team's strategies, a route names the one it develops, and both strategies show it.
+test('a route that develops a team strategy shows on both strategies, which the prover never changes', async () => {
+  const q3 = (await app.call(ann, 'POST', `/api/projects/${pid}/questions`, { title: 'Is IHT provable in ACA_0^+?' })).data.id;
+  const mine = (await app.call(ann, 'POST', `/api/questions/${q3}/strategies`, { title: 'Milliken–Taylor route', body_html: '<p>Go through Milliken–Taylor.</p>', status: 'active' })).data.id;
+  const other = (await app.call(ann, 'POST', `/api/questions/${q3}/strategies`, { title: 'Coding route', body_html: '<p>Code it.</p>', status: 'idea' })).data.id;
+  const elsewhere = (await app.call(ann, 'POST', `/api/questions/${qid}/strategies`, { title: 'Elsewhere', status: 'idea' })).data.id;
+  const c3 = (await app.call(key, 'POST', `/api/projects/${pid}/prover/campaigns`, { question_id: q3 })).data.id;
+  let c = (await app.call(key, 'GET', `/api/prover/campaigns/${c3}`)).data;
+  assert.deepEqual(c.team_strategies.map((x) => [x.id, x.title, x.body]), [[mine, 'Milliken–Taylor route', 'Go through Milliken–Taylor.'], [other, 'Coding route', 'Code it.']], 'the lead sees the team\'s strategies with their ids');
+  const round = (await app.call(key, 'POST', `/api/prover/campaigns/${c3}/rounds`, { engine: 'claude', ai_model: 'claude-opus-5-5', client_name: 'mac' })).data.round;
+  const route = (name, status, strategy) => ({ name, mechanism: 'M.', origin: 'team', status, progress: 'modest', evidence: '', frontier: 'F.', obstruction: '', revisit: '', lanes: [0], strategy });
+  const ans = await app.call(key, 'POST', `/api/prover/rounds/${round.id}/lead`, { summary: 'Open.', guidance: 'Go.', lanes: [{ title: 'A', task: 'T.' }],
+    routes: [route('MT, parked variant', 'parked', mine), route('MT', 'primary', mine), route('Elsewhere', 'secondary', elsewhere), route('Unknown', 'secondary', 999999)] });
+  assert.equal(ans.status, 200, JSON.stringify(ans.data));
+  c = (await app.call(key, 'GET', `/api/prover/campaigns/${c3}`)).data;
+  assert.deepEqual(c.guidance.routes.map((x) => x.strategy), [mine, mine, null, null], 'only a strategy of this question is kept on a route');
+  assert.deepEqual(c.team_strategies.map((x) => x.id), [mine, other], 'the prover\'s own strategy is not one of the team\'s');
+  let q = (await app.call(ann, 'GET', `/api/questions/${q3}`)).data;
+  const by = (id) => q.strategies.find((s) => s.id === id);
+  const prover = by(ans.data.strategy_id);
+  assert.deepEqual(prover.follows.map((f) => [f.id, f.route, f.title]), [[mine, 'primary', 'Milliken–Taylor route']], 'the more active route counts');
+  assert.match(prover.body_text, /from the team's strategy “Milliken–Taylor route”/);
+  assert.deepEqual(by(mine).followed_by.map((f) => [f.id, f.route, f.title]), [[ans.data.strategy_id, 'primary', 'Proof search with the native prover']]);
+  assert.deepEqual(by(other).followed_by, []);
+  assert.equal(by(mine).current_revision, 1, 'the team\'s strategy is not changed');
+
+  // The next answer drops the route (a lead session answers several times in its round): only the prover's strategy changes.
+  const again = await app.call(key, 'POST', `/api/prover/rounds/${round.id}/lead`, { summary: 'Open.', guidance: 'Go.', lanes: [{ title: 'A', task: 'T.' }], routes: [route('Own', 'primary', null)] });
+  assert.equal(again.status, 200, JSON.stringify(again.data));
+  q = (await app.call(ann, 'GET', `/api/questions/${q3}`)).data;
+  assert.deepEqual(by(mine).followed_by, []); assert.equal(by(mine).current_revision, 1);
+  assert.deepEqual(by(ans.data.strategy_id).follows, []);
+  assert.deepEqual(by(ans.data.strategy_id).revisions.at(-1).follows.map((f) => f.id), [mine], 'the history keeps what an earlier version followed');
+});
+
+test('only an AI client says what a strategy follows; a person\'s edit keeps it', async () => {
+  const q4 = (await app.call(ann, 'POST', `/api/projects/${pid}/questions`, { title: 'Q4' })).data.id;
+  const team = (await app.call(ann, 'POST', `/api/questions/${q4}/strategies`, { title: 'Team', status: 'active' })).data.id;
+  const human = (await app.call(ann, 'POST', `/api/questions/${q4}/strategies`, { title: 'Human', status: 'idea', follows: [team] })).data.id;
+  const ai = (await app.call(key, 'POST', `/api/questions/${q4}/strategies`, { title: 'Proof search with Danus', body_text: 'State.', status: 'active', ai_model: 'gpt-6.2-sol', follows: [{ id: team }, { id: 123456 }] })).data.id;
+  let q = (await app.call(ann, 'GET', `/api/questions/${q4}`)).data;
+  const by = (id) => q.strategies.find((s) => s.id === id);
+  assert.deepEqual(by(human).follows, [], 'a person does not set it through the API');
+  assert.deepEqual(by(ai).follows.map((f) => [f.id, f.route]), [[team, null]]);
+  await app.call(ann, 'PATCH', `/api/strategies/${ai}`, { status: 'blocked' });
+  q = (await app.call(ann, 'GET', `/api/questions/${q4}`)).data;
+  assert.deepEqual(by(ai).follows.map((f) => f.id), [team], 'a person\'s edit keeps what it follows');
+  const same = await app.call(key, 'PATCH', `/api/strategies/${ai}`, { body_text: 'State.', follows: [{ id: team }], ai_model: 'gpt-6.2-sol' });
+  assert.equal(same.status, 200);
+  q = (await app.call(ann, 'GET', `/api/questions/${q4}`)).data;
+  assert.equal(by(ai).current_revision, 2, 'nothing changed, no new version');
+  await app.call(key, 'PATCH', `/api/strategies/${ai}`, { body_text: 'State.', follows: [], ai_model: 'gpt-6.2-sol' });
+  q = (await app.call(ann, 'GET', `/api/questions/${q4}`)).data;
+  assert.equal(by(ai).current_revision, 3); assert.deepEqual(by(team).followed_by, [], 'it no longer follows it');
+});

@@ -29,9 +29,14 @@ and fact graph and redesigns the main agent. Its first improvements are adapted 
 `third_party/pharos/README.md`):
 
 - **Route board.** The lead's answer has `routes`: every route ever considered, dead ones included, with its mechanism, origin
-  (expert, literature, lead), status (primary, secondary, parked, dead, untried), a progress grade (substantial, modest, none,
+  (expert, team, literature, lead), status (primary, secondary, parked, dead, untried), a progress grade (substantial, modest, none,
   untested) with its evidence, its frontier (the exact statement its next piece must deliver), obstruction, revisit condition and
   lanes. It is kept with the guidance; an answer without `routes` keeps the board as it was.
+- **The team's strategies.** The lead reads the strategies the members wrote on the question (`team_strategies`, with their
+  ids). A route that develops one has origin `team` and its id in `strategy`. The campaign's strategy then `follows` it, with the
+  route's status, and the team's strategy shows that the prover follows it. The prover never edits a team strategy. Danus does the
+  same: the team's strategies enter its memory as "team strategy N", the agents link their state to the ones they develop
+  (`links={"team_strategies": [N]}`, or by that name), and the shared "Proof search with Danus" follows them.
 - **Rules of the lead**, from Pharos's main-agent skills: materially different routes; a probe before a standing allocation;
   progress judged by new understanding, a genuinely simpler remaining problem or a key lemma reduced, not by the number of facts;
   a route abandoned only after a counterexample that resists repair or no movement on its central problem; lanes favour genuine

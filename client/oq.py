@@ -57,7 +57,7 @@ import webbrowser
 import zipfile
 import zlib
 
-VERSION = "1.26.5"
+VERSION = "1.26.6"
 # The oldest desktop app this engine runs in. Raise it, with the app's version, only when the app itself must change (main.js,
 # engine.js, or a module the packaged build lacks): its users then get the full installer instead of an engine update.
 MIN_SHELL_VERSION = "1.26.0"
@@ -3139,7 +3139,7 @@ for s in data.get("strategies") or []:
     if sid in own or (strategies.get(sid) or {}).get("h") == h:
         continue
     kind = "dead_end" if s["status"] in ("failed", "abandoned") else "direction"
-    gid = gm.append(kind, claim=s["title"] + " (a strategy of the team, " + s["status"] + ")", evidence=s["body"] or s["title"],
+    gid = gm.append(kind, claim=s["title"] + " (team strategy " + sid + ", " + s["status"] + ")", evidence=s["body"] or s["title"],
                     author="platform", verifiable=False, platform_strategy=s["id"])
     strategies[sid] = {"h": h, "gm": gid}
     out["strategies"] += 1
@@ -4810,25 +4810,26 @@ class DanusRun:
         e, g = latest("elaboration", "direction"), latest("master_guidance")
         if not e and not g:
             return
+        follows = danus_follows(graph, [e, g])
         # What they found against it since: a state that a later counterexample refutes must not stand alone.
         since = [r for r in own("counterexample", "dead_end", "obstacle") if e and str(r.get("timestamp_utc") or "") > str(e.get("timestamp_utc") or "")][-3:]
         body = "\n\n".join(x for x in [f"**State of the search**\n\n{e.get('claim') or ''}\n\n{e.get('evidence') or ''}" if e else "",
                                         "**Found since**\n\n" + "\n\n".join(f"{r.get('claim') or ''}" for r in since) if since else "",
                                         f"**Next steps**\n\n{g.get('claim') or ''}\n\n{g.get('evidence') or ''}" if g else ""] if x)[:20000]
         memo = danus_memo(name)
-        h = hashlib.sha256(body.encode("utf-8")).hexdigest()[:16]
+        h = hashlib.sha256((body + json.dumps(follows)).encode("utf-8")).hexdigest()[:16]
         if memo.get("strategy_hash") == h:
             return
         try:
             if memo.get("strategy"):
                 try:
-                    api.patch(f"/api/strategies/{memo['strategy']}", {"body_text": body, "ai_model": s["model"], "change_note": "New state of the proof search"})
+                    api.patch(f"/api/strategies/{memo['strategy']}", {"body_text": body, "ai_model": s["model"], "change_note": "New state of the proof search", "follows": follows})
                 except ApiError as err:
                     if err.status != 404:
                         raise
                     memo.pop("strategy")
             if not memo.get("strategy"):
-                memo["strategy"] = api.post(f"/api/questions/{int(qid)}/strategies", {"title": "Proof search with Danus", "body_text": body, "status": "active", "ai_model": s["model"]})["id"]
+                memo["strategy"] = api.post(f"/api/questions/{int(qid)}/strategies", {"title": "Proof search with Danus", "body_text": body, "status": "active", "ai_model": s["model"], "follows": follows})["id"]
             memo["strategy_hash"] = h
             danus_memo(name, memo)
         except ApiError as err:
@@ -4979,6 +4980,31 @@ class DanusRun:
         say(f"{time.strftime('%H:%M:%S')}  The proof search stopped at {reason.rstrip('. ')}. {len(facts)} new fact(s).")
 
 
+def danus_follows(graph, rows):
+    """The team strategies that the search's current state follows: those its notes link to (links.team_strategies, or the note of a
+    team strategy among their links) or name ("team strategy N"). Only strategies that were merged into this search count."""
+    try:
+        merged = (json.loads((graph / "platform_map.json").read_text(encoding="utf-8")).get("strategies") or {})
+    except (OSError, ValueError):
+        merged = {}
+    by_note = {str(v.get("gm")): int(k) for k, v in merged.items() if isinstance(v, dict) and v.get("gm") and str(k).isdigit()}
+    found = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        links = row.get("links") if isinstance(row.get("links"), dict) else {}
+        for x in links.get("team_strategies") or []:
+            if str(x).isdigit():
+                found.append(int(x))
+        for v in links.values():
+            for x in v if isinstance(v, list) else [v]:
+                if str(x) in by_note:
+                    found.append(by_note[str(x)])
+        found += [int(n) for n in re.findall(r"(?i)\bteam strategy (\d+)", f"{row.get('claim') or ''} {row.get('evidence') or ''}")]
+    known = {int(k) for k in merged if str(k).isdigit()}
+    return [{"id": i} for i in sorted(set(found)) if not known or i in known]
+
+
 def danus_question(s):
     """The open question a run works on, if any."""
     return s.get("question_id") or (s.get("source_id") if s.get("source_type") == "question" else None)
@@ -5024,7 +5050,9 @@ Before this run, the facts of the project were merged into this Danus project (a
 Those in the fact graph are established by the team: build on them, cite their fact_id, and do not prove them again.
 The others are in global memory as claims (kind conclusion, author platform): nobody has checked them yet. Do not build on one
 before it passes the verifier; when a claim matters to your subgoal, send it to the verifier with its id as source_id.
-The team's strategies are in global memory as directions, and the abandoned ones as dead ends."""
+The team's strategies are in global memory as directions, and the abandoned ones as dead ends, each named "team strategy N" (its id
+is also in platform_strategy). When an elaboration, direction or master_guidance of yours develops one of them, say so: add
+links={"team_strategies": [N]} to that gm_add. The team then sees on its strategy that this search follows it."""
 
 
 def clean_run(raw):
@@ -5162,7 +5190,9 @@ with its location. In "repair_hints", say what the worker must change, critical 
 # How the lead keeps the strategy: adapted from Pharos's main-agent skills (route-plans, assessing-genuine-mathematical-progress,
 # determining-when-to-abandon-a-proof-strategy, evaluating-all-proof-strategies-and-allocating-workers, checkpoint), Apache-2.0.
 PROVER_STRATEGY = """Your strategy lives on the route board ("routes"), one entry for every route ever considered, dead ones included:
-- name; "mechanism" in a paragraph; "origin": expert (the members' goal or notes), literature, or lead;
+- name; "mechanism" in a paragraph; "origin": expert (the members' goal or notes), team (one of the strategies the members wrote
+  on the question, given with their ids: put its id in "strategy", so that the strategy shows that you follow it; otherwise null),
+  literature, or lead;
 - "status": primary, secondary, parked (say in "revisit" what would bring it back), dead (say what killed it), or untried;
 - "frontier": the exact statement the next piece must deliver, with its hypotheses, so that a worker can resume the route;
 - "obstruction": the decisive obstacle; "evidence": what supports or weakens the route, with fact ids; "lanes": the lanes working on it.
@@ -5189,7 +5219,8 @@ It is a complete, fresh record, never a delta, and it cannot be changed later. O
 
 PROVER_LEAD = """You are the lead of the project's prover: you own the strategy and give the workers their lanes; you never create facts.
 Read lead.json: the problem, your previous guidance and route board, the latest checkpoint and whether an audit is due, the notes of the
-workers (findings, dead ends, verification outcomes), the usable facts and the activity of each lane. Step back from the local threads and
+workers (findings, dead ends, verification outcomes), the usable facts, the activity of each lane and the strategies the team wrote on the
+question ("team_strategies", which you may follow but never change). Step back from the local threads and
 control the whole search:
 1. Update the route board: every credible approach, parked and dead ones included, graded as below.
 2. Write "summary": the mathematical verdict in a few sentences. "elaboration": the state, citing fact ids for what is established and
@@ -5234,7 +5265,8 @@ work states this result: read it when you can find it, with web search. "verdict
 equivalent form, with the same hypotheses and base theory; "differs" if it states something different, such as ZFC for ZF; "not_found" if you could not find it or read it.
 In "explanation", quote briefly what the work states, and where (theorem number, page). You do not judge whether the result is true."""
 
-ROUTE_FIELDS = {"name": {"type": "string"}, "mechanism": {"type": "string"}, "origin": {"type": "string", "enum": ["expert", "literature", "lead"]},
+ROUTE_FIELDS = {"name": {"type": "string"}, "mechanism": {"type": "string"}, "origin": {"type": "string", "enum": ["expert", "team", "literature", "lead"]},
+                "strategy": {"type": ["integer", "null"]},
                 "status": {"type": "string", "enum": ["primary", "secondary", "parked", "dead", "untried"]},
                 "progress": {"type": "string", "enum": ["substantial", "modest", "none", "untested"]}, "evidence": {"type": "string"},
                 "frontier": {"type": "string"}, "obstruction": {"type": "string"}, "revisit": {"type": "string"}, "lanes": {"type": "array", "items": {"type": "integer"}}}
@@ -5596,6 +5628,15 @@ def worker_command(provider, gateway, workdir, model, web, role="worker"):
     return out + (["-"] if provider == "codex" else [])
 
 
+def team_strategies_text(strategies):
+    """The strategies the members wrote on the question, for the lead: it may follow them, never change them."""
+    if not strategies:
+        return ""
+    rows = [f"- Strategy {x['id']}: {x['title']} ({x['status']})" + (f"\n  {(x.get('body') or '')[:1500]}" if x.get("body") else "") for x in strategies]
+    return ("## Strategies of the team\n\nThe approaches the members wrote on the question. A route that develops one has origin \"team\" "
+            "and that strategy's id in \"strategy\". You read them; you never change them.\n\n" + "\n".join(rows))
+
+
 def prover_problem(campaign, toolbox, round_):
     g = campaign.get("guidance") or {}
     lane = round_.get("lane_task")
@@ -5603,6 +5644,7 @@ def prover_problem(campaign, toolbox, round_):
              f"Question: {toolbox.question}" if getattr(toolbox, "question", None) else "",
              danus_notation(toolbox.notation and [{"symbol": e["symbol"], "meaning": e["meaning"], "note": e.get("note")} for e in toolbox.notation]),
              f"## The lead's guidance\n\n{g.get('summary') or ''}\n\n{g.get('guidance') or ''}" if g else "## The lead's guidance\n\nNone yet: start from the problem.",
+             team_strategies_text(campaign.get("team_strategies")) if getattr(toolbox, "role", "") == "lead" else "",
              f"## Your lane: {lane['title']}\n\n{lane['task']}" if lane else "## Your lane\n\nFree: choose the most useful open direction."]
     return "\n\n".join(x for x in parts if x)
 
@@ -5626,7 +5668,8 @@ def prover_round(api, campaign, round_, opts):
             stats = api.get(f"/api/prover/campaigns/{campaign['id']}").get("recent_rounds") or []
             (workdir / "lead.json").write_text(json.dumps({"problem": prover_problem(campaign, box, {}), "previous": campaign.get("guidance"),
                                                            "checkpoint": campaign.get("checkpoint"), "audit_due": campaign.get("audit_due", False), "notes": box.notes[-300:],
-                                                           "usable_facts": usable, "rounds": stats[:60]}, ensure_ascii=False, indent=1), encoding="utf-8")
+                                                           "usable_facts": usable, "rounds": stats[:60], "team_strategies": campaign.get("team_strategies") or []},
+                                                          ensure_ascii=False, indent=1), encoding="utf-8")
             prompt = f"{SAFETY}\n\n" + PROVER_LEAD.format(lanes=max(1, opts.workers * 2), rules=PROVER_RULES, strategy=PROVER_STRATEGY) + "\n\nRead lead.json in the current folder to begin."
             answer, model, seconds = run_ai(opts.provider, prompt, PROVER_SCHEMAS["lead"], workdir, opts.model, True, opts.round_seconds)
             api.post(f"/api/prover/rounds/{round_['id']}/lead", {**answer, "generation_seconds": seconds})

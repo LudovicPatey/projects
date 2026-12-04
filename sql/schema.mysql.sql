@@ -750,6 +750,7 @@ CREATE TABLE IF NOT EXISTS strategy_revisions (
   ai_model VARCHAR(120) NULL,
   ai_user_id INT UNSIGNED NULL,
   ai_generation_ms INT UNSIGNED NULL,
+  follows_json TEXT NULL,                 -- [{"id": …, "route": …}]: the team's strategies of the question that this version of a prover's strategy follows
   created_at DATETIME NOT NULL,
   UNIQUE KEY uq_strategy_revision (strategy_id, revision_no),
   FOREIGN KEY (strategy_id) REFERENCES proof_strategies(id) ON DELETE CASCADE,

@@ -177,7 +177,7 @@ export const QuestionsView = {
           <a class="q-s-head" :href="strategyHref(s)" :aria-expanded="s.id === strategyId">
             <state-tag icon :status="s.status" :map="sStatus"/><b><math-text :text="s.title"/></b>
             <b v-if="unread.strategy?.[s.id]" class="ios-badge">{{ unread.strategy[s.id] }}</b>
-            <small :title="'Version ' + s.current_revision + ', updated ' + timeAgo(s.updated_at)"><template v-if="s.comment_count"><icon name="comment" :size="11"/> {{ s.comment_count }} · </template>{{ timeAgo(s.updated_at) }}</small><span class="q-chev" aria-hidden="true">›</span>
+            <small :title="'Version ' + s.current_revision + ', updated ' + timeAgo(s.updated_at)"><template v-if="s.followed_by?.length"><span :title="followedTitle(s)"><icon name="bot" :size="11"/> {{ s.followed_by.length }}</span> · </template><template v-if="s.comment_count"><icon name="comment" :size="11"/> {{ s.comment_count }} · </template>{{ timeAgo(s.updated_at) }}</small><span class="q-chev" aria-hidden="true">›</span>
           </a>
           <div v-if="s.id === strategyId" class="q-s-body">
             <div class="q-controls">
@@ -188,6 +188,12 @@ export const QuestionsView = {
               <button v-if="canDeleteStrategy" class="icon-btn" title="Delete this strategy" aria-label="Delete this strategy" @click="removeStrategy(s)"><icon name="trash" :size="16"/></button>
             </div>
             <div v-if="shownRevision" class="q-old"><span>Viewing version {{ shownRevision.revision_no }}: <b>{{ shownRevision.title }}</b> ({{ sStatus[shownRevision.status]?.label }})</span><button class="link-btn" @click="viewedRevision = null">Back to current</button></div>
+            <p v-if="(shownRevision || s).follows?.length" class="q-follow"><icon name="route" :size="14"/><span>{{ shownRevision ? 'This version followed' : 'Follows' }} the team's {{ (shownRevision || s).follows.length === 1 ? 'strategy' : 'strategies' }}
+              <template v-for="(f, i) in (shownRevision || s).follows" :key="f.id">{{ i ? (i === (shownRevision || s).follows.length - 1 ? ' and ' : ', ') : '' }}“<a :href="strategyHref({id: f.id})"><math-text :text="f.title"/></a>”<template v-if="f.route"> ({{ routeLabel(f.route) }})</template></template>.
+              The prover reads {{ (shownRevision || s).follows.length === 1 ? 'that strategy' : 'those strategies' }} and never changes them.</span></p>
+            <p v-if="s.followed_by?.length && !shownRevision" class="q-follow"><icon name="bot" :size="14"/><span>Followed by
+              <template v-for="(f, i) in s.followed_by" :key="f.id">{{ i ? (i === s.followed_by.length - 1 ? ' and ' : ', ') : '' }}“<a :href="strategyHref({id: f.id})"><math-text :text="f.title"/></a>” <span class="muted">({{ f.route ? routeLabel(f.route) + ', ' : '' }}updated {{ timeAgo(f.updated_at) }})</span></template>.
+              Its progress is written there; this strategy stays as its authors wrote it.</span></p>
             <rich-content v-if="(shownRevision || s).body_html" class="q-statement" :html="(shownRevision || s).body_html"/>
             <p v-else class="muted small">This strategy has no description.</p>
             <link-chips :links="s.links" @remove="removeLink"/>
@@ -269,6 +275,8 @@ export const QuestionsView = {
     link, timeAgo, fullDate, isClosed, unreadOf,
     progressOf(n) { return progress(n); },
     strategyHref(s) { return s.id === this.strategyId ? link('questions', this.id) : link('questions', this.id, { strategy: s.id }); },
+    routeLabel(r) { return { primary: 'its main route', secondary: 'a secondary route', untried: 'a route not tried yet', parked: 'a route set aside', dead: 'a route given up' }[r] || r; },
+    followedTitle(s) { return 'Followed by ' + s.followed_by.map((f) => f.title).join(', '); },
     toggle(id) { this.collapsed = this.collapsed.includes(id) ? this.collapsed.filter((x) => x !== id) : [...this.collapsed, id]; },
     async loadList() {
       const pid = this.pid;

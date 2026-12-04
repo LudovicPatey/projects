@@ -1129,6 +1129,9 @@ input:focus-visible, select:focus-visible, textarea:focus-visible { outline: non
 .q-chev { flex: none; color: var(--muted); font-size: 16px; transition: transform .12s; }
 .q-strategy.on .q-chev { transform: rotate(90deg); }
 .q-s-body { padding: 2px 14px 14px; border-top: 1px solid var(--line-2); }
+.q-follow { display: flex; align-items: flex-start; gap: 8px; margin: 10px 0 0; padding: 8px 10px; border-radius: 6px; background: var(--panel-2); color: var(--text); font-size: 13px; line-height: 1.45; }
+.q-follow > .icon, .q-follow > svg { flex: none; margin-top: 2px; color: var(--muted); }
+.q-follow span.muted { font-size: 12px; }
 .q-old { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; padding: 7px 10px; border-radius: 6px; background: var(--warn-bg); color: var(--warn); font-size: 12.5px; }
 .q-h3 { display: flex; align-items: center; gap: 6px; margin: 16px 0 8px; font-size: 13px; }
 .q-timeline { margin: 0; padding: 0 0 0 14px; border-left: 2px solid var(--line); list-style: none; }

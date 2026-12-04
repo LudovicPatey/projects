@@ -103,7 +103,7 @@ test('the merge puts established facts in the graph, the others in memory as cla
   const claim = JSON.parse(fs.readFileSync(path.join(root, 'oq1q1/global_memory/conclusion.jsonl'), 'utf8').trim());
   assert.equal(claim.claim, 'S loose.'); assert.equal(claim.evidence, 'P loose.'); assert.equal(claim.verifiable, true); assert.equal(claim.platform_id, id.loose);
   assert.equal(map[id.loose].gm, claim.id); assert.equal(map[id.doubt].danus, null);
-  assert.match(fs.readFileSync(path.join(root, 'oq1q1/global_memory/direction.jsonl'), 'utf8'), /Use ultrafilters \(a strategy of the team, active\)/);
+  assert.match(fs.readFileSync(path.join(root, 'oq1q1/global_memory/direction.jsonl'), 'utf8'), /Use ultrafilters \(team strategy \d+, active\)/, 'named as the agents cite it');
   assert.deepEqual(run({ facts: ctx.facts, strategies: ctx.strategies }), { facts: 0, claims: 0, known: 0, revoked: 0, strategies: 0, building_on: 2 }, 'nothing new');
   // The base is disputed on the platform: it leaves Danus, with what was built on it.
   const changed = ctx.facts.map((f) => (f.id === id.base ? { ...f, status: 'disputed', trusted: false } : f.id === id.above ? { ...f, trusted: false } : f));
@@ -266,7 +266,7 @@ test('the shared state of the search is the latest summary, elaboration or direc
   const g = path.join(tmp, 'state'); fs.mkdirSync(path.join(g, 'global_memory'), { recursive: true });
   const line = (x) => `${JSON.stringify(x)}\n`;
   fs.writeFileSync(path.join(g, 'global_memory/elaboration.jsonl'), line({ timestamp_utc: '2026-12-01T22:50:45', author: 'high', claim: 'Correction of attribution.', evidence: '' }));
-  fs.writeFileSync(path.join(g, 'global_memory/direction.jsonl'), line({ timestamp_utc: '2026-12-02T09:19:13', author: 'high', claim: 'Q10 state at the end of round 19.', evidence: 'Open problems.' }) + line({ timestamp_utc: '2026-12-02T10:00:00', author: 'platform', claim: 'Use ultrafilters (a strategy of the team, active)', evidence: '' }));
+  fs.writeFileSync(path.join(g, 'global_memory/direction.jsonl'), line({ timestamp_utc: '2026-12-02T09:19:13', author: 'high', claim: 'Q10 state at the end of round 19.', evidence: 'Open problems.' }) + line({ timestamp_utc: '2026-12-02T10:00:00', author: 'platform', claim: 'Use ultrafilters (team strategy 3, active)', evidence: '' }));
   const r = python(`${LOAD}
 oq.load_config = lambda: {"url": "https://example.test"}
 class Api:
@@ -355,4 +355,39 @@ print(json.dumps([oq.danus_agents_failed('{"state": "error", "error": "5 consecu
   const src = fs.readFileSync(CLIENT, 'utf8');
   assert.match(src, /DANUS_SET_MODEL\)\} runtime\/projects\/\{name\} \{q\(s\['model'\]\)\}[\s\S]{0,300}bin\/danus start \{name\}/, 'set before every start');
   assert.match(src, /failed = danus_agents_failed\(/, 'checked while the run goes on');
+});
+
+// Asked on 4 December 2026: a member's strategy showed nothing when Danus pursued it. The team's strategies enter Danus named
+// "team strategy N"; the search's state says which it develops, by a link or by that name, and the shared strategy follows them.
+test('the shared state names the team strategies the search follows, and only those merged into it', () => {
+  const g = path.join(tmp, 'follows'); fs.mkdirSync(path.join(g, 'global_memory'), { recursive: true });
+  const line = (x) => `${JSON.stringify(x)}\n`;
+  fs.writeFileSync(path.join(g, 'platform_map.json'), JSON.stringify({ facts: {}, strategies: { 7: { h: 'x', gm: 'gm-team-7' }, 8: { h: 'y', gm: 'gm-team-8' }, 9: { h: 'z', gm: 'gm-team-9' } } }));
+  fs.writeFileSync(path.join(g, 'global_memory/elaboration.jsonl'), line({ timestamp_utc: '2026-12-04T10:00:00', author: 'high', claim: 'Pursuing the Milliken-Taylor route, team strategy 9, and team strategy 55.', evidence: '', links: { team_strategies: [7] } }));
+  fs.writeFileSync(path.join(g, 'global_memory/master_guidance.jsonl'), line({ timestamp_utc: '2026-12-04T10:05:00', author: 'main', claim: 'Next: the coding step.', evidence: '', links: { predecessors: ['gm-team-8'] } }));
+  const r = python(`${LOAD}
+oq.load_config = lambda: {"url": "https://example.test"}
+class Api:
+    calls = []
+    def post(self, p, body=None): self.calls.append(["POST", p, body]); return {"id": 42}
+    def patch(self, p, body=None): self.calls.append(["PATCH", p, body]); return {}
+api = Api(); run = oq.DanusRun()
+s = run.write(model="claude-fable-5-2", question_id=10, project_id=1)
+g = pathlib.Path(${JSON.stringify(g)})
+run.share_strategy(api, g, s, "oq1q10follows")
+run.share_strategy(api, g, s, "oq1q10follows")
+(g / "global_memory/master_guidance.jsonl").write_text(json.dumps({"timestamp_utc": "2026-12-04T11:00:00", "author": "main", "claim": "Next: same.", "evidence": ""}) + "\\n")
+(g / "global_memory/elaboration.jsonl").write_text(json.dumps({"timestamp_utc": "2026-12-04T11:00:00", "author": "high", "claim": "Pursuing the Milliken-Taylor route, team strategy 9, and team strategy 55.", "evidence": "", "links": {"team_strategies": [7]}}) + "\\n")
+run.share_strategy(api, g, s, "oq1q10follows")
+print(json.dumps([[c[0], c[2]["follows"]] for c in api.calls]))
+`);
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(JSON.parse(r.stdout.trim()), [['POST', [{ id: 7 }, { id: 8 }, { id: 9 }]], ['PATCH', [{ id: 7 }, { id: 9 }]]],
+    'a link, the note of a strategy among its links, or its name; 55 was never merged; no new version when nothing changed; a dropped one goes');
+});
+
+test('the team strategies enter Danus under the name the agents cite', () => {
+  assert.match(fs.readFileSync(CLIENT, 'utf8'), /claim=s\["title"\] \+ " \(team strategy " \+ sid \+ ", "/);
+  const r = python(`${LOAD}print(oq.DANUS_DATABASE_NOTE)`);
+  assert.match(r.stdout, /links=\{"team_strategies": \[N\]\}/);
 });

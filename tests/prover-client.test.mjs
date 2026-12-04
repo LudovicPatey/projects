@@ -10,7 +10,7 @@ import { startApp } from './harness.mjs';
 
 const ANN = '0000-0002-1825-0097';
 const CLIENT = path.resolve('client/oq.py');
-let app; let ann; let key; let pid; let qid; let checked; let tmp; let bin;
+let app; let ann; let key; let pid; let qid; let checked; let tmp; let bin; let team;
 
 const LOAD = 'import importlib.util, json, sys, pathlib\nspec = importlib.util.spec_from_file_location("oq", sys.argv[1]); oq = importlib.util.module_from_spec(spec); spec.loader.exec_module(oq)\n';
 const env = () => ({ ...process.env, PATH: `${bin}:${process.env.PATH}`, HOME: tmp, OQ_CONFIG_DIR: path.join(tmp, 'c') });
@@ -52,8 +52,10 @@ if "--mcp-config" in a:
     json.dump({"names": names, "bad": bad, "good": good, "empty": empty, "refused": refused, "verified": verified, "cited": cited, "note": note, "seen": seen, "argv": a}, open(os.environ["HOME"] + "/worker.json", "w"))
     out(result="Found one lemma.")
 elif "lanes" in prompt:
-    log.write("lead\\n")
-    out({"summary": "Start.", "elaboration": "Nothing yet.", "guidance": "Try ultrafilters.", "lanes": [{"title": "Ultrafilters", "task": "Build one."}], "stop": False})
+    team = json.load(open("lead.json")).get("team_strategies") or []
+    log.write("lead " + json.dumps([[x["id"], x["title"], x["body"]] for x in team]) + "\\n")
+    routes = [{"name": "Ultrafilters", "mechanism": "Idempotents.", "origin": "team", "strategy": team[0]["id"], "status": "primary", "progress": "untested", "evidence": "", "frontier": "One exists.", "obstruction": "", "revisit": "", "lanes": [0]}] if team else []
+    out({"summary": "Start.", "elaboration": "Nothing yet.", "guidance": "Try ultrafilters.", "lanes": [{"title": "Ultrafilters", "task": "Build one."}], "routes": routes, "stop": False})
 elif "cite.json" in prompt:
     out({"verdict": "confirmed", "explanation": "Theorem 3.1."})
 elif "claim.json" in prompt:
@@ -70,6 +72,7 @@ before(async () => {
   pid = (await app.call(ann, 'POST', '/api/projects', { title: 'Prover client', question_html: '<p>Q</p>' })).data.id;
   key = { token: (await app.call(ann, 'POST', '/api/me/keys', { name: 'k' })).data.token };
   qid = (await app.call(ann, 'POST', `/api/projects/${pid}/questions`, { title: 'Triples?' })).data.id;
+  team = (await app.call(ann, 'POST', `/api/questions/${qid}/strategies`, { title: 'Use ultrafilters', body_html: '<p>Idempotent ultrafilters.</p>', status: 'active' })).data.id;
   const F = (ref, st) => ({ ref, title: ref, kind: 'lemma', labels: ['conclusion'], method: 'deduced', statement_text: st, proof_text: `Proof of ${ref}.` });
   const made = (await app.call(key, 'POST', `/api/projects/${pid}/facts/batch`, { format: 'native', ai_model: 'gpt-5.6-sol', facts: [F('checked', 'The checked lemma holds.'), F('loose', 'A loose claim.')] })).data.created;
   checked = made[0].id;
@@ -135,6 +138,11 @@ test('a full campaign: the lead gives lanes, a worker proves, its verifier judge
   assert.equal(r.status, 0, r.stdout + r.stderr); assert.match(r.stdout, /round \d+, lead/);
   const c = (await app.call(ann, 'GET', `/api/projects/${pid}/prover/campaigns`)).data.campaigns[0];
   assert.equal(c.guidance.lanes[0].title, 'Ultrafilters'); assert.ok(c.strategy_id);
+  // The lead read the team's strategies, and the route it took from one shows on both strategies (asked on 4 December 2026).
+  assert.match(fs.readFileSync(path.join(tmp, 'claude.log'), 'utf8'), new RegExp(`lead \\[\\[${team}, "Use ultrafilters", "Idempotent ultrafilters\\."\\]\\]`));
+  const strategies = (await app.call(ann, 'GET', `/api/questions/${qid}`)).data.strategies;
+  assert.deepEqual(strategies.find((x) => x.id === c.strategy_id).follows.map((f) => [f.id, f.route]), [[team, 'primary']]);
+  assert.deepEqual(strategies.find((x) => x.id === team).followed_by.map((f) => f.id), [c.strategy_id]);
   r = run([]);
   assert.equal(r.status, 0, r.stdout + r.stderr); assert.match(r.stdout, /lane 1: Ultrafilters/); assert.match(r.stdout, /done in 0 min\. Found one lemma\./);
   const w = JSON.parse(fs.readFileSync(path.join(tmp, 'worker.json')));
