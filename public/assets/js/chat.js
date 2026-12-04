@@ -137,10 +137,10 @@ export const ChatDock = {
         <template v-if="screen === 'room'">
           <avatar v-if="direct" :name="current.title" :id="current.user_id" :size="28" :online="current.online"/>
           <span v-else class="chat-room-icon"><icon name="users" :size="15"/></span>
-          <div class="chat-title"><b>{{ current.title }}</b><small>{{ direct ? (current.online ? 'Online now · only the two of you' : 'Only the two of you see this chat') : 'Every member of the project · ' + onlineNow + ' online' }}</small></div>
+          <div class="chat-title"><b><math-text :text="current.title"/></b><small>{{ direct ? (current.online ? 'Online now · only the two of you' : 'Only the two of you see this chat') : 'Every member of the project · ' + onlineNow + ' online' }}</small></div>
           <button class="btn ghost xs" :title="'Copy the last messages of this chat to Mail, as a new conversation' + (direct ? ' between the two of you' : ' of the whole project') + '. The chat is not changed.'" @click="copying ? copying = false : startCopy()"><icon name="mail" :size="13"/> To Mail</button>
         </template>
-        <div v-else class="chat-title"><b>Live chat</b><small>{{ store.project.title }}</small></div>
+        <div v-else class="chat-title"><b>Live chat</b><small><math-text :text="store.project.title"/></small></div>
         <button class="btn ghost xs icon-only" title="Close the chat: messages keep arriving, and the button counts them" aria-label="Close the chat" @click="close"><icon name="x" :size="16"/></button>
       </header>
 
@@ -155,7 +155,7 @@ export const ChatDock = {
         <button v-for="r in rooms" :key="r.room" class="chat-room" @click="show(r.room)">
           <avatar v-if="r.kind === 'direct'" :name="r.title" :id="r.user_id" :size="34" :online="r.online"/>
           <span v-else class="chat-room-icon lg"><icon name="users" :size="17"/></span>
-          <span class="chat-room-main"><b>{{ r.title }}</b><small>{{ r.kind === 'project' ? 'Every member · @AI answers here' : r.online ? 'Online now' : r.last_at ? 'Last message ' + chatTime(r.last_at) : 'No message yet' }}</small></span>
+          <span class="chat-room-main"><b><math-text :text="r.title"/></b><small>{{ r.kind === 'project' ? 'Every member · @AI answers here' : r.online ? 'Online now' : r.last_at ? 'Last message ' + chatTime(r.last_at) : 'No message yet' }}</small></span>
           <b v-if="r.unread" class="chat-badge" :title="r.unread + ' unread'">{{ r.unread > 99 ? '99+' : r.unread }}</b>
         </button>
         <p v-if="rooms.length === 1" class="chat-empty">Nobody else in this project yet: direct chats appear here when members join.</p>
@@ -195,7 +195,7 @@ export const ChatDock = {
           <p v-if="aiPending && !direct" class="chat-ai-wait"><icon name="sparkles" :size="12"/> {{ aiPending === 1 ? 'An answer to @AI is on its way' : aiPending + ' answers to @AI are on their way' }}: the next AI client of a member writes it here.</p>
         </div>
         <form class="chat-compose" @submit.prevent="send">
-          <textarea ref="input" v-model="text" rows="1" maxlength="4000" :placeholder="direct ? 'Message ' + current.title : 'Message everyone · @AI to ask an AI'" aria-label="Message" @keydown="key" @input="grow"></textarea>
+          <textarea ref="input" v-model="text" rows="1" maxlength="4000" :placeholder="direct ? 'Message ' + plainTitle(current.title) : 'Message everyone · @AI to ask an AI'" aria-label="Message" @keydown="key" @input="grow"></textarea>
           <button class="btn primary icon-only" :disabled="!text.trim() || sending" title="Send (Enter). Shift+Enter starts a new line." aria-label="Send"><icon name="send" :size="15"/></button>
         </form>
       </template>

@@ -14,7 +14,7 @@ const AiClientCard = {
   <div class="ai-client-main">
     <b>{{ c.name }}</b>
     <small>{{ c.user_name }}<template v-if="c.ai_model"> · {{ c.ai_model }}</template><template v-if="c.version"> · v{{ c.version }}</template><span v-if="c.outdated" class="pill t-warn" :title="'Version ' + latest + ' is available'">Update available</span></small>
-    <small class="ai-client-now"><span class="sr-only">{{ clientStatus(c).label }}: </span><a v-if="c.working?.id" :href="link('ai', c.working.id)">{{ clientStatus(c).text }}</a><template v-else>{{ clientStatus(c).text }}</template><template v-if="clientStatus(c).since"> · {{ clientStatus(c).since }}</template><template v-if="!c.online && c.last_seen_at"> · seen {{ timeAgo(c.last_seen_at) }}</template></small>
+    <small class="ai-client-now"><span class="sr-only">{{ clientStatus(c).label }}: </span><a v-if="c.working?.id" :href="link('ai', c.working.id)"><math-text :text="clientStatus(c).text"/></a><math-text v-else :text="clientStatus(c).text"/><template v-if="clientStatus(c).since"> · {{ clientStatus(c).since }}</template><template v-if="!c.online && c.last_seen_at"> · seen {{ timeAgo(c.last_seen_at) }}</template></small>
   </div>
   <div class="ai-client-stats"><b>{{ computeTime(c.stats[period].ms) }}</b><small>{{ c.stats[period].done }} done<template v-if="c.stats[period].failed"> · {{ c.stats[period].failed }} failed</template></small><small v-if="c.stats[period].proving_ms">{{ computeTime(c.stats[period].proving_ms) }} proving</small></div>
 </article>`,
@@ -94,7 +94,7 @@ export const AiView = {
       if (await attempt(() => api.post(`api/ai/tasks/${this.task.id}/${verb}`, {}))) await this.load();
     },
     async decide(s, verb) {
-      if (verb === 'undo' && !confirm(`Take “${s.title}” out of the bibliography?`)) return;
+      if (verb === 'undo' && !confirm(`Take “${texToUnicode(s.title)}” out of the bibliography?`)) return;
       const r = await attempt(() => api.post(`api/bib-suggestions/${s.id}/${verb}`, {}), { accept: 'Added to the bibliography', reject: 'Suggestion rejected', undo: 'Taken out of the bibliography' }[verb]);
       if (r) { await this.load(); refreshCounters(); }
     },
@@ -208,10 +208,10 @@ export const AiView = {
               <label v-for="(k, key) in kinds" :key="key" :class="{on: draft.kind === key}"><input type="radio" name="ai-kind" :value="key" v-model="draft.kind"><icon :name="k.icon" :size="15"/><span>{{ k.label }}</span></label>
             </div>
             <p class="ai-hint">{{ kinds[draft.kind].hint }}</p>
-            <label v-if="draft.kind === 'extract'" class="field"><span>File, reference or conversation</span><select v-model="draft.document"><option value="">Choose…</option><optgroup v-if="documents.length" label="Files"><option v-for="f in documents" :key="f.id" :value="f.id">{{ plainTitle(f.title) }}</option></optgroup><optgroup v-if="references.length" label="References with a PDF"><option v-for="b in references" :key="b.id" :value="'bib:' + b.id">{{ plainTitle(b.title) }}</option></optgroup><optgroup v-if="conversations.length" label="Your conversations"><option v-for="c in conversations" :key="c.id" :value="'conv:' + c.id">{{ c.subject }}{{ c.private ? ' (private)' : '' }}</option></optgroup></select></label>
+            <label v-if="draft.kind === 'extract'" class="field"><span>File, reference or conversation</span><select v-model="draft.document"><option value="">Choose…</option><optgroup v-if="documents.length" label="Files"><option v-for="f in documents" :key="f.id" :value="f.id">{{ plainTitle(f.title) }}</option></optgroup><optgroup v-if="references.length" label="References with a PDF"><option v-for="b in references" :key="b.id" :value="'bib:' + b.id">{{ plainTitle(b.title) }}</option></optgroup><optgroup v-if="conversations.length" label="Your conversations"><option v-for="c in conversations" :key="c.id" :value="'conv:' + c.id">{{ plainTitle(c.subject) }}{{ c.private ? ' (private)' : '' }}</option></optgroup></select></label>
             <button v-if="draft.kind === 'extract' && bib.toQueue" class="btn block" :title="explain('bib.extract')" @click="extractAll"><icon name="sparkles" :size="14"/> Extract all {{ bib.toQueue }} remaining reference PDFs</button>
             <div v-if="kinds[draft.kind].needs === 'fact'" class="field"><span>Fact</span><fact-picker v-model="draft.fact" :facts="facts" label="Fact" effect="The AI works on this fact only; the request changes nothing until an AI client runs it."/></div>
-            <label v-if="draft.kind === 'derive'" class="field"><span>Toward a question (optional)</span><select v-model="draft.question"><option value="">The whole project</option><option v-for="q in questions" :key="q.id" :value="q.id">{{ q.title }}</option></select></label>
+            <label v-if="draft.kind === 'derive'" class="field"><span>Toward a question (optional)</span><select v-model="draft.question"><option value="">The whole project</option><option v-for="q in questions" :key="q.id" :value="q.id">{{ plainTitle(q.title) }}</option></select></label>
             <label class="field"><span>{{ draft.kind === 'ask' ? 'Your question' : 'Instructions (optional)' }}</span><textarea v-model="draft.prompt" rows="3" maxlength="4000" :placeholder="draft.kind === 'bib' ? 'For example: work on sunflower bounds since 2019' : ''"></textarea></label>
             <div v-if="usage" class="usage-meter" :class="'t-' + usage.tone" role="group" aria-label="Your AI requests" :title="usage.text + ' Work the platform queues on its own, such as sweeps and extractions of uploaded files, does not count.'">
               <div class="usage-top"><span>Your AI requests</span><b>{{ usage.used }} / {{ usage.limit }}</b></div>

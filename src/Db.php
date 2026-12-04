@@ -292,6 +292,8 @@ final class Db
             self::backfillLinkModels();
         } catch (\PDOException) { /* already applied */ }
         self::pdo()->exec("UPDATE ai_tasks SET kind = 'consolidate' WHERE kind = 'consolidat'");
+        // Reference titles lost the braces of their formulas ($\emptyset^{(\omega)}$ became $\emptyset^(ω)$): read again from their BibTeX.
+        self::retitleBibFormulas();
         // "Seen" in Mail starts from the last reading already recorded.
         self::pdo()->exec('UPDATE conversation_participants SET seen_at = last_read_at WHERE seen_at IS NULL AND last_read_at IS NOT NULL');
         // Every member takes part in a whole-project conversation, whichever way they joined.
@@ -340,7 +342,20 @@ final class Db
     }
 
     /** The model of the links AI clients made before links recorded it: see install(). Public for the migration test. */
-    public static function backfillLinkModels(): int
+    /** Titles of references whose BibTeX title has a formula, as BibTex::plain reads them now. Idempotent. @return int changed */
+    public static function retitleBibFormulas(): int
+    {
+        $n = 0;
+        foreach (self::all("SELECT id, title, fields_json FROM bib_entries WHERE fields_json LIKE '%$%'") as $b) {
+            $title = BibTex::plain((string)((json_decode((string)$b['fields_json'], true) ?: [])['title'] ?? ''));
+            if ($title === '' || $title === $b['title']) continue;
+            self::run('UPDATE bib_entries SET title = ? WHERE id = ?', [$title, $b['id']]);
+            $n++;
+        }
+        return $n;
+    }
+
+        public static function backfillLinkModels(): int
     {
         $n = 0;
         foreach (self::all("SELECT l.id, l.created_at AS linked_at, f.created_at, f.ai_model FROM question_links l

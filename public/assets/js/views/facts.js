@@ -100,7 +100,7 @@ const CorrectionSection = {
           </div>
           <ol class="repair-steps">
             <li v-for="(x, i) in c.steps" :key="i" :class="'t-' + x.tone"><icon :name="x.icon" :size="13"/>
-              <div><span class="repair-who">{{ x.who }}</span> {{ x.what }}<details v-if="x.text"><summary>Why</summary><math-text class="repair-why" :text="x.text"/></details></div></li>
+              <div><span class="repair-who">{{ x.who }}</span> <math-text :text="x.what"/><details v-if="x.text"><summary>Why</summary><math-text class="repair-why" :text="x.text"/></details></div></li>
           </ol>
         </section>`,
 };
@@ -536,7 +536,7 @@ export const FactsView = {
           <p class="repair-state" :class="'t-' + relink.tone"><icon :name="relink.icon" :size="14"/><span><b>{{ relink.head }}.</b> {{ relink.text }}<template v-if="relink.superseded"> It relied on <a :href="factLink(relink.superseded.id)" :title="relink.superseded.label"><math-text :text="relink.superseded.title"/></a>.</template></span></p>
           <ol v-if="relink.steps.length" class="repair-steps">
             <li v-for="(x, i) in relink.steps" :key="i" :class="'t-' + x.tone"><icon :name="x.icon" :size="13"/>
-              <div><span class="repair-who">{{ x.who }}</span> {{ x.what }}<details v-if="x.text"><summary>Why</summary><math-text class="repair-why" :text="x.text"/></details></div></li>
+              <div><span class="repair-who">{{ x.who }}</span> <math-text :text="x.what"/><details v-if="x.text"><summary>Why</summary><math-text class="repair-why" :text="x.text"/></details></div></li>
           </ol>
         </section>
         <section class="fact-sec" v-if="content.proof_html && !fixedProof"><h4>Proof<span v-if="!shownRevision && mainFlawed" class="tag amber">Disputed</span><span v-if="!shownRevision && proofs.length" class="tag">1 of {{ proofs.length + 1 }}</span><span class="grow"></span><button v-if="!shownRevision && !fact.retracted_at && !proofs.length && !oldProofs.length && !mainFlawed && fact.status !== 'proof_disputed'" class="link-btn small" title="Propose a different argument, reviewed on its own: one accepted proof is enough for the fact to count as checked" @click="proposing = {proof: null}"><icon name="plus" :size="12"/> Another proof</button></h4><rich-content :html="shown(proofHtml)" :notation="notationMarks" :fact-refs="fact.text_refs"/></section>
@@ -551,10 +551,10 @@ export const FactsView = {
               <h5>The first proof<span class="tag amber">Disputed</span></h5>
               <rich-content :html="shown(proofHtml)" :notation="notationMarks" :fact-refs="fact.text_refs"/>
               <template v-if="repair"><h5>Repair of the proof<span class="count">{{ repair.round }}</span><span class="grow"></span><span v-if="repair.asked" class="muted small">{{ repair.asked }}</span></h5>
-                <p class="repair-state" :class="'t-' + repair.tone"><icon :name="repair.icon" :size="14"/><span><b>{{ repair.head }}.</b> {{ repair.text }}</span></p>
+                <p class="repair-state" :class="'t-' + repair.tone"><icon :name="repair.icon" :size="14"/><span><b>{{ repair.head }}.</b> <math-text :text="repair.text"/></span></p>
                 <ol class="repair-steps">
                   <li v-for="(x, i) in repair.steps" :key="i" :class="'t-' + x.tone"><icon :name="x.icon" :size="13"/>
-                    <div><span class="repair-who">{{ x.who }}</span> {{ x.what }}<button v-if="x.proof && x.proof !== fixedProof.id" class="link-btn small" @click="jumpProof(x.proof)">Read it</button>
+                    <div><span class="repair-who">{{ x.who }}</span> <math-text :text="x.what"/><button v-if="x.proof && x.proof !== fixedProof.id" class="link-btn small" @click="jumpProof(x.proof)">Read it</button>
                       <details v-if="x.text"><summary>Why</summary><math-text class="repair-why" :text="x.text"/></details></div></li>
                 </ol></template>
             </div>
@@ -562,10 +562,10 @@ export const FactsView = {
         </section>
         <section v-if="!shownRevision && repair && !fixedProof" class="fact-sec repair-sec">
           <h4>Repair of the proof<span class="count">{{ repair.round }}</span><span class="grow"></span><span v-if="repair.asked" class="muted small">{{ repair.asked }}</span></h4>
-          <p class="repair-state" :class="'t-' + repair.tone"><icon :name="repair.icon" :size="14"/><span><b>{{ repair.head }}.</b> {{ repair.text }}<template v-if="repair.counterexample"> The counterexample: <a :href="factLink(repair.counterexample.id)"><math-text :text="repair.counterexample.title"/></a>.</template></span></p>
+          <p class="repair-state" :class="'t-' + repair.tone"><icon :name="repair.icon" :size="14"/><span><b>{{ repair.head }}.</b> <math-text :text="repair.text"/><template v-if="repair.counterexample"> The counterexample: <a :href="factLink(repair.counterexample.id)"><math-text :text="repair.counterexample.title"/></a>.</template></span></p>
           <ol class="repair-steps">
             <li v-for="(x, i) in repair.steps" :key="i" :class="'t-' + x.tone"><icon :name="x.icon" :size="13"/>
-              <div><span class="repair-who">{{ x.who }}</span> {{ x.what }}<button v-if="x.proof" class="link-btn small" @click="jumpProof(x.proof)">Read it</button>
+              <div><span class="repair-who">{{ x.who }}</span> <math-text :text="x.what"/><button v-if="x.proof" class="link-btn small" @click="jumpProof(x.proof)">Read it</button>
                 <details v-if="x.text"><summary>Why</summary><math-text class="repair-why" :text="x.text"/></details></div></li>
           </ol>
         </section>
@@ -740,7 +740,7 @@ export const FactsView = {
         <template v-for="x in timeline" :key="x.key">
         <div v-if="x.change" class="tl-item tl-change" :class="{undone: x.change.status === 'undone'}">
           <div class="tl-dot"></div><div class="tl-body">
-            <div class="tl-head"><b>{{ historyText(x.change, fact.id) }}</b><span v-if="x.change.status === 'undone'" class="tag">undone</span><span class="grow"></span><span class="muted small">{{ fullDate(x.change.decided_at) }}</span></div>
+            <div class="tl-head"><b><math-text :text="historyText(x.change, fact.id)"/></b><span v-if="x.change.status === 'undone'" class="tag">undone</span><span class="grow"></span><span class="muted small">{{ fullDate(x.change.decided_at) }}</span></div>
             <template v-for="d in [changeDecision(x.change)]" :key="'d' + x.change.id">
             <div class="small"><span v-if="x.change.auto_applied" class="tag">{{ d.by }}</span><b v-else>{{ d.by }}</b><span v-if="d.how" class="muted"> {{ d.how }}</span>
               <template v-if="x.change.status === 'undone'"> · undone by {{ x.change.undone_by_name }}, {{ timeAgo(x.change.undone_at) }}</template></div>

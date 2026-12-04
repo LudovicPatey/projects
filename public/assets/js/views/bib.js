@@ -7,6 +7,8 @@ import { BibPicker } from '../bib-picker.js';
 import { entryLine, firstAuthor } from '../bib-picker-model.js';
 import { SourceFacts, sourceFactsMixin } from '../source-facts.js';
 import { kindLabel } from '../fact-format.js';
+import { hasFiles, isPdf } from '../file-drop.js';
+import { texToUnicode } from '../bare-tex.js';
 
 const TYPES = ['article', 'inproceedings', 'book', 'incollection', 'phdthesis', 'mastersthesis', 'techreport', 'misc', 'unpublished'];
 
@@ -88,7 +90,7 @@ export const BibView = {
   data() {
     return {
       entries: [], loaded: false, search: '', sort: 'key', extracting: false, progressData: null, extractingAll: false,
-      entry: null, entryError: null, tab: 'pdf',
+      entry: null, entryError: null, tab: 'pdf', pdfOver: false,
       adding: false, addMode: 'doi', addDoi: '', addBibtex: '', addManual: { entry_type: 'article', title: '', author: '', year: '', journal: '', url: '', doi: '' }, busy: false,
       editBib: null, uploadProgress: null,
       threads: [], pending: null, activeThread: null, allPdfs: false, backlinks: [],
@@ -165,7 +167,8 @@ export const BibView = {
     </div>
   </section>
 
-  <section class="col col-main">
+  <section class="col col-main page-drop" :class="{over: pdfOver}" @dragenter="pdfEnter" @dragover="pdfEnter" @dragleave="pdfLeave" @drop="pdfDrop">
+    <div v-if="pdfOver" class="page-drop-hint" aria-hidden="true"><icon name="upload" :size="20"/><span>{{ entry.has_pdf ? 'Drop to replace the PDF of this entry. You confirm first.' : 'Drop to attach this PDF to this entry' }}</span></div>
     <template v-if="entry">
       <header class="doc-head">
         <div class="doc-title">
@@ -206,7 +209,7 @@ export const BibView = {
         :highlights="highlights" :active-id="activeThread" :passages="passages" :active-passage="activeFact"
         @selection="onSelection" @highlight-click="activeThread = $event" @passage-click="activeFact = $event" @located="onLocated"/>
       <template v-if="tab==='pdf'">
-        <label v-if="!entry.has_pdf" class="dropzone" @dragover.prevent @drop.prevent="dropPdf">
+        <label v-if="!entry.has_pdf" class="dropzone">
           <icon name="pdf" :size="36"/><p><b>No PDF attached.</b><br>Drop a PDF here or click to upload one.</p>
           <input type="file" accept="application/pdf,.pdf" hidden @change="uploadPdf">
         </label>
@@ -345,7 +348,17 @@ export const BibView = {
       const e = await attempt(() => api.patch(`api/bib/${this.entry.id}`, { bibtex: this.editBib }), 'Saved');
       if (e) { this.entry = e; this.editBib = e.bibtex; this.loadList(); refreshMentionables(); }
     },
-    dropPdf(ev) { const f = ev.dataTransfer.files[0]; if (f) this.doUpload(f); },
+    // A PDF dragged onto the entry is its PDF; it replaces the one attached only once confirmed.
+    pdfEnter(ev) { if (this.entry && hasFiles(ev)) { ev.preventDefault(); ev.dataTransfer.dropEffect = 'copy'; this.pdfOver = true; } },
+    pdfLeave(ev) { if (!ev.currentTarget.contains(ev.relatedTarget)) this.pdfOver = false; },
+    pdfDrop(ev) {
+      if (!this.entry || !hasFiles(ev)) return;
+      ev.preventDefault(); this.pdfOver = false;
+      const files = [...ev.dataTransfer.files]; const f = files.find(isPdf);
+      if (!f) return toast(`Drop a PDF: this entry takes the PDF of its work${files.length ? `, and ${files.map((x) => x.name).join(', ')} is not one` : ''}.`, 'error');
+      if (this.entry.has_pdf && !confirm(`Replace the PDF of ${this.entry.cite_key} (“${texToUnicode(this.entry.title)}”) with ${f.name}? The entry then shows the new PDF. The current file is not deleted from the server.`)) return;
+      this.doUpload(f);
+    },
     uploadPdf(ev) { const f = ev.target.files[0]; ev.target.value = ''; if (f) this.doUpload(f); },
     async doUpload(file) {
       const fd = new FormData();

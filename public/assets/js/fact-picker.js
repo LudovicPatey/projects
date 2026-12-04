@@ -92,7 +92,7 @@ export const FactPicker = {
   },
   template: `<div class="fact-picker" :class="{sm, open}">
     <div v-if="!searching" class="fp-chosen">
-      <button type="button" class="fp-current" :title="'Chosen: ' + (shown.label || shown.title) + '. Click to choose another fact.'" :aria-label="label + ': ' + plainTex(shown.title) + '. Choose another fact'" @click="change">
+      <button type="button" class="fp-current" :title="'Chosen: ' + (shown.label || plainTex(shown.title)) + '. Click to choose another fact.'" :aria-label="label + ': ' + plainTex(shown.title) + '. Choose another fact'" @click="change">
         <span class="fp-title"><math-text :text="shown.title"/></span>
         <span class="fp-meta"><span>{{ shown.kind }}</span><span v-if="shown.cited">cited result</span><span v-if="shown.label" class="fp-key">{{ shown.label }}</span><span v-if="shown.status" class="fp-state" :class="'t-' + shown.status.tone" :title="shown.status.title"><icon :name="shown.status.icon" :size="12"/>{{ shown.status.word }}</span></span>
       </button>

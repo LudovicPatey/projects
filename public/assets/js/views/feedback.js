@@ -133,7 +133,7 @@ export const FeedbackView = {
           <select v-model="status" aria-label="Filter by status"><option value="all">All statuses</option><option value="open">Open</option><option v-for="(s, k) in statuses" :key="k" :value="k">{{ s.label }}</option></select></div>
         <a v-for="r in shown" :key="r.id" class="fb-row" :class="{active: r.id === id, 'is-new': r.unseen}" :href="href(r)">
           <span class="action-icon" :class="'t-' + kinds[r.kind].tone"><icon :name="kinds[r.kind].icon" :size="15"/></span>
-          <span class="fb-row-main"><b>{{ r.title }}</b><small><span class="pill" :class="'t-' + statuses[r.status].tone">{{ statuses[r.status].label }}</span> #{{ r.id }}<template v-if="!r.mine && r.author"> · {{ r.author }}</template> · {{ timeAgo(r.updated_at) }}</small></span>
+          <span class="fb-row-main"><b><math-text :text="r.title"/></b><small><span class="pill" :class="'t-' + statuses[r.status].tone">{{ statuses[r.status].label }}</span> #{{ r.id }}<template v-if="!r.mine && r.author"> · {{ r.author }}</template> · {{ timeAgo(r.updated_at) }}</small></span>
           <i v-if="r.unseen" class="unread-dot" title="Updated"></i></a>
         <div v-if="loaded && !shown.length" class="d-empty">{{ reports.length ? 'No report matches this filter.' : 'No report yet.' }}</div>
       </section>
@@ -151,13 +151,13 @@ export const FeedbackView = {
           </template>
           <template v-else>
             <header class="fb-head"><span class="action-icon" :class="'t-' + kinds[report.kind].tone"><icon :name="kinds[report.kind].icon" :size="18"/></span>
-              <div><span class="eyebrow">{{ kinds[report.kind].label }} #{{ report.id }}</span><h2>{{ report.title }}</h2></div>
+              <div><span class="eyebrow">{{ kinds[report.kind].label }} #{{ report.id }}</span><h2><math-text :text="report.title"/></h2></div>
               <div class="row-gap"><button v-if="canEdit" class="btn sm" @click="startEdit"><icon name="edit" :size="14"/> Edit</button><button v-if="canDelete" class="icon-btn" title="Delete this report" aria-label="Delete this report" @click="remove"><icon name="trash" :size="16"/></button></div></header>
             <ol class="fb-steps" aria-label="Progress"><li v-for="(s, k) in statuses" v-show="k !== 'declined' || report.status === 'declined'" :key="k" :class="{on: report.status === k}"><i></i>{{ s.label }}</li></ol>
             <div v-if="isAdmin" class="fb-admin"><label>Status <select :value="report.status" @change="setStatus($event.target.value)"><option v-for="(s, k) in statuses" :key="k" :value="k">{{ s.label }}</option></select></label><span class="muted small">Administrator</span></div>
-            <p class="fb-body">{{ report.body_text }}</p>
+            <p class="fb-body"><math-text :text="report.body_text"/></p>
             <dl class="fb-meta"><div><dt>Impact</dt><dd>{{ impacts[report.impact] }}</dd></div><div v-if="report.author"><dt>From</dt><dd>{{ report.author }}<code v-if="report.author_orcid"> {{ report.author_orcid }}</code></dd></div>
-              <div><dt>Sent</dt><dd :title="fullDate(report.created_at)">{{ timeAgo(report.created_at) }}</dd></div><div v-if="report.project_title"><dt>Project</dt><dd>{{ report.project_title }}</dd></div>
+              <div><dt>Sent</dt><dd :title="fullDate(report.created_at)">{{ timeAgo(report.created_at) }}</dd></div><div v-if="report.project_title"><dt>Project</dt><dd><math-text :text="report.project_title"/></dd></div>
               <div v-if="report.page"><dt>Page</dt><dd><code>{{ report.page }}</code></dd></div><div v-if="report.client_info" class="wide"><dt>Browser</dt><dd>{{ report.client_info }}</dd></div></dl>
             <section v-if="report.response_text && !isAdmin" class="fb-answer"><h3><icon name="reply" :size="14"/> Answer<template v-if="report.responder"> from {{ report.responder }}</template></h3><p>{{ report.response_text }}</p><small class="muted">{{ timeAgo(report.responded_at) }}</small></section>
             <section v-if="isAdmin" class="fb-answer"><h3><icon name="reply" :size="14"/> Answer to the author</h3><textarea v-model="reply" rows="3" :maxlength="maxBody" placeholder="Visible to the author of the report" aria-label="Answer to the author"></textarea><div class="row-end"><button class="btn primary sm" :disabled="busy || !replyChanged" @click="saveReply">Save answer</button></div></section>

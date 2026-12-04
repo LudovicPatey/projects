@@ -24,6 +24,8 @@ import { VIEW_HELP } from './help/content.js';
 import { ProjectsView, OverviewView, MembersView, ProfileView, NotificationsDrawer } from './views/misc.js';
 import { AdminView } from './views/admin.js';
 import { VERSION_POLL_MS, fetchAppVersion, versionWatch } from './app-version.js';
+import { texToUnicode } from './bare-tex.js';
+import { FileDrop, hasFiles } from './file-drop.js';
 
 /**
  * A list shown on hover stays in the window: opened near the right edge, it shifts left; near the left edge, right. One rule for every
@@ -74,7 +76,7 @@ const App = {
     backLink() { return link(store.route.view, null, store.route.query?.mode ? { mode: store.route.query.mode } : null); },
     unreadTotal() { return Object.values(store.counters.totals || {}).reduce((a, b) => a + b, 0); },
     projectInitials() {
-      const t = store.project?.title;
+      const t = store.project?.title && texToUnicode(store.project.title);
       if (!t) return '?';
       const skip = new Set(['the', 'and', 'for', 'with', 'from', 'une', 'les', 'des']);
       const words = t.split(/[\s\u2013\u2014-]+/u).filter((w) => w.length > 2 && !skip.has(w.toLowerCase()));
@@ -121,7 +123,7 @@ const App = {
   <landing-page v-else-if="!store.user"/>
   <div v-else class="shell" :class="{updated: newVersion && !versionHidden}">
     <nav class="rail">
-      <a class="rail-logo" href="#/projects" :title="store.project ? store.project.title + ' — switch project' : 'All projects'">
+      <a class="rail-logo" href="#/projects" :title="store.project ? plainTitle(store.project.title) + ' — switch project' : 'All projects'">
         {{ store.project ? projectInitials : '?' }}</a>
       <template v-if="store.project && route.name === 'project'">
         <a v-for="it in nav" :key="it.view" class="rail-item" :class="{on: route.view === it.view}" :href="link(it.view)" :title="it.label" :data-tour="'nav-' + it.view">
@@ -145,7 +147,7 @@ const App = {
       <button class="btn ghost sm icon-only" title="Hide this notice. The tab keeps running the version it loaded until you reload it." aria-label="Hide" @click="versionHidden = true"><icon name="x" :size="15"/></button>
     </div>
     <header class="topbar">
-      <a class="topbar-title ellipsis" :href="store.project && route.name === 'project' ? link('overview') : '#/projects'">{{ store.project && route.name === 'project' ? store.project.title : 'Open Questions' }}</a>
+      <a class="topbar-title ellipsis" :href="store.project && route.name === 'project' ? link('overview') : '#/projects'"><math-text v-if="store.project && route.name === 'project'" :text="store.project.title"/><template v-else>Open Questions</template></a>
       <global-search/>
       <span class="topbar-side"><a v-if="!isHelp" class="btn ghost sm" :href="contextHelp" title="Help about this page"><icon name="help" :size="16"/> Help</a></span>
     </header>
@@ -200,23 +202,30 @@ const App = {
     reload() { window.location.reload(); },
     feedbackClick() { if (store.route.name === 'feedback') go('/feedback'); else openFeedback(); },
     setTitle() {
-      const t = store.project?.title;
+      const t = store.project?.title && texToUnicode(store.project.title);
       const n = t ? this.unreadTotal : 0;
       document.title = (n ? `(${n > 99 ? '99+' : n}) ` : '') + (t ? `${t} — Open Questions` : 'Open Questions');
     },
   },
 };
 
+// A file dropped where nothing takes it would make the browser open it in place of the app, losing what was being typed.
+window.addEventListener('dragover', (e) => { if (hasFiles(e) && !e.defaultPrevented) { e.preventDefault(); e.dataTransfer.dropEffect = 'none'; } });
+window.addEventListener('drop', (e) => { if (hasFiles(e) && !e.defaultPrevented) e.preventDefault(); });
+
 const app = Vue.createApp(App);
 // What each action changes and leaves, for the tooltips and confirmations of every view.
 app.config.globalProperties.explain = explain;
 app.config.globalProperties.ACTIONS = ACTIONS;
 app.config.globalProperties.acceptAction = acceptAction;
+// A title where nothing can typeset it (a tooltip, a dropdown, a confirmation, the tab's title): its formulas in Unicode.
+app.config.globalProperties.plainTitle = texToUnicode;
 registerCommon(app);
 app.component('rich-editor', RichEditor);
 app.component('rich-content', RichContent);
 app.component('math-text', MathText);
 app.component('pdf-viewer', PdfViewer);
+app.component('file-drop', FileDrop);
 app.component('comments-panel', CommentsPanel);
 app.component('conversations-view', ConversationsView);
 app.component('files-view', FilesView);

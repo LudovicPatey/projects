@@ -1,4 +1,5 @@
 import { api } from '../api.js';
+import { texToUnicode } from '../bare-tex.js';
 import { store, go, link, attempt, toast, refreshCounters, unreadCount, markRead } from '../store.js';
 import { timeAgo, fullDate, parseDate } from '../util.js';
 import { conversationExtraction, opinionStatus, privateExtractionNotice } from '../ai-model.js';
@@ -344,7 +345,7 @@ export const ConversationsView = {
       }
     },
     async leave() {
-      if (!confirm(`Leave “${this.conv.subject}”? ${explain('conversation.leave')}`)) return;
+      if (!confirm(`Leave “${texToUnicode(this.conv.subject)}”? ${explain('conversation.leave')}`)) return;
       if (await attempt(() => api.post(`api/conversations/${this.conv.id}/leave`))) {
         await this.loadList();
         go(`/p/${this.pid}/conversations`);

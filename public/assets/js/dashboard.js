@@ -141,7 +141,7 @@ export const SectionHome = {
     <template v-else-if="kind === 'files'">
       <header><span class="sh-icon"><icon name="files" :size="22"/></span><div><h2>Files</h2><p>Papers and notes, with every version and their LaTeX sources.</p></div></header>
       <div class="sh-kpis"><div><b>{{ d.files.total }}</b><span>files</span></div><div><b>{{ d.files.human }}</b><span>by humans</span></div><div><b>{{ d.files.ai }}</b><span>by AI</span></div><div><b>{{ d.files.versions }}</b><span>versions</span></div></div>
-      <section class="panel"><h3>Recently updated</h3><a v-for="f in d.files.recent" :key="f.id" class="d-row" :href="link('files', f.id)"><origin-badge :origin="f.origin"/><span class="d-title">{{ f.title }}</span><small>v{{ f.versions }} · {{ timeAgo(f.updated_at) }}</small><span class="chev">›</span></a><div v-if="!d.files.recent.length" class="d-empty">No file yet.</div></section>
+      <section class="panel"><h3>Recently updated</h3><a v-for="f in d.files.recent" :key="f.id" class="d-row" :href="link('files', f.id)"><origin-badge :origin="f.origin"/><span class="d-title"><math-text :text="f.title"/></span><small>v{{ f.versions }} · {{ timeAgo(f.updated_at) }}</small><span class="chev">›</span></a><div v-if="!d.files.recent.length" class="d-empty">No file yet.</div></section>
     </template>
     <template v-else-if="kind === 'bib'">
       <header><span class="sh-icon"><icon name="book" :size="22"/></span><div><h2>Bibliography</h2><p>The literature of the project, ready to cite anywhere with @.</p></div></header>

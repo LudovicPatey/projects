@@ -42,7 +42,7 @@ const HelpBlock = {
       <tbody><tr v-for="(r, i) in block.rows" :key="i"><td v-for="(c, j) in r" :key="j"><help-inline :text="c" :pid="pid"/></td></tr></tbody>
     </table></div>
     <section v-else-if="block.type === 'live' && lines.length" class="help-live" aria-label="In this project">
-      <header><span class="help-dot"></span> In {{ ctx.project.title }}</header>
+      <header><span class="help-dot"></span> In <math-text :text="ctx.project.title"/></header>
       <template v-for="(l, i) in lines" :key="i">
         <pre v-if="l.code" class="help-code"><code>{{ l.code }}</code></pre>
         <div v-else class="help-live-line"><p><help-inline :text="l.text" :pid="pid"/></p>
@@ -79,7 +79,7 @@ export const HelpView = {
   },
   template: `<div class="help" :class="{reading: !!slug}">
     <aside class="help-nav">
-      <header><a :href="home"><h1>Help center</h1></a><p v-if="ctx" class="muted small ellipsis">Adapted to {{ ctx.project.title }}</p></header>
+      <header><a :href="home"><h1>Help center</h1></a><p v-if="ctx" class="muted small ellipsis">Adapted to <math-text :text="ctx.project.title"/></p></header>
       <div class="search"><icon name="search" :size="15"/><input v-model="q" type="search" placeholder="Search the help…" aria-label="Search the help center"></div>
       <nav class="help-index" aria-label="Help articles">
         <template v-if="searching">
@@ -110,12 +110,12 @@ export const HelpView = {
 
       <div v-else class="help-article help-home">
         <h1>How can we help?</h1>
-        <p class="help-summary">Guides for every feature<template v-if="ctx">, with pointers to what is happening in <b>{{ ctx.project.title }}</b></template>.</p>
+        <p class="help-summary">Guides for every feature<template v-if="ctx">, with pointers to what is happening in <b><math-text :text="ctx.project.title"/></b></template>.</p>
         <p><button type="button" class="btn" @click="startTour"><icon name="help" :size="16"/> Take the guided tour</button></p>
         <section v-if="steps.length" class="help-live"><header><span class="help-dot"></span> Suggested next steps in this project</header>
           <div class="help-next"><div v-for="s in steps" :key="s.text"><a :href="pointer(s.to)"><icon :name="s.icon" :size="16"/> <math-text :text="s.text"/></a><a class="how" :href="articleHref(s.help)">How?</a></div></div></section>
         <section v-if="!pid && projects.length" class="help-live"><header><span class="help-dot"></span> Open the help for a project</header>
-          <div class="help-pointers"><a v-for="x in projects" :key="x.id" :href="'#/p/' + x.id + '/help'">{{ x.title }}</a></div></section>
+          <div class="help-pointers"><a v-for="x in projects" :key="x.id" :href="'#/p/' + x.id + '/help'"><math-text :text="x.title"/></a></div></section>
         <div class="help-cards"><a v-for="g in groups" :key="g.id" :href="articleHref(g.articles[0].slug)"><span><icon :name="g.icon" :size="18"/></span><b>{{ g.title }}</b><small>{{ g.articles.length }} {{ g.articles.length === 1 ? 'article' : 'articles' }}</small></a></div>
       </div>
     </main>

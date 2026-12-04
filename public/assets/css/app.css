@@ -176,6 +176,11 @@ h1 { font-size: 24px; } h2 { font-size: 16px; } h3 { font-size: 15px; } h4 { fon
 .file-li.o-ai { border-left-color: #c4b5fd; }
 .file-li.o-human { border-left-color: #99d5cb; }
 .file-text { min-width: 0; flex: 1; }
+.file-li .li-meta { min-width: 0; }
+.file-li .li-meta > span { flex: none; }
+.file-li .li-meta > .file-origin { flex: 0 1 auto; min-width: 0; }
+.file-origin > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file-origin .icon { flex: none; }
 .file-icon { width: 34px; height: 34px; border-radius: 8px; display: grid; place-items: center; flex: none; }
 .file-icon.human { background: var(--human-bg); color: var(--human); }
 .file-icon.ai { background: var(--ai-bg); color: var(--ai); }
@@ -250,6 +255,26 @@ h1 { font-size: 24px; } h2 { font-size: 16px; } h3 { font-size: 15px; } h4 { fon
 .origin-opt.human.on { border-color: var(--human); background: var(--human-bg); }
 .origin-opt.ai.on { border-color: var(--ai); background: var(--ai-bg); }
 .upload-form { max-width: 640px; }
+/* A zone that takes files by a drop or a click, with the files chosen above it. */
+.file-drop { display: grid; gap: 6px; }
+.fd-zone { display: flex; align-items: center; gap: 10px; padding: 14px 16px; border: 2px dashed #c3c8d2; border-radius: 10px; color: var(--muted); cursor: pointer; font-size: 13px; background: #fff; }
+.fd-zone b { color: var(--text); font-weight: 600; }
+.fd-zone u { color: var(--accent); text-decoration: none; font-weight: 600; }
+.fd-zone small { display: block; color: var(--muted); font-size: 12px; margin-top: 1px; }
+.fd-zone > .icon { flex: none; color: var(--accent); }
+.fd-zone:hover, .file-drop.over .fd-zone { border-color: var(--accent); background: var(--accent-2); }
+.file-drop.has .fd-zone { padding: 8px 12px; border-width: 1px; }
+.fd-zone.disabled { opacity: .55; cursor: default; }
+.fd-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+.fd-list li { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 6px 6px 6px 10px; border: 1px solid var(--line); border-radius: 8px; background: #fff; font-size: 13px; }
+.fd-list li > .icon { flex: none; color: var(--muted); }
+.fd-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fd-list small { flex: none; color: var(--muted); }
+/* A page that takes files dropped anywhere on it: its edge and a line say what the drop does. */
+.page-drop { position: relative; }
+.page-drop.over { outline: 2px dashed var(--accent); outline-offset: -4px; }
+.page-drop-hint { position: absolute; z-index: 20; top: 14px; left: 50%; transform: translateX(-50%); display: flex; align-items: center; gap: 8px; max-width: calc(100% - 32px); padding: 9px 16px; border-radius: 10px; background: var(--accent); color: #fff; font-weight: 600; font-size: 13.5px; box-shadow: var(--shadow-lg); pointer-events: none; }
+.page-drop-hint .icon { flex: none; }
 .progress { height: 4px; background: var(--line-2); border-radius: 2px; overflow: hidden; margin: 8px 0; }
 .progress div { height: 100%; background: var(--accent); transition: width .2s; }
 
@@ -1862,6 +1887,15 @@ input:focus-visible, select:focus-visible, textarea:focus-visible { outline: non
 .ai-pending { display: flex; align-items: flex-start; gap: 7px; margin: 6px 0 10px; padding: 7px 10px; border: 1px dashed var(--line); border-radius: 8px; background: var(--panel-2); color: var(--muted); font-size: 13px; line-height: 1.45; }
 .ai-pending > .icon, .ai-pending > svg { flex: none; margin-top: 2px; }
 .ai-pending > span { min-width: 0; }
+/* The AI work on a question: what runs, on which client, and what the page shows once it has worked. */
+.q-ai-work { list-style: none; margin: 0 0 10px; padding: 0; display: grid; gap: 6px; }
+.q-ai-work li { display: flex; align-items: flex-start; gap: 9px; padding: 8px 11px; border: 1px dashed var(--line); border-radius: 8px; background: var(--panel-2); font-size: 13px; line-height: 1.45; }
+.q-ai-work li.running { border-style: solid; border-color: #d9cdfb; background: var(--ai-bg); }
+.q-ai-work li > .icon { flex: none; margin-top: 2px; color: var(--muted); }
+.q-ai-work li.running > .icon { color: var(--ai); }
+.q-ai-work li > div { min-width: 0; }
+.q-ai-work small { display: block; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+.q-ai-work p { margin: 3px 0 0; color: var(--muted); }
 .ai-pending b { color: var(--text); font-weight: 600; }
 .ai-pending-pass { display: block; margin-top: 2px; }
 .ai-pending.compact { margin: 4px 0; padding: 4px 8px; font-size: 12px; }

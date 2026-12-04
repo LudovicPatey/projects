@@ -158,3 +158,38 @@ export function sortStrategies(list) {
   const rank = { active: 0, blocked: 1, idea: 2, succeeded: 3, failed: 4, abandoned: 5 };
   return [...list].sort((a, b) => (rank[a.status] ?? 9) - (rank[b.status] ?? 9) || String(b.updated_at).localeCompare(String(a.updated_at)) || a.id - b.id);
 }
+
+const AI_WORK_NAME = { prover: 'Native prover', derive: 'Proof search', ask: 'Question to an AI', review: 'Proof review', lean: 'Lean formalization', latex: 'LaTeX export' };
+
+/**
+ * The AI work on a question (QuestionController::aiWork), as its page shows it above the strategies: what runs and on which client,
+ * or what waits and for whom, and what the page will show once it has worked. A Danus proof search shares its state as a strategy
+ * only after its first round, so meanwhile the question would look untouched.
+ */
+export function aiWorkRows(work, strategies = []) {
+  return (work || []).map((w) => {
+    const name = AI_WORK_NAME[w.kind] || 'AI task';
+    if (w.kind === 'prover') {
+      const strategy = w.has_strategy ? 'It revises its strategy, Proof search with the native prover, below after each lead round.'
+        : 'Its strategy, Proof search with the native prover, appears below after its first lead round.';
+      if (w.status === 'running') {
+        return { id: `c${w.campaign_id}`, href: null, running: true, head: `${name} running`, on: null,
+          who: [w.client || 'An AI client', w.ai_model, w.owner && `for ${w.owner}`, w.rounds > 1 && `${w.rounds} rounds at once`].filter(Boolean).join(' · '), at: w.started_at,
+          text: `${strategy} The facts its verifier accepts are added as they come.` };
+      }
+      return { id: `c${w.campaign_id}`, href: null, running: false, head: w.status === 'paused' ? `${name} paused` : `${name} waiting`, on: null,
+        who: w.requested_by ? `Started by ${w.requested_by}` : 'Started by a member', at: w.created_at,
+        text: w.status === 'paused' ? 'No client works on it until a member resumes it.' : `No client works on it now: it goes on when a member's client that proves takes a round. ${strategy}` };
+    }
+    const on = w.strategy_id ? (strategies.find((s) => s.id === w.strategy_id)?.title ?? null) : null;
+    if (w.status === 'running') {
+      const danus = w.kind === 'derive' && /\(danus\)/i.test(w.client || '');
+      const text = w.kind !== 'derive' ? 'Its result appears on the AI page when it is done.'
+        : danus ? 'Its strategy appears below after its first round, once its agents write where the search stands, and is revised as the search goes. The facts it proves are linked to this question when it stops.'
+          : 'The facts it proves are linked to this question when it stops.';
+      return { id: w.id, href: w.id, running: true, head: `${name} running`, on, who: [w.client || 'An AI client', w.ai_model, w.owner && `for ${w.owner}`].filter(Boolean).join(' · '), at: w.started_at, text };
+    }
+    return { id: w.id, href: w.id, running: false, head: `${name} waiting`, on, who: w.requested_by ? `Asked by ${w.requested_by}` : 'Asked by the platform', at: w.created_at,
+      text: w.kind === 'derive' ? 'It starts when a member starts a proof search from their AI client.' : 'It starts when an AI client takes it.' };
+  });
+}

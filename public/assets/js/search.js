@@ -92,7 +92,7 @@ export const GlobalSearch = {
               <span v-if="r.snippet" class="gs-snippet"><em v-if="r.field && showField(r)">{{ r.field }}:</em> <math-text :text="r.snippet" :highlight="terms"/></span>
             </span>
             <span class="gs-meta"><span v-if="r.type !== 'fact' && r.type !== 'reference' && r.badge" class="tag">{{ r.badge }}</span>
-              <span v-if="!scoped && r.type !== 'project' && r.type !== 'help'" class="gs-project">{{ r.project_title }}</span></span>
+              <span v-if="!scoped && r.type !== 'project' && r.type !== 'help'" class="gs-project"><math-text :text="r.project_title"/></span></span>
           </a>
         </section>
       </div>

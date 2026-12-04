@@ -1,12 +1,14 @@
 import { api } from '../api.js';
+import { texToUnicode } from '../bare-tex.js';
 import { store, go, link, attempt, toast, refreshMentionables, unreadCount, markRead, markItemUnread } from '../store.js';
-import { timeAgo, fullDate, fileSize, isTextFile } from '../util.js';
+import { timeAgo, fullDate, fileSize, isTextFile, formatDuration } from '../util.js';
 import { SourceFacts, sourceFactsMixin } from '../source-facts.js';
 import { kindLabel } from '../fact-format.js';
+import { hasFiles, splitUpload, titleFromName } from '../file-drop.js';
 
 /** Upload form used both for a new file and for a new version. */
 const UploadForm = {
-  props: { mode: String, doc: Object },
+  props: { mode: String, doc: Object, initial: Array }, // initial: files dropped on the page, which opened this form
   emits: ['done', 'cancel'],
   data() {
     return {
@@ -14,6 +16,7 @@ const UploadForm = {
       pdf: null, sources: [], progress: null,
     };
   },
+  created() { if (this.initial?.length) this.addFiles(this.initial); },
   template: `<form class="upload-form" @submit.prevent="submit">
     <template v-if="mode === 'new'">
       <label class="field"><span>Title</span><input v-model="title" required placeholder="e.g. Proof sketch of Lemma 3"></label>
@@ -37,9 +40,9 @@ const UploadForm = {
     <label class="field" v-if="mode === 'version' && doc.origin === 'ai'"><span>Generation time in seconds <small class="muted">(optional, only if measured)</small></span>
       <input v-model="genSeconds" type="number" min="0" step="any"></label>
     <div class="field"><span>PDF <small class="muted">(required)</small></span>
-      <input type="file" accept="application/pdf,.pdf" @change="pdf = $event.target.files[0] || null"></div>
-    <div class="field"><span>LaTeX sources <small class="muted">(optional — .tex, .bib, figures, or a .zip)</small></span>
-      <input type="file" multiple @change="sources = [...$event.target.files]">
+      <file-drop v-model="pdf" accept="application/pdf,.pdf" what="a PDF" :disabled="progress !== null"/></div>
+    <div class="field"><span>LaTeX sources <small class="muted">(optional)</small></span>
+      <file-drop v-model="sources" multiple what="the sources" hint=".tex, .bib, figures, or one .zip of them" :disabled="progress !== null"/>
       <label v-if="mode === 'version' && hasPrevSources" class="check"><input type="checkbox" v-model="keepSources" :disabled="sources.length > 0">
         Keep the sources of the current version if none are uploaded</label></div>
     <label class="field"><span>Version notes <small class="muted">(optional)</small></span>
@@ -54,6 +57,13 @@ const UploadForm = {
     hasPrevSources() { return this.doc?.versions?.find((v) => v.is_current)?.files.some((f) => f.role !== 'pdf'); },
   },
   methods: {
+    /** Files dropped on the page while this form is open, or that opened it: the first PDF is the file, the rest its sources. */
+    addFiles(list) {
+      const { pdf, sources } = splitUpload(list, !!this.pdf);
+      if (pdf) { this.pdf = pdf; if (this.mode === 'new' && !this.title.trim()) this.title = titleFromName(pdf.name); }
+      const known = new Set(this.sources.map((f) => `${f.name}:${f.size}`));
+      this.sources = [...this.sources, ...sources.filter((f) => !known.has(`${f.name}:${f.size}`))];
+    },
     async submit() {
       if (this.mode === 'new' && !this.title.trim()) return toast('Please give a title', 'error');
       if (this.mode === 'new' && !this.origin) return toast('Please state whether a human or an AI wrote this file', 'error');
@@ -95,10 +105,15 @@ export const FilesView = {
       docs: [], loaded: false, filter: 'all', search: '',
       doc: null, docError: null, tab: 'preview', uploading: false, newVersion: false, editing: null,
       threads: [], pending: null, activeThread: null, allVersions: false,
-      textPreview: null, backlinks: [],
+      textPreview: null, backlinks: [], dropped: null, dragOver: false,
     };
   },
   computed: {
+    dropHint() {
+      if (this.uploading) return 'Drop to add these files to the upload: a PDF is the file, the others its sources';
+      if (this.newVersion || (this.doc && this.id)) return `Drop to upload a new version of “${texToUnicode(this.doc.title)}”. You check it before it is sent.`;
+      return 'Drop to upload a new file. You give its title and who wrote it before it is sent.';
+    },
     filtered() {
       const q = this.search.toLowerCase();
       return this.docs.filter((d) => (this.filter === 'all' || d.origin === this.filter)
@@ -133,10 +148,11 @@ export const FilesView = {
     'query.fact'(v) { if (v && this.doc?.id === this.id) this.showFact(+v); },
   },
   mounted() { this.loadList(); },
-  template: `<div class="cols3">
+  template: `<div class="cols3 page-drop" :class="{over: dragOver}" @dragenter="dragEnter" @dragover="dragEnter" @dragleave="dragLeave" @drop="dropFiles">
+  <div v-if="dragOver" class="page-drop-hint" aria-hidden="true"><icon name="upload" :size="22"/><span>{{ dropHint }}</span></div>
   <section class="col col-list">
     <header class="col-head"><h2>Files</h2>
-      <div class="row-gap"><mark-all-read type="document"/><button class="btn primary sm" @click="startUpload"><icon name="upload" :size="14"/> Upload</button></div></header>
+      <div class="row-gap"><mark-all-read type="document"/><button class="btn primary sm" @click="startUpload()"><icon name="upload" :size="14"/> Upload</button></div></header>
     <div class="col-tools">
       <div class="seg">
         <button :class="{on: filter==='all'}" @click="filter='all'">All <b class="seg-n plain">{{ counts.all }}</b></button>
@@ -152,8 +168,7 @@ export const FilesView = {
           <div class="li-subject li-with-badge"><span><math-text :text="d.title"/></span><unread-badge type="document" :id="d.id"/></div>
           <div class="li-snippet">v{{ d.current_version_no }} · {{ timeAgo(d.updated_at) }} · {{ d.created_by_name }}</div>
           <div class="li-meta">
-            <origin-badge :origin="d.origin" :model="d.ai_model"/>
-            <ai-meta :model="d.ai_model" :user="d.ai_user_name" :ms="d.ai_generation_ms"/>
+            <span class="origin file-origin" :class="d.origin" :title="originTitle(d)"><icon :name="d.origin === 'ai' ? 'bot' : 'user'" :size="12"/><span>{{ d.origin === 'ai' ? (d.ai_model || 'AI') : 'Human' }}</span></span>
             <span v-if="d.source_count" title="LaTeX sources"><icon name="code" :size="12"/> {{ d.source_count }}</span>
             <span v-if="d.version_count > 1" title="Versions"><icon name="history" :size="12"/> {{ d.version_count }}</span>
             <span v-if="d.open_threads" title="Open comment threads"><icon name="comment" :size="12"/> {{ d.open_threads }}</span>
@@ -167,7 +182,7 @@ export const FilesView = {
   <section class="col col-main">
     <template v-if="uploading">
       <header class="col-head"><h2>Upload a file</h2></header>
-      <div class="pad"><upload-form mode="new" @done="onCreated" @cancel="uploading=false"/></div>
+      <div class="pad"><upload-form ref="form" mode="new" :initial="dropped" @done="onCreated" @cancel="cancelUpload"/></div>
     </template>
     <template v-else-if="doc && version">
       <div class="doc-banner" :class="doc.origin">
@@ -260,7 +275,7 @@ export const FilesView = {
       </div>
     </template>
     <div v-else-if="docError" class="placeholder">{{ docError }}</div>
-    <section-home v-else kind="files"><button class="btn primary" @click="startUpload"><icon name="upload" :size="15"/> Upload a file</button></section-home>
+    <section-home v-else kind="files"><button class="btn primary" @click="startUpload()"><icon name="upload" :size="15"/> Upload a file</button></section-home>
   </section>
 
   <section class="col col-comments">
@@ -274,7 +289,7 @@ export const FilesView = {
   </section>
 
   <modal v-if="newVersion" title="Upload a new version" @close="newVersion=false">
-    <upload-form mode="version" :doc="doc" @done="onNewVersion" @cancel="newVersion=false"/>
+    <upload-form ref="vform" mode="version" :doc="doc" :initial="dropped" @done="onNewVersion" @cancel="newVersion = false; dropped = null"/>
   </modal>
   <modal v-if="editing" title="Edit file details" @close="editing=null">
     <form @submit.prevent="saveEdit">
@@ -291,6 +306,12 @@ export const FilesView = {
   </modal>
 </div>`,
   methods: {
+    /** The file list names who wrote a file in one pill; the rest of what is known of an AI file is on hover. */
+    originTitle(d) {
+      if (d.origin !== 'ai') return 'Written by a human';
+      const t = formatDuration(d.ai_generation_ms);
+      return [`Written by AI: ${d.ai_model || 'model not given'}`, d.ai_user_name && `For ${d.ai_user_name}`, t ? `Generation time: ${t}` : 'Generation time not reported'].filter(Boolean).join('\n');
+    },
     timeAgo, fullDate, fileSize, isTextFile, link, markItemUnread,
     unreadOf(id) { return unreadCount('document', id); },
     threadFilter(t) { return this.allVersions || !t.anchor?.version_id || t.anchor.version_id === this.version?.id; },
@@ -331,15 +352,31 @@ export const FilesView = {
       if (!this.doc) return;
       this.backlinks = (await attempt(() => api.get(`api/projects/${this.pid}/backlinks?type=document&target=${this.doc.id}`)))?.backlinks || [];
     },
-    startUpload() { this.uploading = true; if (this.id) go(`/p/${this.pid}/files?upload=1`); },
+    // The form has its own address: on a phone, the page shows its main column only for an address that opens something.
+    startUpload(files = null) { this.dropped = files; this.uploading = true; if (this.id || !this.query?.upload) go(`/p/${this.pid}/files?upload=1`); },
+    cancelUpload() { this.uploading = false; this.dropped = null; if (this.query?.upload) go(`/p/${this.pid}/files`); },
+    // Files dragged onto the page: into the form that is open, else a new version of the file shown, else a new file.
+    dragEnter(ev) { if (hasFiles(ev)) { ev.preventDefault(); ev.dataTransfer.dropEffect = 'copy'; this.dragOver = true; } },
+    dragLeave(ev) { if (!ev.currentTarget.contains(ev.relatedTarget)) this.dragOver = false; },
+    dropFiles(ev) {
+      if (!hasFiles(ev)) return;
+      ev.preventDefault(); this.dragOver = false;
+      const files = [...ev.dataTransfer.files];
+      if (!files.length) return;
+      if (this.uploading && this.$refs.form) return this.$refs.form.addFiles(files);
+      if (this.newVersion && this.$refs.vform) return this.$refs.vform.addFiles(files);
+      this.dropped = files;
+      if (this.doc && this.id) this.newVersion = true;
+      else this.startUpload(files);
+    },
     async onCreated(d) {
-      this.uploading = false;
+      this.uploading = false; this.dropped = null;
       await this.loadList();
       refreshMentionables();
       go(`/p/${this.pid}/files/${d.id}`);
     },
     async onNewVersion(d) {
-      this.newVersion = false;
+      this.newVersion = false; this.dropped = null;
       this.doc = d;
       this.loadList();
       go(`/p/${this.pid}/files/${d.id}`);
@@ -359,7 +396,7 @@ export const FilesView = {
       if (d) { this.doc = d; this.editing = null; this.loadList(); refreshMentionables(); }
     },
     async remove() {
-      if (!confirm(`Delete “${this.doc.title}” and all its versions?`)) return;
+      if (!confirm(`Delete “${texToUnicode(this.doc.title)}” and all its versions?`)) return;
       if (await attempt(() => api.del(`api/documents/${this.doc.id}`), 'File deleted')) {
         await this.loadList(); refreshMentionables(); go(`/p/${this.pid}/files`);
       }

@@ -93,8 +93,20 @@ final class BibTex
         return "@$type{" . $key . ",\n" . implode(",\n", $lines) . "\n}";
     }
 
-    /** Removes TeX braces/commands for display. */
+    /**
+     * Removes TeX braces/commands for display. A formula between dollars is kept as written, braces included: the interface
+     * typesets it, and "$\emptyset^{(\omega)}$" without its braces would read "$\emptyset^(ω)$".
+     */
     public static function plain(string $s): string
+    {
+        $parts = preg_split('/(\$[^$]*\$)/', $s, -1, PREG_SPLIT_DELIM_CAPTURE) ?: [$s];
+        $out = '';
+        foreach ($parts as $i => $part) $out .= $i % 2 ? $part : self::plainText($part);
+        if (class_exists(\Normalizer::class)) $out = \Normalizer::normalize($out, \Normalizer::FORM_C) ?: $out;
+        return trim($out);
+    }
+
+    private static function plainText(string $s): string
     {
         $s = preg_replace('/\\\\(textit|textbf|emph|mathrm|text)\{([^{}]*)\}/', '$2', $s);
         $marks = ["'" => "\u{301}", '`' => "\u{300}", '^' => "\u{302}", '"' => "\u{308}", '~' => "\u{303}", '=' => "\u{304}", '.' => "\u{307}",
@@ -105,9 +117,7 @@ final class BibTex
         $letters = ['ss' => 'ß', 'ae' => 'æ', 'AE' => 'Æ', 'oe' => 'œ', 'OE' => 'Œ', 'aa' => 'å', 'AA' => 'Å', 'o' => 'ø', 'O' => 'Ø', 'l' => 'ł', 'L' => 'Ł'];
         $s = preg_replace_callback('/\\\\(ss|ae|AE|oe|OE|aa|AA|o|O|l|L)(?![A-Za-z])\s*/', fn($m) => $letters[$m[1]], $s);
         $s = str_replace(['---', '--'], ['—', '–'], $s);
-        $s = str_replace(['{', '}', '\\&', '~'], ['', '', '&', ' '], $s);
-        if (class_exists(\Normalizer::class)) $s = \Normalizer::normalize($s, \Normalizer::FORM_C) ?: $s;
-        return trim($s);
+        return str_replace(['{', '}', '\\&', '~'], ['', '', '&', ' '], $s);
     }
 
     /** "Tao, Terence" becomes "Terence Tao". */

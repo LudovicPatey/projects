@@ -1,11 +1,12 @@
 // Open questions: a tree of questions and sub-questions, each with proof strategies and their history.
 import { api } from '../api.js';
+import { texToUnicode } from '../bare-tex.js';
 import { store, go, link, attempt, markRead, markItemUnread, refreshCounters, refreshMentionables } from '../store.js';
 import { timeAgo, fullDate } from '../util.js';
 import { StackBar } from '../dashboard.js';
 import { STATUS } from '../factgraph.js';
 import { FACT_GROUPS, ORIGINS, factLinkCounts, factLinkRows, isFound } from '../question-facts.js';
-import { ANSWER_KIND, ANSWER_STATE, FACT_SUPPORT, PRIORITY, QUESTION_STATUS, STRATEGY_STATUS, answerActions, buildTree, isClosed, progress, sortStrategies, unreadOf, validParents, visibleRows } from '../questions-model.js';
+import { ANSWER_KIND, ANSWER_STATE, FACT_SUPPORT, PRIORITY, QUESTION_STATUS, STRATEGY_STATUS, aiWorkRows, answerActions, buildTree, isClosed, progress, sortStrategies, unreadOf, validParents, visibleRows } from '../questions-model.js';
 
 const LINK_ICONS = { fact: 'graph', document: 'files', bib: 'book' };
 const LINK_GROUPS = { fact: 'Facts', document: 'Files', bib: 'References' };
@@ -112,6 +113,8 @@ export const QuestionsView = {
     settled() { return this.node ? progress(this.node) : { done: 0, total: 0 }; },
     strategyBacklinks() { return this.strategy ? this.sBacklinks : []; },
     strategies() { return sortStrategies(this.question?.strategies || []); },
+    aiWork() { return aiWorkRows(this.question?.ai_work, this.question?.strategies); },
+    searchPosts() { return this.aiWork.some((w) => /strategy.*appears below after its first/.test(w.text)); },
     strategyId() { return this.query?.strategy ? +this.query.strategy : null; },
     strategy() { return this.question?.strategies.find((s) => s.id === this.strategyId) || null; },
     shownRevision() { return this.strategy?.revisions.find((r) => r.revision_no === this.viewedRevision) || null; },
@@ -161,7 +164,7 @@ export const QuestionsView = {
     </div>
     <div class="list q-tree" role="tree" aria-label="Questions and sub-questions">
       <div v-for="r in rows" :key="r.node.id" class="q-row" role="treeitem" :aria-expanded="r.hasChildren ? r.open : null" :aria-selected="r.node.id === id" :class="{active: r.node.id === id, dim: r.dimmed, closed: isClosed(r.node.status), 'is-new': !!unreadOf(r.node, unread)}" :style="{paddingLeft: 6 + Math.min(r.depth, 5) * 16 + 'px'}">
-        <button v-if="r.hasChildren" type="button" class="q-twist" :class="{open: r.open}" :aria-label="(r.open ? 'Collapse ' : 'Expand ') + r.node.title" @click="toggle(r.node.id)">›</button><span v-else class="q-twist none"></span>
+        <button v-if="r.hasChildren" type="button" class="q-twist" :class="{open: r.open}" :aria-label="(r.open ? 'Collapse ' : 'Expand ') + plainTitle(r.node.title)" @click="toggle(r.node.id)">›</button><span v-else class="q-twist none"></span>
         <a :href="link('questions', r.node.id)">
           <span class="q-title"><i v-if="r.node.priority === 'high'" class="q-high" title="High priority">!</i><math-text :text="r.node.title"/></span>
           <span class="q-meta"><state-tag icon :status="r.node.status" :map="qStatus"/><span v-if="r.node.strategies.length" class="q-count" :title="r.node.strategies.length + (r.node.strategies.length === 1 ? ' strategy' : ' strategies')"><icon name="route" :size="12"/> {{ r.node.strategies.length }}</span><span v-if="r.hasChildren" class="q-count" :title="progressOf(r.node).done + ' of ' + progressOf(r.node).total + ' sub-questions settled'"><icon name="target" :size="12"/> {{ progressOf(r.node).done }}/{{ progressOf(r.node).total }}</span><span v-if="r.node.pending_answers" class="q-pending">{{ r.node.pending_answers }} to ratify</span><span v-if="r.node.answer_at_risk" class="q-at-risk">Answer at risk</span></span>
@@ -238,7 +241,13 @@ export const QuestionsView = {
 
       <section class="q-section">
         <header><h2>Proof strategies <span v-if="strategies.length" class="count">{{ strategies.length }}</span></h2><button class="btn sm" @click="newStrategy"><icon name="plus" :size="14"/> Strategy</button></header>
-        <p v-if="!strategies.length" class="muted small">No strategy yet. Describe an approach, even a tentative one: its history is kept as it evolves.</p>
+        <ul v-if="aiWork.length" class="q-ai-work">
+          <li v-for="w in aiWork" :key="w.id" :class="{running: w.running}"><icon :name="w.running ? 'bot' : 'clock'" :size="16"/>
+            <div><a v-if="w.href" :href="link('ai', w.href)" title="Open this task on the AI page"><b>{{ w.head }}</b></a><b v-else>{{ w.head }}</b><template v-if="w.on"> on <math-text :text="w.on"/></template>
+              <small :title="fullDate(w.at)">{{ w.who }} · {{ w.running ? 'started' : 'asked' }} {{ timeAgo(w.at) }}</small>
+              <p>{{ w.text }}</p></div></li>
+        </ul>
+        <p v-if="!strategies.length" class="muted small">{{ searchPosts ? 'No strategy yet: the proof search above posts its own after its first round. You can describe an approach of yours too; its history is kept as it evolves.' : 'No strategy yet. Describe an approach, even a tentative one: its history is kept as it evolves.' }}</p>
         <article v-for="s in strategies" :key="s.id" class="q-strategy" :class="{on: s.id === strategyId}">
           <a class="q-s-head" :href="strategyHref(s)" :aria-expanded="s.id === strategyId">
             <state-tag icon :status="s.status" :map="sStatus"/><b><math-text :text="s.title"/></b>
@@ -253,7 +262,7 @@ export const QuestionsView = {
               <button class="icon-btn" title="Mark as unread" aria-label="Mark strategy as unread" @click="markUnread('strategy', s.id)"><icon name="mail" :size="16"/></button>
               <button v-if="canDeleteStrategy" class="icon-btn" title="Delete this strategy" aria-label="Delete this strategy" @click="removeStrategy(s)"><icon name="trash" :size="16"/></button>
             </div>
-            <div v-if="shownRevision" class="q-old"><span>Viewing version {{ shownRevision.revision_no }}: <b>{{ shownRevision.title }}</b> ({{ sStatus[shownRevision.status]?.label }})</span><button class="link-btn" @click="viewedRevision = null">Back to current</button></div>
+            <div v-if="shownRevision" class="q-old"><span>Viewing version {{ shownRevision.revision_no }}: <b><math-text :text="shownRevision.title"/></b> ({{ sStatus[shownRevision.status]?.label }})</span><button class="link-btn" @click="viewedRevision = null">Back to current</button></div>
             <p v-if="(shownRevision || s).follows?.length" class="q-follow"><icon name="route" :size="14"/><span>{{ shownRevision ? 'This version followed' : 'Follows' }} the team's {{ (shownRevision || s).follows.length === 1 ? 'strategy' : 'strategies' }}
               <template v-for="(f, i) in (shownRevision || s).follows" :key="f.id">{{ i ? (i === (shownRevision || s).follows.length - 1 ? ' and ' : ', ') : '' }}“<a :href="strategyHref({id: f.id})"><math-text :text="f.title"/></a>”<template v-if="f.route"> ({{ routeLabel(f.route) }})</template></template>.
               The prover reads {{ (shownRevision || s).follows.length === 1 ? 'that strategy' : 'those strategies' }} and never changes them.</span></p>
@@ -294,7 +303,7 @@ export const QuestionsView = {
   <modal v-if="qForm" :title="qForm.id ? 'Edit question' : (qForm.parent_id ? 'New sub-question' : 'New question')" wide @close="qForm = null">
     <div>
       <label class="field"><span>Title</span><input v-model="qForm.title" maxlength="255" autofocus placeholder="Short statement of the question ($…$ for LaTeX)"></label>
-      <label class="field"><span>Part of</span><select v-model.number="qForm.parent_id"><option :value="0">Nothing: this is a big question</option><option v-for="p in parentOptions" :key="p.id" :value="p.id">{{ p.title }}</option></select></label>
+      <label class="field"><span>Part of</span><select v-model.number="qForm.parent_id"><option :value="0">Nothing: this is a big question</option><option v-for="p in parentOptions" :key="p.id" :value="p.id">{{ plainTitle(p.title) }}</option></select></label>
       <div class="grid2"><label class="field"><span>Status</span><select v-model="qForm.status"><option v-for="(s, k) in qStatus" :key="k" :value="k">{{ s.label }}</option></select></label>
       <label class="field"><span>Priority</span><select v-model="qForm.priority"><option v-for="(l, k) in priorities" :key="k" :value="k">{{ l }}</option></select></label></div>
       <div class="field"><span>Statement</span><rich-editor ref="qEd" :initial-html="qForm.html" :min-height="130" placeholder="Precise statement, context, why it matters… (@ mentions, $…$ LaTeX)" @submit="saveQuestion"/></div>
@@ -470,7 +479,7 @@ export const QuestionsView = {
       this.loadList();
     },
     async removeQuestion() {
-      if (!confirm(`Delete “${this.question.title}” and its strategies?`)) return;
+      if (!confirm(`Delete “${texToUnicode(this.question.title)}” and its strategies?`)) return;
       const parent = this.question.parent_id;
       if (await attempt(() => api.del(`api/questions/${this.question.id}`), 'Question deleted')) { await this.loadList(); go(`/p/${this.pid}/questions${parent ? '/' + parent : ''}`); }
     },
@@ -503,7 +512,7 @@ export const QuestionsView = {
       if (r) { this.question = r.question; this.viewedRevision = null; this.loadList(); }
     },
     async removeStrategy(s) {
-      if (!confirm(`Delete the strategy “${s.title}” and its history?`)) return;
+      if (!confirm(`Delete the strategy “${texToUnicode(s.title)}” and its history?`)) return;
       if (await attempt(() => api.del(`api/strategies/${s.id}`), 'Strategy deleted')) { await this.reload(); go(link('questions', this.id).slice(1)); }
     },
 

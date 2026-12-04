@@ -521,6 +521,43 @@ final class QuestionController
         }, $rows);
     }
 
+    /**
+     * The AI work on a question or one of its strategies, running now or waiting for a client: a proof search shares its strategy
+     * only after its first round, so the page says that one is under way rather than leaving the question looking untouched.
+     * Running work names the client (as the AI page does), its model and its owner; waiting work, who asked for it.
+     */
+    public static function aiWork(int $pid, int $qid, array $strategyIds): array
+    {
+        $ids = implode(',', array_map('intval', $strategyIds));
+        $rows = Db::all("SELECT t.id, t.kind, t.status, t.source_type, t.source_id, t.client_name, t.ai_model, t.started_at, t.created_at,
+                                o.name AS owner, r.name AS requester
+                         FROM ai_tasks t LEFT JOIN users o ON o.id = t.claimed_by LEFT JOIN users r ON r.id = t.requested_by
+                         WHERE t.project_id = ? AND (t.status = 'pending' OR (t.status = 'running' AND t.lease_until >= ?))
+                           AND ((t.source_type = 'question' AND t.source_id = ?)" . ($ids !== '' ? " OR (t.source_type = 'strategy' AND t.source_id IN ($ids))" : '') . ")
+                         ORDER BY t.id", [$pid, gmdate('Y-m-d H:i:s'), $qid]);
+        $out = array_map(function ($t) {
+            $running = $t['status'] === 'running';
+            return ['id' => (int)$t['id'], 'kind' => $t['kind'], 'status' => $t['status'],
+                'strategy_id' => $t['source_type'] === 'strategy' ? (int)$t['source_id'] : null,
+                'client' => $running ? AiTaskController::clientLabel($t['client_name']) : null, 'owner' => $running ? $t['owner'] : null,
+                'ai_model' => $running ? $t['ai_model'] : null, 'started_at' => $running ? $t['started_at'] : null,
+                'requested_by' => $t['requester'], 'created_at' => $t['created_at']];
+        }, $rows);
+        // A campaign of the native prover on the question: its rounds run on members' clients, the lead writes its strategy.
+        foreach (Db::all("SELECT c.id, c.status, c.strategy_id, c.created_at, u.name AS requester FROM prover_campaigns c LEFT JOIN users u ON u.id = c.created_by
+                          WHERE c.project_id = ? AND c.question_id = ? AND c.status IN ('active', 'paused') ORDER BY c.id", [$pid, $qid]) as $c) {
+            $rounds = Db::all("SELECT r.client_name, r.ai_model, r.started_at, u.name AS owner FROM prover_rounds r LEFT JOIN users u ON u.id = r.user_id
+                               WHERE r.campaign_id = ? AND r.status = 'running' AND r.started_at >= ? ORDER BY r.started_at", [$c['id'], gmdate('Y-m-d H:i:s', time() - 4 * 3600)]);
+            $first = $rounds[0] ?? null;
+            $out[] = ['id' => null, 'campaign_id' => (int)$c['id'], 'kind' => 'prover', 'status' => $first ? 'running' : ($c['status'] === 'paused' ? 'paused' : 'pending'),
+                'strategy_id' => $c['strategy_id'] === null ? null : (int)$c['strategy_id'], 'has_strategy' => $c['strategy_id'] !== null, 'rounds' => count($rounds),
+                'client' => $first ? AiTaskController::clientLabel($first['client_name']) : null, 'owner' => $first['owner'] ?? null,
+                'ai_model' => $first['ai_model'] ?? null, 'started_at' => $first['started_at'] ?? null, 'requested_by' => $c['requester'], 'created_at' => $c['created_at']];
+        }
+        usort($out, fn($a, $b) => [$b['status'] === 'running', $a['created_at']] <=> [$a['status'] === 'running', $b['created_at']]);
+        return $out;
+    }
+
     /** One question with its strategies, their full history and its links. */
     public static function present(array $q): array
     {
@@ -577,6 +614,7 @@ final class QuestionController
             'created_at' => $q['created_at'], 'updated_at' => $q['updated_at'], 'path' => $path,
             'strategies' => $strategies, 'links' => array_values(array_filter($links, fn($l) => $l['strategy_id'] === 0)),
             'answers' => self::answers($pid, $id),
+            'ai_work' => self::aiWork($pid, $id, array_map(fn($x) => (int)$x['id'], $strategies)),
             'comment_count' => (int)Db::value("SELECT COUNT(*) FROM comments WHERE target_type = 'oquestion' AND target_id = ?", [$id]),
             'last_activity_id' => Activity::latest($pid, 'oquestion', $id),
         ];

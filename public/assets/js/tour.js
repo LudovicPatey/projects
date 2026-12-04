@@ -56,7 +56,7 @@ export const TourGuide = {
     <section ref="bubble" class="tour-bubble" role="dialog" aria-modal="true" aria-labelledby="tour-title" aria-describedby="tour-text" :style="bubbleStyle">
       <i v-if="place.arrow !== null" class="tour-arrow" :class="place.side" :style="arrowStyle"></i>
       <p class="tour-count">Step {{ index + 1 }} of {{ steps.length }}</p>
-      <h2 id="tour-title">{{ step.title }}</h2>
+      <h2 id="tour-title"><math-text :text="step.title"/></h2>
       <p id="tour-text">{{ step.text }}</p>
       <div class="tour-dots" aria-hidden="true"><span v-for="(s, i) in steps" :key="s.id" :class="{on: i === index}"></span></div>
       <footer>

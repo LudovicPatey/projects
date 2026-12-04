@@ -1,4 +1,5 @@
 import { api } from '../api.js';
+import { texToUnicode } from '../bare-tex.js';
 import { explain } from '../action-help.js';
 import { store, go, link, attempt, toast, refreshProject, refreshMentionables, refreshCounters, markRead, markAllRead, isOnline } from '../store.js';
 import { timeAgo, fullDate, memberSince } from '../util.js';
@@ -64,7 +65,7 @@ export const ProjectsView = {
         </article>
       </div>
     </template>
-    <modal v-if="asking" :title="'Ask to join ' + asking.title" @close="asking = null">
+    <modal v-if="asking" :title="'Ask to join ' + plainTitle(asking.title)" @close="asking = null">
       <p class="muted small">{{ explain('join.ask') }}</p>
       <label class="field"><span>Why would you like to join? What do you work on, what could you bring?</span>
         <textarea v-model="motivation" rows="6" :maxlength="limits.motivation_max" autofocus placeholder="A few sentences for the owners"></textarea></label>
@@ -103,11 +104,11 @@ export const ProjectsView = {
       if (r) { this.asking = null; await this.loadOpen(); }
     },
     async withdraw(p) {
-      if (!confirm(`Withdraw your request to join “${p.title}”? ${explain('join.withdraw')}`)) return;
+      if (!confirm(`Withdraw your request to join “${texToUnicode(p.title)}”? ${explain('join.withdraw')}`)) return;
       const r = await attempt(() => api.del(`api/join-requests/${p.request.id}`), 'Request withdrawn');
       if (r) await this.loadOpen();
     },
-    initials(t) { return String(t).split(/[\s–—-]+/u).filter((w) => w.length > 2 && !['the', 'and', 'for', 'with'].includes(w.toLowerCase())).slice(0, 2).map((w) => w[0].toUpperCase()).join('') || '?'; },
+    initials(t) { return texToUnicode(t).split(/[\s–—-]+/u).filter((w) => w.length > 2 && !['the', 'and', 'for', 'with'].includes(w.toLowerCase())).slice(0, 2).map((w) => w[0].toUpperCase()).join('') || '?'; },
     tint(id) { return ['#4338ca', '#0f766e', '#7c3aed', '#b45309', '#0369a1', '#be185d'][id % 6]; },
     async create() {
       if (!this.title.trim()) return toast('A title is required', 'error');
@@ -334,7 +335,7 @@ export const MembersView = {
     },
     async setVisibility(v) {
       if (v === this.visibility) return;
-      if (!confirm(`Make “${this.p.title}” ${VISIBILITY[v].label.toLowerCase()}? ${explain('project.' + v)}`)) return;
+      if (!confirm(`Make “${texToUnicode(this.p.title)}” ${VISIBILITY[v].label.toLowerCase()}? ${explain('project.' + v)}`)) return;
       const r = await attempt(() => api.patch(`api/projects/${this.p.id}`, { visibility: v }), v === 'public' ? 'The project is public' : 'The project is private');
       if (r) { this.p.visibility = r.visibility; this.loadRequests(); }
     },
@@ -511,7 +512,7 @@ Do not mark anything as verified on my behalf. Humans and other models review th
     async copy(t) {
       try { await navigator.clipboard.writeText(t); toast('Copied'); } catch { toast('Could not copy. Select the text and copy it yourself.'); }
     },
-    initial(t) { return String(t).split(/[\s\u2013\u2014-]+/u).filter((w) => w.length > 2 && w.toLowerCase() !== 'the').slice(0, 2).map((w) => w[0].toUpperCase()).join('') || '?'; },
+    initial(t) { return texToUnicode(t).split(/[\s\u2013\u2014-]+/u).filter((w) => w.length > 2 && w.toLowerCase() !== 'the').slice(0, 2).map((w) => w[0].toUpperCase()).join('') || '?'; },
     async loadProjects() { const r = await attempt(() => api.get('api/projects')); if (r) this.projects = r.projects; },
     async loadKeys() { const r = await attempt(() => api.get('api/me/keys')); if (r) this.keys = r.keys; },
     async createKey() {
@@ -563,7 +564,7 @@ export const NotificationsDrawer = {
         <avatar :name="n.payload.by?.name" :id="n.payload.by?.id" :size="30"/>
         <div><div><b>{{ n.payload.by?.name }}</b> {{ label(n.kind) }}</div>
           <div class="notif-ex" v-if="n.payload.excerpt && !['added', 'join_accepted'].includes(n.kind)">“{{ n.payload.excerpt }}”</div>
-          <div class="muted small">{{ n.project_title }} · {{ timeAgo(n.created_at) }}</div></div>
+          <div class="muted small"><math-text :text="n.project_title"/> · {{ timeAgo(n.created_at) }}</div></div>
       </button>
     </div></aside></div>`,
   methods: {
