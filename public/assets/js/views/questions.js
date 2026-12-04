@@ -2,6 +2,9 @@
 import { api } from '../api.js';
 import { store, go, link, attempt, markRead, markItemUnread, refreshCounters, refreshMentionables } from '../store.js';
 import { timeAgo, fullDate } from '../util.js';
+import { StackBar } from '../dashboard.js';
+import { STATUS } from '../factgraph.js';
+import { FACT_GROUPS, ORIGINS, factLinkCounts, factLinkRows, isFound } from '../question-facts.js';
 import { ANSWER_KIND, ANSWER_STATE, FACT_SUPPORT, PRIORITY, QUESTION_STATUS, STRATEGY_STATUS, answerActions, buildTree, isClosed, progress, sortStrategies, unreadOf, validParents, visibleRows } from '../questions-model.js';
 
 const LINK_ICONS = { fact: 'graph', document: 'files', bib: 'book' };
@@ -23,8 +26,67 @@ const LinkChips = {
     <button type="button" class="icon-btn xs" title="Remove this link" aria-label="Remove this link" @click="$emit('remove', l)"><icon name="x" :size="12"/></button></span></div>`,
 };
 
+/**
+ * The facts linked to a question. Proof searches and derivations link every fact they find there, so the list can hold hundreds:
+ * a summary by status, then the facts members chose and those found by AI apart, worth reading first, searchable, a page at a time.
+ */
+const QuestionFacts = {
+  components: { StackBar },
+  props: { links: Array },
+  emits: ['remove', 'link'],
+  data() { return { origin: 'all', group: '', query: '', shown: 8 }; },
+  computed: {
+    counts() { return factLinkCounts(this.links); },
+    rows() { return factLinkRows(this.links, { origin: this.origin, group: this.group, query: this.query }); },
+    page() { return this.rows.slice(0, this.shown); },
+    segments() { return Object.entries(FACT_GROUPS).map(([k, g]) => [k, g.label, g.color]); },
+    origins() { return Object.entries(ORIGINS).map(([k, label]) => ({ k, label, n: this.counts[k] })); },
+    groups() { return FACT_GROUPS; },
+    filtered() { return this.origin !== 'all' || this.group || this.query.trim(); },
+  },
+  watch: { origin() { this.shown = 8; }, group() { this.shown = 8; }, query() { this.shown = 8; } },
+  methods: {
+    link, timeAgo, fullDate, isFound,
+    status(l) { return STATUS[l.status] || STATUS.unchecked; },
+    origin_(l) { return isFound(l) ? `Found by ${l.ai_model}` : `Linked by ${l.linked_by}`; },
+    originTitle(l) {
+      return isFound(l) ? `${l.linked_by}'s AI client (${l.ai_model}) proved this fact while working on this question, and linked it here.`
+        : `${l.linked_by} linked this fact to the question for its readers.`;
+    },
+  },
+  template: `<section class="q-section qf">
+    <header><h2>Linked facts <span v-if="counts.all" class="count">{{ counts.all }}</span></h2>
+      <button class="btn sm" title="Lists a fact of the project here for the question's readers. The fact and the question are left as they are." @click="$emit('link')"><icon name="link" :size="14"/> Link a fact</button></header>
+    <p v-if="!counts.all" class="muted small">No fact is linked yet. Members link facts that matter here, and AI clients link each fact they prove while working on this question.</p>
+    <template v-else>
+      <p class="muted small qf-intro"><b>Members</b>: facts a member linked for the question's readers. <b>Found by AI</b>: every fact an AI client proved while working on this question, linked as it was found, whatever its importance; <icon name="star" :size="12"/> marks those worth reading. A link changes nothing else, and its × removes it.</p>
+      <stack-bar :counts="counts.groups" :segments="segments" label="Linked facts by status"/>
+      <div class="qf-tools">
+        <div class="seg small" role="group" aria-label="Who linked them"><button v-for="o in origins" :key="o.k" :class="{on: origin === o.k}" :aria-pressed="origin === o.k" :disabled="!o.n && o.k !== 'all'" @click="origin = o.k">{{ o.label }} <b class="seg-n plain">{{ o.n }}</b></button></div>
+        <input v-model="query" type="search" class="qf-search" placeholder="Search key or title…" aria-label="Search the linked facts">
+        <select v-model="group" class="sm" aria-label="Status"><option value="">Any status</option><option v-if="counts.worth" value="worth">Worth reading ({{ counts.worth }})</option>
+          <option v-for="(g, k) in groups" :key="k" :value="k" :disabled="!counts.groups[k]">{{ g.label }} ({{ counts.groups[k] }})</option></select>
+      </div>
+      <ul v-if="page.length" class="qf-list">
+        <li v-for="l in page" :key="l.id" class="qf-row">
+          <span class="qf-mark"><icon v-if="l.worth_reading" name="star" :size="13" class="qf-star" title="Worth reading" aria-label="Worth reading"/></span>
+          <a class="qf-title" :href="link('facts', l.target_id)" :title="'Open ' + l.code"><math-text :text="l.title"/></a>
+          <span class="qf-meta"><span class="sf-status" :style="{color: status(l).color, background: status(l).bg}">{{ status(l).label }}</span>
+            <span class="qf-origin muted small" :title="originTitle(l)"><icon :name="isFound(l) ? 'bot' : 'user'" :size="12"/> {{ origin_(l) }} · <span :title="fullDate(l.created_at)">{{ timeAgo(l.created_at) }}</span></span></span>
+          <button type="button" class="icon-btn xs" title="Remove this link. The fact stays in the project, unchanged." aria-label="Remove this link" @click="$emit('remove', l)"><icon name="x" :size="12"/></button>
+        </li>
+      </ul>
+      <p v-else class="muted small">No linked fact matches. <button class="link-btn" @click="origin = 'all'; group = ''; query = ''">Show them all</button></p>
+      <div v-if="rows.length > page.length || filtered" class="qf-more muted small">
+        <span>{{ page.length }} of {{ rows.length }}<template v-if="filtered"> matching, {{ counts.all }} in all</template></span>
+        <button v-if="rows.length > page.length" class="btn xs" @click="shown += 20">Show {{ Math.min(20, rows.length - page.length) }} more</button>
+      </div>
+    </template>
+  </section>`,
+};
+
 export const QuestionsView = {
-  components: { StateTag, LinkChips },
+  components: { StateTag, LinkChips, QuestionFacts },
   props: { pid: Number, id: Number, query: Object },
   data() {
     return {
@@ -34,6 +96,8 @@ export const QuestionsView = {
     };
   },
   computed: {
+    // Files and references stay as chips under the statement; the facts have their own list.
+    otherLinks() { return (this.question?.links || []).filter((l) => l.target_type !== 'fact'); },
     me() { return store.user.id; },
     isOwner() { return store.project.my_role === 'owner'; },
     tree() { return buildTree(this.questions); },
@@ -133,8 +197,8 @@ export const QuestionsView = {
       </div>
       <rich-content v-if="question.statement_html" class="q-statement" :html="question.statement_html"/>
       <p v-else class="muted">No statement yet.</p>
-      <link-chips :links="question.links" @remove="removeLink"/>
-      <button class="link-btn" @click="openLink(0)"><icon name="link" :size="13"/> Link a fact, file or reference</button>
+      <link-chips :links="otherLinks" @remove="removeLink"/>
+      <button class="link-btn" @click="openLink(0, 'document')"><icon name="link" :size="13"/> Link a file or reference</button>
 
       <section class="q-section">
         <header><h2>Answer <span v-if="pendingAnswers" class="count">{{ pendingAnswers }} to ratify</span></h2><button v-if="!ratifiedAnswer" class="btn sm" :title="explain('answer.propose')" @click="newAnswer"><icon name="plus" :size="14"/> Propose an answer</button></header>
@@ -162,6 +226,8 @@ export const QuestionsView = {
         </article>
         <button v-if="closedAnswers.length" class="link-btn" @click="showClosed = !showClosed">{{ showClosed ? 'Hide' : 'Show' }} {{ closedAnswers.length }} earlier {{ closedAnswers.length === 1 ? 'proposal' : 'proposals' }}</button>
       </section>
+
+      <question-facts :links="question.links" @remove="removeLink" @link="openLink(0)"/>
 
       <section class="q-section">
         <header><h2>Sub-questions <span v-if="settled.total" class="count">{{ settled.done }}/{{ settled.total }} settled</span></h2><button class="btn sm" @click="newQuestion(question.id)"><icon name="plus" :size="14"/> Sub-question</button></header>
@@ -441,7 +507,7 @@ export const QuestionsView = {
       if (await attempt(() => api.del(`api/strategies/${s.id}`), 'Strategy deleted')) { await this.reload(); go(link('questions', this.id).slice(1)); }
     },
 
-    openLink(strategy) { this.linkForm = { strategy, type: 'fact', target: 0 }; },
+    openLink(strategy, type = 'fact') { this.linkForm = { strategy, type, target: 0 }; },
     async saveLink() {
       const f = this.linkForm;
       this.busy = true;

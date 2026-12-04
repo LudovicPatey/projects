@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { after, before, test } from 'node:test';
 import { startApp } from './harness.mjs';
-import { aiTimeSummary, clientStatus, computeTime, timeByKind } from '../public/assets/js/ai-model.js';
+import { aiTimeSummary, clientStatus, computeTime, splitClients, timeByKind } from '../public/assets/js/ai-model.js';
 
 const ANN = '0000-0002-1825-0097'; const BOB = '0000-0001-5109-3700'; const EVE = '0000-0002-1694-233X';
 const LATEST = fs.readFileSync('client/oq.py', 'utf8').match(/^VERSION = "([^"]+)"/m)[1];
@@ -114,4 +114,14 @@ test('the name of the computer a client runs on is never shown: only its tool, a
   const shown = (await computers()).clients.filter((x) => x.user_id && /^Computer/.test(x.name)).map((x) => x.name).sort();
   assert.deepEqual(shown, ['Computer (claude)', 'Computer 2 (claude)']);
   assert.ok(!JSON.stringify(await computers()).includes('macbook'), 'nowhere in the page data');
+});
+
+// A project gathers AI clients over time: the page listed every one, so those running now were lost among old ones.
+test('the AI page shows the clients running now and folds the others, most recently seen first', () => {
+  const c = (key, o) => ({ key, ...o });
+  const { running, idle } = splitClients([c('old', { last_seen_at: '2026-11-01 10:00:00' }), c('busy', { online: true, working: { id: 3 } }),
+    c('never', {}), c('waiting', { online: true }), c('recent', { last_seen_at: '2026-12-03 10:00:00' })]);
+  assert.deepEqual(running.map((x) => x.key), ['busy', 'waiting']);
+  assert.deepEqual(idle.map((x) => x.key), ['recent', 'old', 'never']);
+  assert.deepEqual(splitClients(undefined), { running: [], idle: [] });
 });

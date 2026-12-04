@@ -241,7 +241,11 @@ final class QuestionController
         }
         $exists = Db::value('SELECT 1 FROM question_links WHERE question_id = ? AND strategy_id = ? AND target_type = ? AND target_id = ?', [$q['id'], $sid, $type, $target]);
         if (!$exists) {
-            Db::insert('question_links', ['project_id' => $pid, 'question_id' => $q['id'], 'strategy_id' => $sid, 'target_type' => $type, 'target_id' => $target, 'created_by' => Auth::id(), 'created_at' => Db::now()]);
+            // An AI client links the facts it found while working on the question: the link names its model. An older client that
+            // sends none is not refused for it.
+            $model = Auth::isAi() ? (mb_substr(trim($r->str('ai_model')), 0, 120) ?: 'unspecified') : null;
+            Db::insert('question_links', ['project_id' => $pid, 'question_id' => $q['id'], 'strategy_id' => $sid, 'target_type' => $type, 'target_id' => $target,
+                'created_by' => Auth::id(), 'ai_model' => $model, 'created_at' => Db::now()]);
             if ($sid) Activity::touch($pid, 'strategy', $sid, 'link'); else Activity::touch($pid, 'oquestion', (int)$q['id'], 'link');
         }
         Response::json(self::present($q), $exists ? 200 : 201);
@@ -578,13 +582,29 @@ final class QuestionController
         ];
     }
 
+    /**
+     * The links of a question and of its strategies. A linked fact comes with what its list shows: its status, kind, whether it is
+     * worth reading, and who linked it (a member, or the AI client that found it while working on the question, with its model).
+     * Facts are read from the project's graph once, whatever their number.
+     */
     private static function links(int $pid, int $questionId): array
     {
+        $rows = Db::all('SELECT l.*, u.name AS linked_by FROM question_links l JOIN users u ON u.id = l.created_by WHERE l.question_id = ? ORDER BY l.id', [$questionId]);
+        $facts = array_filter($rows, fn($l) => $l['target_type'] === 'fact') ? self::factsOf($pid) : [];
         $out = [];
-        foreach (Db::all('SELECT * FROM question_links WHERE question_id = ? ORDER BY id', [$questionId]) as $l) {
+        foreach ($rows as $l) {
+            $base = ['id' => (int)$l['id'], 'strategy_id' => (int)$l['strategy_id'], 'target_type' => $l['target_type'], 'target_id' => (int)$l['target_id'],
+                     'linked_by' => $l['linked_by'], 'ai_model' => $l['ai_model'] ?? null, 'created_at' => $l['created_at']];
+            if ($l['target_type'] === 'fact') {
+                $f = $facts[(int)$l['target_id']] ?? null;
+                if (!$f) continue; // the fact was deleted
+                $out[] = $base + ['code' => $f['label'], 'title' => $f['title'], 'view' => 'facts', 'status' => $f['status'], 'kind' => $f['display_kind'],
+                                  'worth_reading' => (bool)$f['worth_reading'], 'fact_created_at' => $f['created_at']];
+                continue;
+            }
             $t = self::linkTarget($pid, $l['target_type'], (int)$l['target_id']);
             if (!$t) continue; // the item was deleted
-            $out[] = ['id' => (int)$l['id'], 'strategy_id' => (int)$l['strategy_id'], 'target_type' => $l['target_type'], 'target_id' => (int)$l['target_id']] + $t;
+            $out[] = $base + $t;
         }
         return $out;
     }

@@ -285,6 +285,12 @@ final class Db
         foreach ($migrations as $m) {
             try { self::pdo()->exec($m); } catch (\PDOException) { /* already applied */ }
         }
+        // Which links of a question an AI client made, for the facts it found while working on it. Links made before the column
+        // existed are read once from their facts: a link the client of the fact's own author made within a day of the fact.
+        try {
+            self::pdo()->exec('ALTER TABLE question_links ADD COLUMN ai_model VARCHAR(120) NULL');
+            self::backfillLinkModels();
+        } catch (\PDOException) { /* already applied */ }
         self::pdo()->exec("UPDATE ai_tasks SET kind = 'consolidate' WHERE kind = 'consolidat'");
         // "Seen" in Mail starts from the last reading already recorded.
         self::pdo()->exec('UPDATE conversation_participants SET seen_at = last_read_at WHERE seen_at IS NULL AND last_read_at IS NOT NULL');
@@ -331,5 +337,20 @@ final class Db
             self::pdo()->exec("UPDATE $t SET ai_user_id = COALESCE((SELECT MAX(k.created_by) FROM api_tokens k WHERE k.agent_user_id = $t.$col), $t.$col)
                                WHERE ai_user_id IS NULL AND ai_model IS NOT NULL");
         }
+    }
+
+    /** The model of the links AI clients made before links recorded it: see install(). Public for the migration test. */
+    public static function backfillLinkModels(): int
+    {
+        $n = 0;
+        foreach (self::all("SELECT l.id, l.created_at AS linked_at, f.created_at, f.ai_model FROM question_links l
+                            JOIN facts f ON f.id = l.target_id AND l.target_type = 'fact'
+                            WHERE l.ai_model IS NULL AND f.ai_model IS NOT NULL AND l.created_by = f.created_by") as $x) {
+            $gap = strtotime((string)$x['linked_at']) - strtotime((string)$x['created_at']);
+            if ($gap < 0 || $gap > 86400) continue;
+            self::run('UPDATE question_links SET ai_model = ? WHERE id = ?', [$x['ai_model'], $x['id']]);
+            $n++;
+        }
+        return $n;
     }
 }

@@ -238,6 +238,17 @@ export function clientStatus(c, now = Date.now()) {
   return { tone: 'off', label: 'Offline', text: c.last_seen_at ? 'Offline' : 'Not seen since this page started tracking it' };
 }
 
+/**
+ * The AI clients of a project, as its AI page lists them: those running now (working, or online and waiting), then the others,
+ * which a project gathers over time and the page folds away, most recently seen first.
+ */
+export function splitClients(clients) {
+  const running = []; const idle = [];
+  for (const c of clients || []) (c.working || c.online ? running : idle).push(c);
+  idle.sort((a, b) => String(b.last_seen_at || '').localeCompare(String(a.last_seen_at || '')));
+  return { running, idle };
+}
+
 /** Computing time per kind of work, largest first, with its share of the period. */
 export function timeByKind(byKind) {
   const rows = Object.entries(byKind || {}).map(([kind, v]) => ({ kind, label: kindInfo(kind)?.short || kind, n: v.n, ms: v.ms }));

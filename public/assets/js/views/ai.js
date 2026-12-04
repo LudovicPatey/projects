@@ -3,10 +3,25 @@ import { store, link, attempt, refreshCounters, toast } from '../store.js';
 import { timeAgo, fullDate } from '../util.js';
 import { texToUnicode } from '../bare-tex.js';
 import { Pill, Kpi, StackBar } from '../dashboard.js';
-import { bibProgress, privateExtractionNotice, clientStatus, computeTime, timeByKind, CLIENT_PERIODS, AI_KINDS, TASK_SEGMENTS, TASK_STATUS, filterTasks, requestBody, requestError, resultLinks, suggestionLink, taskActions, taskTitle, queueGroups, groupSummary, kindInfo, usageView } from '../ai-model.js';
+import { bibProgress, privateExtractionNotice, clientStatus, splitClients, computeTime, timeByKind, CLIENT_PERIODS, AI_KINDS, TASK_SEGMENTS, TASK_STATUS, filterTasks, requestBody, requestError, resultLinks, suggestionLink, taskActions, taskTitle, queueGroups, groupSummary, kindInfo, usageView } from '../ai-model.js';
+
+/** One AI client on the AI page: who runs it, what it does now, and how much it computed in the period. */
+const AiClientCard = {
+  props: { c: Object, period: String, latest: String },
+  methods: { link, timeAgo, clientStatus, computeTime },
+  template: `<article class="ai-client" :class="'is-' + clientStatus(c).tone">
+  <span class="ai-client-dot" :title="clientStatus(c).label" aria-hidden="true"></span>
+  <div class="ai-client-main">
+    <b>{{ c.name }}</b>
+    <small>{{ c.user_name }}<template v-if="c.ai_model"> · {{ c.ai_model }}</template><template v-if="c.version"> · v{{ c.version }}</template><span v-if="c.outdated" class="pill t-warn" :title="'Version ' + latest + ' is available'">Update available</span></small>
+    <small class="ai-client-now"><span class="sr-only">{{ clientStatus(c).label }}: </span><a v-if="c.working?.id" :href="link('ai', c.working.id)">{{ clientStatus(c).text }}</a><template v-else>{{ clientStatus(c).text }}</template><template v-if="clientStatus(c).since"> · {{ clientStatus(c).since }}</template><template v-if="!c.online && c.last_seen_at"> · seen {{ timeAgo(c.last_seen_at) }}</template></small>
+  </div>
+  <div class="ai-client-stats"><b>{{ computeTime(c.stats[period].ms) }}</b><small>{{ c.stats[period].done }} done<template v-if="c.stats[period].failed"> · {{ c.stats[period].failed }} failed</template></small><small v-if="c.stats[period].proving_ms">{{ computeTime(c.stats[period].proving_ms) }} proving</small></div>
+</article>`,
+};
 
 export const AiView = {
-  components: { Pill, Kpi, StackBar },
+  components: { Pill, Kpi, StackBar, AiClientCard },
   props: { pid: Number, id: Number, query: Object },
   data() {
     return { d: null, filter: 'all', period: 'd7', draft: { kind: 'bib', prompt: '', document: '', question: '', fact: '' }, documents: [], references: [], conversations: [], questions: [], facts: [], busy: false, timer: null, bibData: null, openGroups: {} };
@@ -25,6 +40,7 @@ export const AiView = {
     actions() { return this.task ? taskActions(this.task, { me: store.user.id, owner: store.project?.my_role === 'owner' }) : {}; },
     bib() { return bibProgress(this.bibData); },
     computers() { return this.d?.computers?.clients || []; },
+    clientGroups() { return splitClients(this.computers); },
     totals() { return this.d?.computers?.totals?.[this.period] || { done: 0, failed: 0, ms: 0, by_kind: {}, groups: null }; },
     groups() { const z = { done: 0, failed: 0, ms: 0, facts: 0 }; return { standard: z, proving: z, ...(this.totals.groups || {}) }; },
     kindTimes() { return timeByKind(this.totals.by_kind); },
@@ -114,15 +130,11 @@ export const AiView = {
             <div v-if="totals.ms" class="ai-split" role="img" :aria-label="'Standard tasks ' + share(groups.standard.ms) + '%, proving new facts ' + share(groups.proving.ms) + '%'"><span class="is-standard" :style="{width: share(groups.standard.ms) + '%'}"></span><span class="is-proving" :style="{width: share(groups.proving.ms) + '%'}"></span></div>
             <p v-if="kindTimes.length" class="ai-kind-times"><span v-for="k in kindTimes" :key="k.kind" class="chip">{{ k.label }} · {{ computeTime(k.ms) }} <small>{{ k.share }}%</small></span></p>
             <div class="ai-clients">
-              <article v-for="c in computers" :key="c.key" class="ai-client" :class="'is-' + clientStatus(c).tone">
-                <span class="ai-client-dot" :title="clientStatus(c).label" aria-hidden="true"></span>
-                <div class="ai-client-main">
-                  <b>{{ c.name }}</b>
-                  <small>{{ c.user_name }}<template v-if="c.ai_model"> · {{ c.ai_model }}</template><template v-if="c.version"> · v{{ c.version }}</template><span v-if="c.outdated" class="pill t-warn" :title="'Version ' + d.computers.latest_version + ' is available'">Update available</span></small>
-                  <small class="ai-client-now"><span class="sr-only">{{ clientStatus(c).label }}: </span><a v-if="c.working?.id" :href="link('ai', c.working.id)">{{ clientStatus(c).text }}</a><template v-else>{{ clientStatus(c).text }}</template><template v-if="clientStatus(c).since"> · {{ clientStatus(c).since }}</template><template v-if="!c.online && c.last_seen_at"> · seen {{ timeAgo(c.last_seen_at) }}</template></small>
-                </div>
-                <div class="ai-client-stats"><b>{{ computeTime(c.stats[period].ms) }}</b><small>{{ c.stats[period].done }} done<template v-if="c.stats[period].failed"> · {{ c.stats[period].failed }} failed</template></small><small v-if="c.stats[period].proving_ms">{{ computeTime(c.stats[period].proving_ms) }} proving</small></div>
-              </article>
+              <ai-client-card v-for="c in clientGroups.running" :key="c.key" :c="c" :period="period" :latest="d.computers.latest_version"/>
+              <p v-if="computers.length && !clientGroups.running.length" class="d-empty">No AI client is running now.</p>
+              <details v-if="clientGroups.idle.length" class="ai-decided ai-idle"><summary>Not running ({{ clientGroups.idle.length }})</summary>
+                <ai-client-card v-for="c in clientGroups.idle" :key="c.key" :c="c" :period="period" :latest="d.computers.latest_version"/>
+              </details>
               <div v-if="!computers.length" class="d-empty">No AI client has worked on this project yet.</div>
             </div>
           </section>

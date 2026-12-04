@@ -1,7 +1,7 @@
 {
  "min_version": "1.0.0",
  "client_version": "1.26.6",
- "fingerprint": "64ebb481e64c6b3d122a5d819cd8e6d009c73da27ce77a33f9b9dd119554d6b8",
+ "fingerprint": "30e7d2724342495f475bc07d189bbf088b58b8097589488aeabeacf4b10c57e3",
  "routes": [
   "GET /api/ai/procedures AiTaskController::procedures",
   "GET /api/audit/traces AuditController::traces",
@@ -591,7 +591,7 @@
   "QuestionController::PRIORITIES": "5a47fe7df993350aeef915e84394ab19de1251ab6c7b5e5bede0e932a71464c6",
   "QuestionController::STATUSES": "489682761bb3bb282f174a63e7c4c8469fea92a9b4ca3810ff9f03f2e5074018",
   "QuestionController::STRATEGY_STATUSES": "2c86026481fc637b59dc4d6ff5c9aa3fb0352cfdaad01a7feedba609e9b7fa51",
-  "QuestionController::addLink": "c989c8e625f27dbadfd60201b9c33476f88b5154bc0ef1c1b88cf594b6938e50",
+  "QuestionController::addLink": "2b51b1603c63a36350046183376d4eb3a7c003a7920dda37dd28938db9b0eda4",
   "QuestionController::answerRow": "4db533b94dc10334e735af2f2a76160c6bc571881d4a7c325b322622be5e1e4a",
   "QuestionController::answers": "3a1e9ac8cbcc4eadb7b58a9be9410050ff9138727a9d85a84c0d78be47e91387",
   "QuestionController::checkParent": "4e6bf7da0d85f4cf490ad5734588373d735f2094ae9da82ec8f30c15370175c0",
@@ -609,7 +609,7 @@
   "QuestionController::hasRatifiedAnswer": "c68c7eaa866e5986b7fdf43a6dee0de77ff4ad1cd55631e1684dac80f1bb157e",
   "QuestionController::height": "c9d8715a5462b7118d226fcf31f64bb8151ecfa1098a8e584629d8349b009378",
   "QuestionController::linkTarget": "8f4d72267e1be253b9213168c0afd2b28a33f2a7952c15584c5509f70a202c5c",
-  "QuestionController::links": "eb989eb83ff90b4d54dd7ed6158f7375d6c086c387715ee75da0f68acba13cae",
+  "QuestionController::links": "230d1e9e0f094b0f0c0bb035ee959c9ad4cc8b899777b128011e48a9c56f6a14",
   "QuestionController::list": "932a34d47e50b28b3d3cda7097977b0e1ea2703096fc8670a06b48505bd57113",
   "QuestionController::present": "9edc77bb9ec7e46600844f20d490a7599037b7f7f781b0977ca624781ad86d26",
   "QuestionController::proposeAnswer": "859c9a737afa1e07a7f459f1cad511c135c7fdb5b5e9473748878fa40542d19e",
@@ -2652,6 +2652,17 @@
     "DocumentController::present",
     "FactController::presentSources",
     "+FactController::countFromSource"
+   ]
+  },
+  {
+   "date": "2026-12-04",
+   "decision": "compatible",
+   "client_version": "1.26.6",
+   "min_version": "1.0.0",
+   "note": "Question links record the model an AI client sends (released clients already send ai_model; one that sends none gets 'unspecified', never a refusal), and the question payload only gains fields on its links.",
+   "changed": [
+    "QuestionController::addLink",
+    "QuestionController::links"
    ]
   }
  ]

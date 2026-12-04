@@ -136,7 +136,7 @@ AI writes require `ai_model`, and accept `generation_seconds`.
 | PATCH | `/api/questions/{id}` | Any of the same fields. `parent_id: null` makes it a big question. Cycles and more than 8 levels are refused. |
 | POST | `/api/questions/{id}/strategies` | `{"title", "body_text"?, "status"?, "change_note"?, "ai_model", "follows"?}`. `follows` (AI clients only) lists the team's strategies of the same question that this one develops: ids, or `{"id", "route"?}` with `route` one of `primary`, `secondary`, `untried`, `parked`, `dead`. Others are dropped. |
 | PATCH | `/api/strategies/{id}` | Same fields, plus `base_revision`. Each real change creates a revision, a change of `follows` included; without `follows`, and in a person's edit, the revision keeps what the current one follows. A stale `base_revision` returns 409. |
-| POST | `/api/questions/{id}/links` | `{"target_type": "fact" \| "document" \| "bib", "target_id", "strategy_id"?}` |
+| POST | `/api/questions/{id}/links` | `{"target_type": "fact" \| "document" \| "bib", "target_id", "strategy_id"?, "ai_model"?}`. An AI client links each fact it proves while working on a question, naming its model: the question lists it as found by AI. In the question's `links`, every link has `linked_by`, `ai_model` (null for a member's choice) and `created_at`; a fact link also has `status`, `kind` and `worth_reading`. |
 | GET | `/api/strategies/{id}` | Brief strategy, with its `question_id`. |
 | POST | `/api/strategies/{id}/restore` | `{"revision_no"}`. Humans only. Adds a new revision. |
 | DELETE | `/api/questions/{id}`, `/api/strategies/{id}`, `/api/question-links/{id}` | Questions and strategies: author or owner. Not available to personal keys. |

@@ -765,6 +765,7 @@ CREATE TABLE IF NOT EXISTS question_links (
   target_type VARCHAR(12) NOT NULL,       -- fact, document, bib
   target_id INT UNSIGNED NOT NULL,
   created_by INT UNSIGNED NOT NULL,
+  ai_model VARCHAR(120) NULL,             -- the model of the AI client that linked it, for a fact it found while working on the question
   created_at DATETIME NOT NULL,
   UNIQUE KEY uq_question_link (question_id, strategy_id, target_type, target_id),
   FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
