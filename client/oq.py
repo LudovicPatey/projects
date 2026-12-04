@@ -57,7 +57,7 @@ import webbrowser
 import zipfile
 import zlib
 
-VERSION = "1.26.6"
+VERSION = "1.26.7"
 # The oldest desktop app this engine runs in. Raise it, with the app's version, only when the app itself must change (main.js,
 # engine.js, or a module the packaged build lacks): its users then get the full installer instead of an engine update.
 MIN_SHELL_VERSION = "1.26.0"
@@ -4378,7 +4378,8 @@ class DanusManager:
         self.save(login=None)
 
     def fetch_graph(self, vm, project, target, incremental=False):
-        """Copies the Danus graph, its shared memory and what the merge recorded. Incremental: only facts not copied yet."""
+        """Copies the Danus graph, its shared memory and what the merge recorded. Incremental: only facts not copied yet. True when
+        copied, even with no fact yet: the shared memory may already hold the state of the search."""
         base = f"{DANUS_HOME}/runtime/projects/{project}"
         facts = target / "fact_graph" / "facts"
         new = None
@@ -4402,7 +4403,7 @@ class DanusManager:
             target.mkdir(parents=True, exist_ok=True)
             with tarfile.open(fileobj=f) as t:
                 safe_extract(t, target)
-        return facts.is_dir()
+        return True
 
     def remove(self, mode=None):
         current = danus_mode()
@@ -4937,22 +4938,25 @@ class DanusRun:
         if not final and s.get("engine") == "claude" and s.get("model") in MODEL_ALIASES:
             return  # facts wait until the exact model is known
         try:
-            if dm.fetch_graph(vm, name, graph, incremental=True) and any(p for p in (graph / "fact_graph" / "facts").glob("*.md") if not p.name.startswith(".")):
-                try:
-                    pmap = json.loads((graph / "platform_map.json").read_text(encoding="utf-8")).get("facts") or {}
-                except (OSError, ValueError):
-                    pmap = {}
-                # Facts merged from the platform, and those its verifier checked again, are the platform's: never sent back.
-                translate = {e["danus"]: int(pid) for pid, e in pmap.items() if e.get("danus")}
-                translate.update(self.checks(api, graph, pmap, s))
-                aliases = dict(self.read().get("aliases") or {})
-                translate.update({k: int(v) for k, v in aliases.items()})
-                sent = set(self.read().get("sent") or [])
-                present = {p.stem for p in (graph / "fact_graph" / "facts").glob("*.md") if not p.name.startswith(".")}
-                ids, _ = danus_push(api, graph / "fact_graph", s["project_id"], s["model"], False, skip=sent, translate=translate, aliases=aliases)
-                self.write(sent=sorted(sent | present), aliases=aliases)
-                if ids:
-                    self.write(facts=list(dict.fromkeys((self.read().get("facts") or []) + ids)))
+            if dm.fetch_graph(vm, name, graph, incremental=True):
+                if any(p for p in (graph / "fact_graph" / "facts").glob("*.md") if not p.name.startswith(".")):
+                    try:
+                        pmap = json.loads((graph / "platform_map.json").read_text(encoding="utf-8")).get("facts") or {}
+                    except (OSError, ValueError):
+                        pmap = {}
+                    # Facts merged from the platform, and those its verifier checked again, are the platform's: never sent back.
+                    translate = {e["danus"]: int(pid) for pid, e in pmap.items() if e.get("danus")}
+                    translate.update(self.checks(api, graph, pmap, s))
+                    aliases = dict(self.read().get("aliases") or {})
+                    translate.update({k: int(v) for k, v in aliases.items()})
+                    sent = set(self.read().get("sent") or [])
+                    present = {p.stem for p in (graph / "fact_graph" / "facts").glob("*.md") if not p.name.startswith(".")}
+                    ids, _ = danus_push(api, graph / "fact_graph", s["project_id"], s["model"], False, skip=sent, translate=translate, aliases=aliases)
+                    self.write(sent=sorted(sent | present), aliases=aliases)
+                    if ids:
+                        self.write(facts=list(dict.fromkeys((self.read().get("facts") or []) + ids)))
+                # The state of the search is shared as soon as the agents write it, before any fact: a search's first facts can
+                # take an hour or more, and its strategy waited for them.
                 self.share_strategy(api, graph, s, name)
         except (ApiError, Stop, OSError, subprocess.SubprocessError, tarfile.TarError) as e:
             say(f"New facts could not be sent yet: {str(e)[:200]}")

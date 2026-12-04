@@ -195,6 +195,33 @@ print(json.dumps([[f["fact_id"], f["predecessors"], "author" in f] for f in api.
   assert.deepEqual(res, [[50], 0]); assert.deepEqual(sent, [['bbbbbbbbbbbbbbbb', ['7'], false]]);
 });
 
+// A run's strategy waited for its first fact: the copy of Danus's graph reported success only when it held facts, and the state the
+// agents had written stayed off the platform (live Hindman, question 12: nothing after an hour of search).
+test('the state of the search is shared before the search has any fact', () => {
+  const g = path.join(tmp, 'nofacts');
+  const r = python(`${LOAD}
+oq.load_config = lambda: {"url": "https://example.test"}
+class Api:
+    calls = []
+    def post(self, p, body=None): self.calls.append(["POST", p, body]); return {"id": 44}
+    def patch(self, p, body=None): self.calls.append(["PATCH", p, body]); return {}
+# Danus's side: shared memory with the state of the search, and no fact yet. The copy goes through the real fetch_graph.
+src = pathlib.Path(${JSON.stringify(g)} + "-danus"); (src / "global_memory").mkdir(parents=True, exist_ok=True)
+(src / "global_memory" / "direction.jsonl").write_text(json.dumps({"claim": "Code the triple jump in a limit of limits.", "evidence": "", "timestamp_utc": "2026-12-04T13:00:00"}) + "\\n")
+class Vm:
+    env = None
+    def command(self, c): return ["sh", "-c", f"cd '{src}' && tar -cf - global_memory"]
+api = Api(); run = oq.DanusRun()
+s = run.write(model="gpt-x", engine="codex", question_id=5, project_id=1)
+g = pathlib.Path(${JSON.stringify(g)})
+dm = oq.DanusManager()
+run.sync(api, dm, Vm(), "oq1q5nofacts", g, s)
+print(json.dumps([[c[0], c[1]] for c in api.calls]))
+`);
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(JSON.parse(r.stdout.trim().split('\n').at(-1)), [['POST', '/api/questions/5/strategies']]);
+});
+
 test('the verifier\'s verdicts on the team\'s claims become reviews, and Danus\'s summary a strategy of the question', () => {
   const g = path.join(tmp, 'sync'); fs.mkdirSync(path.join(g, 'global_memory'), { recursive: true });
   const line = (x) => `${JSON.stringify(x)}\n`;
