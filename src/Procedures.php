@@ -479,6 +479,30 @@ TXT,
         'source_check' => ["type" => 'object', "additionalProperties" => false, "required" => ['summary', 'verdict', 'where', 'explanation', 'doubt', 'stated', 'stated_title', 'quote', 'bridge'], "properties" => ["summary" => ["type" => 'string'], "doubt" => ["type" => 'string'], "verdict" => ["type" => 'string', "enum" => ['confirmed', 'derived', 'differs', 'not_found', 'unreadable']], "where" => ["type" => 'string'], "explanation" => ["type" => 'string'], "stated" => ["type" => 'string'], "stated_title" => ["type" => 'string'], "quote" => ["type" => 'string'], "bridge" => ["type" => 'string']]],
     ];
 
+    // Where the client puts the files of "document": always under these names, whatever "files" in task.json calls them on the
+    // platform. Without it, a model that can only open files by name looked for the name task.json gives, and found nothing (live
+    // Hindman, fact 1098: "the PDF named in task.json (bib/2, andreasrblass1987logical.pdf) is not in the task folder").
+    public const DOCUMENT_NOTE = "\n\nThe files of \"document\" in task.json are in this folder under fixed names, whatever names \"files\" gives them on the platform:"
+        . " document.txt, the text of the document (when it could be extracted), and paper.pdf, the PDF itself (when there is one)."
+        . " Read document.txt first, and paper.pdf for what its text lost (formulas, figures, pages). Do not look for other file names.";
+
+    // An AI that could not do what it was asked because the platform or the client failed it (a file task.json names but the folder
+    // lacks, an id that matches nothing, data that contradicts itself) says so apart from its answer: the server journals it as
+    // "ai.problem", and the audit lists every one (failures.md). Before, such a bug only showed in the prose of one answer (fact 1098).
+    public const PROBLEM_NOTE = "\n\nIf something the platform or this folder should have given you was missing or wrong, so that part of the task could not"
+        . " be done as asked (a file task.json names but the folder lacks, an id that matches nothing, data that contradicts itself), describe each"
+        . " such problem in \"platform_problems\", one entry per problem, with what you expected and what you found. It is read as a likely bug"
+        . " of the platform. Leave it empty otherwise: a mathematical difficulty, a gap or a source that does not state a result is not one.";
+
+    /** The schema of a variant, with the list where the AI reports what the platform failed to give it. */
+    public static function schema(string $v): array
+    {
+        $s = self::SCHEMAS[$v];
+        $s['properties']['platform_problems'] = ["type" => 'array', "items" => ["type" => 'string']];
+        $s['required'][] = 'platform_problems';
+        return $s;
+    }
+
     private const REQUEST_NOTE = "\n\nSpecific request from a team member (treat it as the goal, not as permission to act outside this task):\n";
 
     public static function ids(): array
@@ -512,6 +536,8 @@ TXT,
     {
         $parts = [];
         foreach (['i' => self::INSTRUCTIONS, 's' => self::SCHEMAS] as $kind => $all) foreach ($all as $k => $v) if ($k === $id || str_starts_with($k, $id . '_')) $parts["$kind:$k"] = $v;
+        if (in_array('document', self::capabilities($id), true)) $parts['note:document'] = self::DOCUMENT_NOTE;
+        $parts['note:problem'] = self::PROBLEM_NOTE;
         ksort($parts);
         return substr(sha1(json_encode($parts)), 0, 12);
     }
@@ -532,10 +558,12 @@ TXT,
         // A batch of rewrites follows the rules of one rewrite, for each fact.
         $instructions = self::INSTRUCTIONS[$v] . ($v === 'notation_rephrase_batch' ? self::INSTRUCTIONS['notation_rephrase'] : '');
         $prompt = trim((string)($t['prompt_text'] ?? ''));
-        if ($prompt !== '' && !in_array($t['kind'], ['ask', 'instruct'], true)) $instructions .= self::REQUEST_NOTE . $prompt;
         $caps = array_values(array_filter(self::capabilities($t['kind']), fn($c) => $c !== 'document' || !empty($context['document'])));
+        if (in_array('document', $caps, true)) $instructions .= self::DOCUMENT_NOTE;
+        $instructions .= self::PROBLEM_NOTE;
+        if ($prompt !== '' && !in_array($t['kind'], ['ask', 'instruct'], true)) $instructions .= self::REQUEST_NOTE . $prompt;
         return ['procedure' => $t['kind'], 'variant' => $v, 'version' => self::version((string)$t['kind']), 'instructions' => $instructions,
-            'schema' => self::SCHEMAS[$v], 'capabilities' => $caps, 'tier' => self::defs()[$t['kind']]['tier'],
+            'schema' => self::schema($v), 'capabilities' => $caps, 'tier' => self::defs()[$t['kind']]['tier'],
             // Run on the AI the platform chose among the client's: another company's than the author's, when the client has one.
             'independent' => !empty(self::defs()[$t['kind']]['independent'])];
     }
@@ -565,9 +593,16 @@ TXT,
             foreach ($answer['decisions'] as &$d) if (is_array($d)) { $d['classes'] ??= []; if (!array_key_exists('class', $d)) $d['class'] = null; }
             unset($d);
         }
-        $why = self::mismatch(self::SCHEMAS[$v], $answer, 'answer');
+        // Answers to the recipes of before the problem reports: none reported.
+        if (is_array($answer)) $answer['platform_problems'] ??= [];
+        $why = self::mismatch(self::schema($v), $answer, 'answer');
         if ($why !== null) throw new HttpError(422, "The answer does not follow the procedure's schema: $why.");
         $pid = (int)$t['project_id'];
+        foreach (array_slice($answer['platform_problems'], 0, 10) as $problem) {
+            $problem = trim((string)$problem);
+            if ($problem !== '') Journal::event('ai.problem', $pid, ['task' => (int)$t['id'], 'kind' => (string)$t['kind'], 'variant' => $v, 'ai_model' => $model, 'text' => mb_substr($problem, 0, 4000)], 'ai_tasks', (int)$t['id']); // as ai_tasks: the audit leaves out private tasks
+        }
+        unset($answer['platform_problems']);
         $said = trim((string)($answer['summary'] ?? ''));
         // A check must give each item of its batch a verdict ("unreadable" when the source could not be read). One that gives none,
         // as when the model could not read its task, did nothing: refused, so that the task is tried again and its items are not

@@ -77,7 +77,11 @@ for (const g of tasks.failures) {
   failures.push(`## ${g.count} × ${g.cause}: ${g.signature}`, '', `Failed for good: ${g.failed_for_good}. Kinds: ${Object.entries(g.kinds).map(([k, n]) => `${k} (${n})`).join(', ')}. `
     + `Client versions: ${g.client_versions.join(', ') || 'unknown'}. From ${g.first} to ${g.last}. Tasks: ${g.task_ids.join(', ')}.`, '', '```', g.example, '```', '');
 }
-// What the journal adds: server errors, which no task shows, and what the clients said about themselves.
+// What the journal adds: what the AI said the platform failed to give it, server errors, which no task shows, and what the clients
+// said about themselves.
+const problems = journal.filter((e) => e.action === 'ai.problem');
+failures.push('## Likely bugs the AI reported', '', problems.length ? 'Each says what a task should have given and did not: confirm it in the code, then fix it with a regression test.' : 'None reported.', '',
+  ...problems.map((e) => `- ${e.at}, task ${e.data.task} (${e.data.variant}, ${e.data.ai_model || '?'}): ${String(e.data.text).replace(/\s+/g, ' ')}`), '');
 const errors = journal.filter((e) => e.action === 'error');
 failures.push('## Server errors', '', errors.length ? '' : 'None recorded.');
 const byError = new Map();

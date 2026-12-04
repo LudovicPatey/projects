@@ -17,7 +17,7 @@ const VERDICT = { correct: 'found it correct', gap: 'found a gap', incorrect: 'f
 /** One step: who, what they said, and the proof it produced. */
 export function repairStep(s, proofNumber = () => null) {
   const who = s.model || s.person || 'A member';
-  if (s.step === 'note') return { icon: 'restore', tone: 'muted', who: 'The platform', what: s.outcome === 'reopened_with_paper' ? 'Reopened the repair, with the paper' : 'Note', text: s.text || '' };
+  if (s.step === 'note') return { icon: 'restore', tone: 'muted', who: 'The platform', what: { reopened_with_paper: 'Reopened the repair, with the paper', reopened_paper_missing: 'Reopened the repair: the paper was missing' }[s.outcome] || 'Note', text: s.text || '' };
   if (s.step === 'review') return { icon: s.verdict === 'incorrect' ? 'x' : 'help', tone: 'warn', who, what: `Reviewed the proof and ${VERDICT[s.verdict] || 'found a flaw'}`, text: s.text || '' };
   if (s.step === 'repair') {
     if (s.outcome === 'repaired') { const n = proofNumber(s.proof_id); return { icon: 'edit', tone: 'ai', who, what: `Repaired it${n ? `: ${typeof n === 'number' ? `proof ${n}` : n}` : ''}`, text: s.text || '', proof: s.proof_id || null }; }

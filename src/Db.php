@@ -326,6 +326,7 @@ final class Db
         \App\Sanitizer::repairMathMarkup();
         \App\Sanitizer::repairStoredControls();
         \App\Controllers\FactController::relinkPlainDanusIds();
+        // Also the repairs whose round with the paper ended without it: the instructions did not say where the paper was.
         \App\ProofRepair::reopenWithPapers();
         \App\StatementFix::sameStatementsAsProofs();
         \App\ProofRepair::dropRetractedAll();

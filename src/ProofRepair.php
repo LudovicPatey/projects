@@ -168,17 +168,37 @@ final class ProofRepair
     public static function reopenWithPapers(): int
     {
         $n = 0;
-        foreach (Db::all("SELECT * FROM proof_repairs WHERE kind = 'proof' AND state = 'gap' AND round < ? AND steps_json NOT LIKE '%reopened_with_paper%'", [self::ROUNDS]) as $r) {
+        foreach (Db::all("SELECT * FROM proof_repairs WHERE kind = 'proof' AND state = 'gap' AND round < ? AND steps_json NOT LIKE '%reopened_paper_missing%'", [self::ROUNDS]) as $r) {
             $f = Db::one('SELECT method, current_revision, deleted_at, retracted_at FROM facts WHERE id = ?', [$r['fact_id']]);
             if (!$f || $f['deleted_at'] || $f['retracted_at'] || (int)$f['current_revision'] !== (int)$r['revision_no'] || $f['method'] !== 'extracted') continue;
             if (!AiTaskController::readableSource((int)$r['fact_id'])) continue;
             $steps = json_decode((string)$r['steps_json'], true) ?: [];
-            $steps[] = ['step' => 'note', 'model' => null, 'person' => null, 'outcome' => 'reopened_with_paper', 'at' => Db::now(),
-                'text' => 'Reopened: this repair ended before repairers could read the paper the fact was taken from. It gets one more round, with the paper.'];
+            $outcome = self::paperMissed($steps);
+            if (!$outcome) continue;
+            $steps[] = ['step' => 'note', 'model' => null, 'person' => null, 'outcome' => $outcome, 'at' => Db::now(),
+                'text' => $outcome === 'reopened_with_paper'
+                    ? 'Reopened: this repair ended before repairers could read the paper the fact was taken from. It gets one more round, with the paper.'
+                    : 'Reopened: the round given for the paper ended without it, as the repairer could not find the paper in its folder. It gets one more round, now told where the paper is.'];
             Db::update('proof_repairs', ['state' => 'repair', 'round' => (int)$r['round'] + 1, 'steps_json' => json_encode($steps), 'updated_at' => Db::now()], 'id = :id', ['id' => $r['id']]);
             $n++;
         }
         return $n;
+    }
+
+    /**
+     * Whether a repair is owed a round with its paper, and which: none was given yet ("reopened_with_paper"), or the round given ended
+     * with the repairer saying the paper was not in its folder ("reopened_paper_missing"): until the instructions said where the client
+     * puts it, a model that opens files by name looked for the name in task.json (live Hindman, fact 1098). Null when it had its chance.
+     */
+    public static function paperMissed(array $steps): ?string
+    {
+        $at = null;
+        foreach ($steps as $i => $s) if (($s['outcome'] ?? null) === 'reopened_with_paper') $at = $i;
+        if ($at === null) return 'reopened_with_paper';
+        foreach (array_slice($steps, $at + 1) as $s) {
+            if (($s['step'] ?? null) === 'repair' && preg_match('/not in the (task )?folder|no (pdf|paper) in the (task )?folder/i', (string)($s['text'] ?? ''))) return 'reopened_paper_missing';
+        }
+        return null;
     }
 
     /** Where the fact of a repair can be read: "document:3", "bib:5", or null for a fact with no readable source. */

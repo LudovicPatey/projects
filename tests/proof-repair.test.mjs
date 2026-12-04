@@ -199,6 +199,10 @@ test('a repair of a fact taken from a paper receives the paper, one paper per ta
   assert.deepEqual(facts1, [id.a, id.c].sort(), 'the repairs of one paper together');
   assert.equal(t.context.document?.title, 'First paper');
   assert.match(t.recipe?.instructions || t.instructions || JSON.stringify(t), /what the\s+extraction left out/);
+  // The client saves the paper as paper.pdf and its text as document.txt, whatever task.json names it. Nothing said so, and a model
+  // that opens files by name looked for "andreasrblass1987logical.pdf" and answered that the paper was missing (live Hindman, fact 1098).
+  assert.match(t.recipe.instructions, /document\.txt, the text of the document/);
+  assert.match(t.recipe.instructions, /paper\.pdf, the PDF itself/);
 
   // Repairs that ended in a gap before repairers read the paper get one more round with it, once; a deduced fact does not.
   await answer(t, 'claude-opus-5-5', { summary: '', repairs: t.context.repairs.map((r) => ({ repair_id: r.repair_id, outcome: 'real_gap', proof: null, explanation: 'Claim 3.5 is not here.', counterexample: null })) });
@@ -217,6 +221,33 @@ test('a repair of a fact taken from a paper receives the paper, one paper per ta
   assert.equal(a.state, 'repair'); assert.equal(a.round, 2);
   assert.equal(repairStep(a.steps.at(-1)).what, 'Reopened the repair, with the paper');
   assert.equal((await fact(own.own)).repairs[0].state, 'gap', 'a deduced fact has no paper to read');
+
+  // The round given for the paper ended with the repairer saying it was not in its folder: that repair gets one more round, once.
+  for (let i = 0; i < 6; i++) {
+    await app.call(ann, 'GET', `/api/projects/${pid}/ai`);
+    const tn = (await claim(pid, 'proof_repair', 'claude-opus-5-5')).data.task;
+    if (!tn) break;
+    const missed = tn.context.repairs.some((r) => r.fact.fact_id === id.a);
+    assert.ok(tn.recipe.schema.required.includes('platform_problems'));
+    assert.match(tn.recipe.instructions, /"platform_problems"/);
+    const res = await answer(tn, 'claude-opus-5-5', { summary: '', platform_problems: missed ? ['task.json names p.pdf in "document", but the folder has no such file.'] : [],
+      repairs: tn.context.repairs.map((r) => ({ repair_id: r.repair_id, outcome: 'real_gap', proof: null, counterexample: null,
+        explanation: r.fact.fact_id === id.a ? 'The PDF named in task.json (p.pdf) is not in the task folder, so I could not read Claim 3.5.' : 'The paper does not prove Claim 3.5.' })) });
+    assert.ok(res.status < 300, JSON.stringify(res.data));
+  }
+  // The AI's report of what the platform failed to give it is journaled, where the audit lists it (failures.md): before, it was only
+  // in the prose of one answer, and nobody saw the bug.
+  const reported = JSON.parse(spawnSync('php', ['-r', `require "src/bootstrap.php"; echo json_encode(App\\Db::all("SELECT action, item_type, data_json FROM journal WHERE action = 'ai.problem' AND project_id = ${pid}"));`], { cwd: app.dir, encoding: 'utf8' }).stdout);
+  assert.equal(reported.length, 1);
+  assert.equal(reported[0].item_type, 'ai_tasks');
+  assert.match(JSON.parse(reported[0].data_json).text, /no such file/);
+  assert.equal((await fact(id.a)).repairs[0].state, 'gap');
+  assert.equal(reopen(), '1', 'only the repair that never saw its paper');
+  assert.equal(reopen(), '0', 'once');
+  const again = (await fact(id.a)).repairs[0];
+  assert.equal(again.state, 'repair'); assert.equal(again.round, 3);
+  assert.equal(repairStep(again.steps.at(-1)).what, 'Reopened the repair: the paper was missing');
+  assert.equal((await fact(id.c)).repairs[0].state, 'gap', 'a repair that read its paper keeps its answer');
 });
 
 // The repairs of the other papers are not forgotten once one paper's fill a task. A sweep that stopped at another paper used to say

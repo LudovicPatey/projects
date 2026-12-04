@@ -26,7 +26,7 @@ Everything lands in `audit/` (git-ignored):
 | `sources.json` | Files and their versions, the bibliography and which references have a PDF |
 | `prover.json` | Proof-search campaigns: route board, rounds, checkpoints |
 | `traces.json` | What AI clients in debug recording sent (each process with its input and output, each call to the platform, their log), and the same split by task in `traces/` |
-| `journal.json` | Everything that changed: the values each update replaced, each deleted row, server errors, and the holds and errors the clients reported. `failures.md` sums up the server errors and the clients' reports |
+| `journal.json` | Everything that changed: the values each update replaced, each deleted row, server errors, and the holds and errors the clients reported. `failures.md` sums up the bugs the AI reported, the server errors and the clients' reports |
 
 The routes are listed in `docs/AGENT_API.md`, "Audit API". Tasks from private conversations are counted, never shown. Clients from
 1.23.1 report when they go on hold (a usage limit, working hours) and the errors they meet; older ones do not. The interface itself
@@ -70,6 +70,9 @@ The data is consistent and up to date.
   the prompt, the whole output, the exit code and whether the time limit stopped the process tree; `http` entries, what the platform
   answered; `state`, its holds; `start`, the system and versions. A long gap between entries, or a process that ran past its time
   limit, is a finding. When a client misbehaves and recorded nothing, ask its member to turn recording on and run again.
+- **Likely bugs the AI reported** (`failures.md`, from the journal's `ai.problem` entries): a task whose AI says the platform or its
+  folder failed to give what it should have (a file task.json names but the folder lacks, an id that matches nothing). Confirm each in
+  the code: a real one is fixed with a regression test, a mistaken one may show an instruction to make clearer.
 - **Server errors** (`failures.md`, from the journal): each is a bug of the platform, with its route and the line that failed.
 - **What was deleted or overwritten** (`journal.json`): a deletion or an overwrite nobody meant, a person undoing the AI's work by
   hand, or the AI overwriting a person's text, are findings.
