@@ -244,3 +244,18 @@ assert "token_file" not in conf and conf["api_key_file"] == d + "/api_key", conf
 assert d + "/token" not in files and KEY not in json.dumps(files), "the key is put there only by a running search"
 `);
 });
+
+// Regression (4 December 2026): a key the client refused looked saved-then-lost. The page cleared the field and wrote why at its
+// top, some 650 pixels above the field, out of sight. A refused key or token now says why under its field, and the reason names
+// what to do (an empty field, a key copied in pieces).
+test('a refused key says why beside its field, in words that say what to do', () => {
+  python(fresh(), `
+assert "in the field first" in refused(oq.save_claude_api_key, "  ")
+assert "in one piece" in refused(oq.save_claude_api_key, KEY[:20] + "\\n" + KEY[20:])
+assert not oq.claude_api_key_path().exists()
+`);
+  const src = fs.readFileSync(CLIENT, 'utf8');
+  assert.match(src, /call\('\/api\/claude-api-key',\{key:v\}\)\.then\(\(\)=>\{AKE=msg;msg='';/, 'the error moves beside the field');
+  assert.match(src, /placeholder="sk-ant-api…"><\/label>\$\{AKE\?`<div class=err id=akerr role=alert>/, 'shown under the key field');
+  assert.match(src, /call\('\/api\/danus\/claude-token',\{token:v\}\)\.then\(\(\)=>\{CTE=msg;msg='';/, 'the same for the subscription token');
+});
