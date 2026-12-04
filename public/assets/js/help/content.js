@@ -123,13 +123,15 @@ export const ARTICLES = [
   },
   {
     slug: 'navigate', category: 'start', title: 'Finding your way around', summary: 'The left menu, the top bar and keyboard shortcuts.',
-    keywords: 'menu navigation rail sidebar top bar shortcuts keyboard phone mobile switch project button what does it do effect hover explain',
+    keywords: 'menu navigation rail sidebar top bar shortcuts keyboard phone mobile switch project button what does it do effect hover explain new version reload update deployed',
     blocks: [
       h('Left menu'),
       p('The left menu switches between the areas of the project, like a webmail client. A red number shows what is new in each area. At the bottom are the **Help** center, your **Alerts** and your **profile**.'),
       p('The square at the top left shows the initials of the project. Click it to [switch to another project](app:projects).'),
       h('Top bar'),
       p('The top bar shows the current project, the [search bar](help:search), and a **Help** button that opens the article about the page you are on.'),
+      h('A new version of the site'),
+      p('A page keeps running the version of the site it loaded. When the site is updated while it is open, a yellow line above the top bar says **A new version of the site is available**. **Reload** loads the new version in this tab: text you have not saved in it is lost, so send or save it first. The **×** hides the notice, and the tab keeps the version it had until you reload it. Each tab asks every few minutes, and when you come back to it.'),
       h('Before you click'),
       p('Point at a button to see what it changes and what it leaves as it is. Buttons whose effect reaches further than you might expect say it beside them too, or ask you to confirm with the same explanation: **Retract** withdraws a fact for every member, while **Deny** only records your verdict; **Accept** on a consolidation proposal says what it does for that kind of proposal; on the notation page, **What each choice changes** lists each button of an entry, and **Applies to** says which objects the entry covers.'),
       p('**Not final yet** also lists what a fact waits for from a person: a question the AI asked when it made a choice the text does not settle, such as whether a source counts 0 among its finite sums, or when it could only read a summary of a source. Checking the rewrite, or reviewing the cited result, answers it; these questions also appear in **Needs your attention** on the overview.'),

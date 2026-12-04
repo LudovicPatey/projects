@@ -20,6 +20,7 @@ npm run deploy -- --installers  # also uploads the desktop installers
 There is no build step. `npm run deploy` checks the PHP syntax, then uploads over SFTP the files whose content changed since
 the last deployment to the same target. The **FTP password** comes from `~/.netrc` when it has one (see below); otherwise ssh asks for it in the terminal (an SSH key works too).
 The hashes of uploaded files are kept in `cache/deploy-manifest.json`, and `--all` uploads everything again.
+Browser tabs opened before a deployment learn it from `GET /api/app-version` (a hash of the sizes and dates of `public/app.html` and `public/assets`) and offer to reload.
 
 `--installers` takes the installers built in `client/desktop/dist` (`npm run dist` in `client/desktop`, `npm run dist:linux` for the Linux AppImage, which needs Docker running; and by default it first downloads, from the GitHub release `vX.Y.Z` of the current client, the installers that the **Client installers** workflow built for every system and that are missing or out of date there. A published release needs nothing; a draft needs a token with read access in `GITHUB_TOKEN`. `--local-installers` uploads only what is in `client/desktop/dist`), and uploads each one to `client/releases` with its checksum and version files. It refuses a build older than `client/oq.py`, or client versions that differ. A download started during the upload can be incomplete.
 
@@ -150,7 +151,7 @@ It shows the preview, then runs the action after you type `APPLY`.
 | Error 500 on every page | Open Web Hosting → Logs in the OVH panel. Check the database settings and that PHP is 8.2 (`.ovhconfig`) |
 | ORCID sign-in fails | The redirect URI registered with ORCID must be exactly `https://projects.ludovicpatey.com/auth/callback` |
 | API keys answer 401 | The key was revoked, or a proxy dropped the header: send it as `X-Api-Key` |
-| Old interface after a deployment | Reload without cache |
+| Old interface after a deployment | Tabs opened before it say **A new version of the site is available** within five minutes, or when they come back to the front: **Reload**. Scripts are served with `Cache-Control: no-cache` (`public/.htaccess`), so a reload checks each one with the server; a host that ignores `.htaccess` headers may need a reload without cache |
 | "being restored" page stays on | A restore was interrupted: see [BACKUP.md](BACKUP.md) |
 
 To go back to an earlier version, check out that commit and run `npm run deploy`. If the schema changed in between, restore the backup

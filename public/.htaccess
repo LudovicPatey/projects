@@ -25,6 +25,11 @@ DirectoryIndex index.php
 <IfModule mod_headers.c>
   Header always set X-Content-Type-Options "nosniff"
   Header always set Referrer-Policy "same-origin"
+  # Scripts and styles have no version in their address: the browser asks each time whether they changed (a 304 when not),
+  # so that reloading after a deployment runs the new code rather than a copy it guessed was still fresh.
+  <FilesMatch "\.(js|mjs|css|html)$">
+    Header set Cache-Control "no-cache"
+  </FilesMatch>
 </IfModule>
 
 # Larger uploads (effective on OVH if php.ini overrides are allowed; see README)

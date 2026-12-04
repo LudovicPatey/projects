@@ -348,6 +348,8 @@ Each AI item also records:
 
 `GET /api/counters?project=ID` returns the unread state of the caller: `totals` per type and `unread[type][id]` per item, for `conversation`, `fact`, `document`, `bib`, `question` and `member`.
 It also returns `online`, the ids of the project's researchers who had the site in front of them in the last two minutes and did not hide it (`PATCH /api/me` with `"show_online": false`). The web interface asks every 15 seconds, adding `away=1` while its tab is in the background; only such a request from a browser session counts as being online, never one with a personal key or an agent token. The project's `members` carry the same `online` flag.
+
+`GET /api/app-version` needs no sign-in and returns `{"version"}`, a hash of the web interface's files. The web interface asks every five minutes and offers to reload when it changed since the tab loaded it; clients have no need for it.
 Reading through a personal key never marks anything as read. What a user's AI client writes stays unread for that user until they open it.
 
 ## Examples

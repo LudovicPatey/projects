@@ -13,6 +13,7 @@ $routes = [
     ['GET',    '/auth/callback',                          [AuthController::class, 'callback'], false],
     ['GET',    '/auth/dev-login',                         [AuthController::class, 'devLogin'], false],
     ['GET',    '/api/me',                                 [AuthController::class, 'me'], false],
+    ['GET',    '/api/app-version',                        [App\AppVersion::class, 'show'], false],
     ['POST',   '/api/logout',                             [AuthController::class, 'logout']],
     ['PATCH',  '/api/me',                                 [AuthController::class, 'updateProfile']],
     ['GET',    '/api/me/keys',                            [KeyController::class, 'list']],

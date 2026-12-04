@@ -23,6 +23,7 @@ import { SectionActivity, SectionHome } from './dashboard.js';
 import { VIEW_HELP } from './help/content.js';
 import { ProjectsView, OverviewView, MembersView, ProfileView, NotificationsDrawer } from './views/misc.js';
 import { AdminView } from './views/admin.js';
+import { VERSION_POLL_MS, fetchAppVersion, versionWatch } from './app-version.js';
 
 /**
  * A list shown on hover stays in the window: opened near the right edge, it shifts left; near the left edge, right. One rule for every
@@ -43,7 +44,7 @@ document.addEventListener('mouseover', placeHoverPop);
 document.addEventListener('focusin', placeHoverPop);
 
 const App = {
-  data() { return { ready: false, showNotifs: false, projectError: null }; },
+  data() { return { ready: false, showNotifs: false, projectError: null, newVersion: false, versionHidden: false }; },
   computed: {
     store() { return store; },
     route() { return store.route; },
@@ -112,12 +113,13 @@ const App = {
       refreshCounters();
       setInterval(refreshCounters, 15000);
       document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshCounters(); }); // back in front: online at once
+      this.watchVersion();
     }
   },
   template: `
   <div v-if="!ready" class="boot">Loading…</div>
   <landing-page v-else-if="!store.user"/>
-  <div v-else class="shell">
+  <div v-else class="shell" :class="{updated: newVersion && !versionHidden}">
     <nav class="rail">
       <a class="rail-logo" href="#/projects" :title="store.project ? store.project.title + ' — switch project' : 'All projects'">
         {{ store.project ? projectInitials : '?' }}</a>
@@ -135,6 +137,13 @@ const App = {
       <a class="rail-item" href="#/profile" :title="store.user.name" data-tour="profile"><avatar :name="store.user.name" :id="store.user.id" :size="30"/></a>
     </nav>
     <div class="app-column">
+    <div v-if="newVersion && !versionHidden" class="update-bar" role="status">
+      <icon name="restore" :size="15"/>
+      <span class="update-text" title="This tab still runs the version it loaded. Reloading loads the new one; text you have not saved in this tab would be lost.">
+        <b class="update-more">A new version of the site is available.</b><b class="update-short">New version of the site</b><span class="update-more"> This tab still runs the one it loaded.</span></span>
+      <button class="btn sm primary" title="Reloads this tab with the new version. Text you have not saved in it is lost; other tabs are left as they are." @click="reload">Reload</button>
+      <button class="btn ghost sm icon-only" title="Hide this notice. The tab keeps running the version it loaded until you reload it." aria-label="Hide" @click="versionHidden = true"><icon name="x" :size="15"/></button>
+    </div>
     <header class="topbar">
       <a class="topbar-title ellipsis" :href="store.project && route.name === 'project' ? link('overview') : '#/projects'">{{ store.project && route.name === 'project' ? store.project.title : 'Open Questions' }}</a>
       <global-search/>
@@ -175,6 +184,20 @@ const App = {
   methods: {
     link,
     /** From another page it opens the form, which remembers that page. On the Feedback page it stays there. */
+    /** Asks the server for its version now and then, and when the tab comes back to the front, at most once a minute. */
+    watchVersion() {
+      const check = versionWatch(fetchAppVersion);
+      let last = 0;
+      const ask = async () => {
+        if (this.newVersion || Date.now() - last < 60000) return;
+        last = Date.now();
+        if (await check()) this.newVersion = true;
+      };
+      ask();
+      setInterval(ask, VERSION_POLL_MS);
+      document.addEventListener('visibilitychange', () => { if (!document.hidden) ask(); });
+    },
+    reload() { window.location.reload(); },
     feedbackClick() { if (store.route.name === 'feedback') go('/feedback'); else openFeedback(); },
     setTitle() {
       const t = store.project?.title;

@@ -924,6 +924,14 @@ input:focus-visible, select:focus-visible, textarea:focus-visible { outline: non
 /* ===== Top bar and global search ===== */
 .app-column { flex: 1; min-width: 0; height: 100vh; display: flex; flex-direction: column; }
 .app-column > .main { flex: 1; min-height: 0; }
+/* A deployment happened after this tab loaded: one line above the top bar, and the pages that fill the window are shorter by it. */
+.shell.updated { --app-h: calc(100vh - var(--topbar) - 40px); }
+.update-bar { flex: none; height: 40px; display: flex; align-items: center; gap: 10px; padding: 0 10px 0 16px; background: var(--warn-bg); color: var(--warn); border-bottom: 1px solid #f5d49c; font-size: 13px; }
+.update-text { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.update-bar .btn { flex: none; }
+.update-bar .icon-only { padding: 5px 7px; }
+.update-short { display: none; }
+@media (max-width: 640px) { .update-more { display: none; } .update-short { display: inline; } .update-bar { padding-left: 10px; } }
 .topbar { position: relative; z-index: 30; flex: none; height: var(--topbar); display: grid; grid-template-columns: minmax(120px, 1fr) minmax(280px, 640px) minmax(0, 1fr); align-items: center; gap: 16px; padding: 0 16px; background: #fff; border-bottom: 1px solid var(--line); }
 .topbar-title { color: var(--text); font-weight: 650; font-size: 14px; }
 .topbar-title:hover { color: var(--accent); text-decoration: none; }

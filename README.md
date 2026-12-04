@@ -398,7 +398,7 @@ npm run deploy -- --dry-run
 npm run deploy
 ```
 
-The database schema is upgraded automatically on the next request.
+The database schema is upgraded automatically on the next request. Tabs that were open before the update show **A new version of the site is available** within a few minutes, with a **Reload** button.
 
 ### 11. Troubleshooting
 
