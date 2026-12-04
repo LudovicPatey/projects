@@ -163,16 +163,13 @@ export const FilesView = {
     </div>
     <div class="list">
       <a v-for="d in filtered" :key="d.id" class="li file-li" :class="['o-' + d.origin, {active: d.id === id, 'is-new': !!unreadOf(d.id)}]" :href="link('files', d.id)">
-        <div class="file-icon" :class="d.origin"><icon :name="d.origin === 'ai' ? 'bot' : 'user'" :size="18"/></div>
-        <div class="file-text">
-          <div class="li-subject li-with-badge"><span><math-text :text="d.title"/></span><unread-badge type="document" :id="d.id"/></div>
-          <div class="li-snippet">v{{ d.current_version_no }} · {{ timeAgo(d.updated_at) }} · {{ d.created_by_name }}</div>
-          <div class="li-meta">
-            <span class="origin file-origin" :class="d.origin" :title="originTitle(d)"><icon :name="d.origin === 'ai' ? 'bot' : 'user'" :size="12"/><span>{{ d.origin === 'ai' ? (d.ai_model || 'AI') : 'Human' }}</span></span>
-            <span v-if="d.source_count" title="LaTeX sources"><icon name="code" :size="12"/> {{ d.source_count }}</span>
-            <span v-if="d.version_count > 1" title="Versions"><icon name="history" :size="12"/> {{ d.version_count }}</span>
-            <span v-if="d.open_threads" title="Open comment threads"><icon name="comment" :size="12"/> {{ d.open_threads }}</span>
-          </div>
+        <div class="li-top"><span class="li-subject"><math-text :text="d.title"/></span><span class="li-time">{{ timeAgo(d.updated_at) }}</span><unread-badge type="document" :id="d.id"/></div>
+        <div class="li-snippet">v{{ d.current_version_no }} · {{ d.created_by_name }}</div>
+        <div class="li-meta">
+          <span class="origin file-origin" :class="d.origin" :title="originTitle(d)"><icon :name="d.origin === 'ai' ? 'bot' : 'user'" :size="12"/><span>{{ d.origin === 'ai' ? (d.ai_model || 'AI') : 'Human' }}</span></span>
+          <span v-if="d.source_count" title="LaTeX sources"><icon name="code" :size="12"/> {{ d.source_count }}</span>
+          <span v-if="d.version_count > 1" title="Versions"><icon name="history" :size="12"/> {{ d.version_count }}</span>
+          <span v-if="d.open_threads" title="Open comment threads"><icon name="comment" :size="12"/> {{ d.open_threads }}</span>
         </div>
       </a>
       <div v-if="loaded && !filtered.length" class="empty">No files{{ filter !== 'all' ? ' in this category' : '' }}.</div>

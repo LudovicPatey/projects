@@ -172,18 +172,14 @@ h1 { font-size: 24px; } h2 { font-size: 16px; } h3 { font-size: 15px; } h4 { fon
 .li-meta > span { display: inline-flex; align-items: center; gap: 3px; }
 .conv-li.unread .li-subject, .conv-li.unread .li-who { font-weight: 750; color: var(--text); }
 .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); margin-right: 6px; vertical-align: middle; }
-.file-li { display: flex; gap: 10px; border-left: 3px solid transparent; }
+.file-li { border-left: 3px solid transparent; }
 .file-li.o-ai { border-left-color: #c4b5fd; }
 .file-li.o-human { border-left-color: #99d5cb; }
-.file-text { min-width: 0; flex: 1; }
 .file-li .li-meta { min-width: 0; }
 .file-li .li-meta > span { flex: none; }
 .file-li .li-meta > .file-origin { flex: 0 1 auto; min-width: 0; }
 .file-origin > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .file-origin .icon { flex: none; }
-.file-icon { width: 34px; height: 34px; border-radius: 8px; display: grid; place-items: center; flex: none; }
-.file-icon.human { background: var(--human-bg); color: var(--human); }
-.file-icon.ai { background: var(--ai-bg); color: var(--ai); }
 /* A fact's key: there to find it and cite it, never louder than its title. */
 .key { padding: 0; border-radius: 3px; background: none; color: var(--muted); font-size: .86em; }
 .key.big { font-size: 12.5px; }
