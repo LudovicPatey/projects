@@ -790,9 +790,38 @@ final class AiTaskController
     {
         self::aiOnly();
         $t = self::leased($r);
-        Db::update('ai_tasks', ['lease_until' => gmdate('Y-m-d H:i:s', time() + self::LEASE_SECONDS), 'updated_at' => Db::now()], 'id = :id', ['id' => $t['id']]);
+        $p = $r->input('progress');
+        Db::update('ai_tasks', ['lease_until' => gmdate('Y-m-d H:i:s', time() + self::LEASE_SECONDS), 'updated_at' => Db::now()]
+            + (is_array($p) ? ['progress_json' => json_encode(self::progress($p), JSON_UNESCAPED_UNICODE), 'progress_at' => Db::now()] : []), 'id = :id', ['id' => $t['id']]);
         self::seen(Auth::id(), (string)$t['client_name'], $t['ai_model']);
         Response::json(['ok' => true, 'lease_seconds' => self::LEASE_SECONDS]);
+    }
+
+    /**
+     * Where a long run stands, as its client sends it with a heartbeat (a proof search: danus_progress in client/oq.py), kept to what
+     * the pages show: its state and why it waits or stopped, its agents, its facts, and its agents' latest steps. Shown to the
+     * project's members, who can see the task; nothing else is kept.
+     */
+    public static function progress(array $p): array
+    {
+        $str = fn($v, int $n) => is_scalar($v) && trim((string)$v) !== '' ? mb_substr(trim((string)$v), 0, $n) : null;
+        $num = fn($v) => is_numeric($v) ? max(0, (int)$v) : null;
+        $state = $str($p['state'] ?? null, 20);
+        $agents = [];
+        foreach (array_slice(is_array($p['agents'] ?? null) ? array_values($p['agents']) : [], 0, 8) as $a) {
+            if (is_array($a)) $agents[] = ['name' => $str($a['name'] ?? null, 40), 'state' => $str($a['state'] ?? null, 20), 'round' => $num($a['round'] ?? null), 'error' => $str($a['error'] ?? null, 300)];
+        }
+        $steps = [];
+        foreach (array_slice(is_array($p['steps'] ?? null) ? array_values($p['steps']) : [], -100) as $x) {
+            if (!is_array($x) || $str($x['text'] ?? null, 300) === null) continue;
+            $kind = $str($x['kind'] ?? null, 10);
+            $steps[] = ['kind' => in_array($kind, ['text', 'tool', 'error', 'done'], true) ? $kind : 'text', 'text' => $str($x['text'], 300), 'role' => $str($x['role'] ?? null, 40), 'at' => $num($x['at'] ?? null)];
+        }
+        $steps = array_slice($steps, -12);
+        return ['state' => in_array($state, ['starting', 'running', 'waiting', 'finishing', 'stopping', 'stopped', 'failed', 'cancelled'], true) ? $state : null,
+            'reason' => $str($p['reason'] ?? null, 600), 'retry_at' => $num($p['retry_at'] ?? null), 'active_seconds' => $num($p['active_seconds'] ?? null),
+            'facts' => $num($p['facts'] ?? null), 'engine' => $str($p['engine'] ?? null, 20), 'billing' => in_array($p['billing'] ?? null, ['api', 'subscription'], true) ? $p['billing'] : null,
+            'agents' => $agents, 'steps' => $steps, 'at' => $num($p['at'] ?? null)];
     }
 
     /**
@@ -1613,7 +1642,8 @@ final class AiTaskController
             'claimed_by', 'claimed_by_name', 'client_name', 'started_at', 'ai_model', 'ai_generation_ms', 'attempts', 'summary_text', 'error_text', 'created_at', 'updated_at', 'finished_at']));
         if (isset($out['client_name'])) $out['client_name'] = self::clientLabel($out['client_name']);
         $waiting = $t['status'] === 'pending' ? self::extractedBy($t) : [];
-        return $out + ['subject' => $subject, 'result' => $result, 'already_done_by' => $waiting, 'priority' => (int)($t['priority'] ?? 50),
+        $progress = json_decode((string)($t['progress_json'] ?? ''), true);
+        return $out + ['subject' => $subject, 'result' => $result, 'progress' => is_array($progress) ? $progress + ['received_at' => $t['progress_at'] ?? null] : null, 'already_done_by' => $waiting, 'priority' => (int)($t['priority'] ?? 50),
             'group' => self::group($t), 'waits_for' => in_array($t['status'], ['pending', 'running'], true) ? self::waitingFor($t) : []];
     }
 

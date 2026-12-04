@@ -151,10 +151,46 @@ assert a.child_env({"ANTHROPIC_API_KEY": "from-the-session", "PATH": "/bin"})["A
 (tools / "danus-claude-events.jsonl").write_text(json.dumps({"role": "worker", "tokens": 10, "api": True, "cost_usd": 1.5}) + "\\n" + json.dumps({"role": "worker", "tokens": 10, "cost_usd": 9}) + "\\n")
 run.collect(vm)
 assert oq.ApiSpend().read()["usd"] == 1.5, "only calls on the key count"
+# A Danus round is one call that can last hours, and its cost came only at its end: the spending shown stood still while the run went
+# on, and the monthly cap could not stop it (live, 4 December). The adapter now reports what the call spends while it runs.
+m = lambda out: json.dumps({"type": "assistant", "message": {"id": "m1", "model": "claude-fable-5-2", "usage": {"input_tokens": 1000, "output_tokens": out, "cache_read_input_tokens": 100000}}})
+spent = {}
+assert abs(a.running_cost(m(20000), spent) - 0.828) < 1e-9
+assert abs(a.running_cost(m(50000), spent) - 2.028) < 1e-9, "a message in several parts counts once, with its last usage"
+assert a.running_cost(json.dumps({"type": "user"}), spent) is None
+calls = oq.ApiSpend().read()["calls"]
+oq.save_limits({"ai_billing": {"claude": "api"}, "claude_api_cap_usd": 3})
+(tools / "danus-claude-events.jsonl").write_text(json.dumps({"role": "worker", "progress": True, "api": True, "cost_usd": 2.028}) + "\\n")
+run.collect(vm)
+assert abs(oq.ApiSpend().read()["usd"] - 3.528) < 1e-9 and oq.ApiSpend().read()["calls"] == calls, "counted while the call runs"
+assert oq.claude_api_capped(oq.load_limits()) == 3, "the cap is reached before the call ends"
+(tools / "danus-claude-events.jsonl").write_text(json.dumps({"role": "worker", "tokens": 10, "api": True, "cost_usd": 1.9 - 2.028}) + "\\n")
+run.collect(vm)
+assert abs(oq.ApiSpend().read()["usd"] - 3.4) < 1e-9 and oq.ApiSpend().read()["calls"] == calls + 1, "the exact cost replaces the estimate"
+oq.save_limits({"ai_billing": {"claude": "hold"}})
 oq.Ledger().clear("claude")
 run.api_switch(vm)
 assert not (tools / "api_key").exists()
 assert "ANTHROPIC_API_KEY" not in a.child_env({"ANTHROPIC_API_KEY": "from-the-session", "PATH": "/bin"})
+`);
+});
+
+// "My API key for all Claude work" with no key saved counted as working through the API: Claude's calls ran on the subscription
+// all the same, a proof search failed five rounds at the subscription's 5-hour limit instead of waiting for its reset, and the
+// subscription's notional cost was added to the month's API spending (4 December).
+test('without a key, the API choice works on the subscription and waits at its limits', () => {
+  python(fresh(), `
+oq.save_limits({"ai_billing": {"claude": "api"}})
+assert oq.read_claude_api_key() is None and not oq.claude_api_available()
+assert oq.claude_api_now() is False, "no key: not the API"
+on_hold()
+day = oq.day_for(oq.Ledger().read(), "claude")
+assert day["blocked_until"] > time.time(), "the subscription's limit holds Claude"
+run = oq.DanusRun(); s = run.write(engine="claude", project_id=1)
+assert oq.danus_block(s), "a proof search waits for the reset"
+oq.save_claude_api_key(KEY)
+assert oq.claude_api_now() is True
+assert oq.day_for(oq.Ledger().read(), "claude")["blocked_until"] == 0, "with a key, the API takes over"
 `);
 });
 

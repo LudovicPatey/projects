@@ -7,6 +7,7 @@ import { StackBar } from '../dashboard.js';
 import { STATUS } from '../factgraph.js';
 import { FACT_GROUPS, ORIGINS, factLinkCounts, factLinkRows, isFound } from '../question-facts.js';
 import { ANSWER_KIND, ANSWER_STATE, FACT_SUPPORT, PRIORITY, QUESTION_STATUS, STRATEGY_STATUS, aiWorkRows, answerActions, buildTree, isClosed, progress, sortStrategies, unreadOf, validParents, visibleRows } from '../questions-model.js';
+import { RunProgress } from '../run-progress.js';
 
 const LINK_ICONS = { fact: 'graph', document: 'files', bib: 'book' };
 const LINK_GROUPS = { fact: 'Facts', document: 'Files', bib: 'References' };
@@ -87,7 +88,7 @@ const QuestionFacts = {
 };
 
 export const QuestionsView = {
-  components: { StateTag, LinkChips, QuestionFacts },
+  components: { StateTag, LinkChips, QuestionFacts, RunProgress },
   props: { pid: Number, id: Number, query: Object },
   data() {
     return {
@@ -242,10 +243,11 @@ export const QuestionsView = {
       <section class="q-section">
         <header><h2>Proof strategies <span v-if="strategies.length" class="count">{{ strategies.length }}</span></h2><button class="btn sm" @click="newStrategy"><icon name="plus" :size="14"/> Strategy</button></header>
         <ul v-if="aiWork.length" class="q-ai-work">
-          <li v-for="w in aiWork" :key="w.id" :class="{running: w.running}"><icon :name="w.running ? 'bot' : 'clock'" :size="16"/>
+          <li v-for="w in aiWork" :key="w.id" :class="{running: w.running, ended: w.ended, failed: w.status === 'failed'}"><icon :name="w.running ? 'bot' : w.ended ? (w.status === 'failed' ? 'x' : 'check') : 'clock'" :size="16"/>
             <div><a v-if="w.href" :href="link('ai', w.href)" title="Open this task on the AI page"><b>{{ w.head }}</b></a><b v-else>{{ w.head }}</b><template v-if="w.on"> on <math-text :text="w.on"/></template>
-              <small :title="fullDate(w.at)">{{ w.who }} · {{ w.running ? 'started' : 'asked' }} {{ timeAgo(w.at) }}</small>
-              <p>{{ w.text }}</p></div></li>
+              <small :title="fullDate(w.at)">{{ w.who }} · {{ w.when || (w.running ? 'started' : 'asked') }} {{ timeAgo(w.at) }}</small>
+              <p v-if="w.text">{{ w.text }}</p>
+              <run-progress v-if="w.progress" :progress="w.progress" :status="w.status"/></div></li>
         </ul>
         <p v-if="!strategies.length" class="muted small">{{ searchPosts ? 'No strategy yet: the proof search above posts its own after its first round. You can describe an approach of yours too; its history is kept as it evolves.' : 'No strategy yet. Describe an approach, even a tentative one: its history is kept as it evolves.' }}</p>
         <article v-for="s in strategies" :key="s.id" class="q-strategy" :class="{on: s.id === strategyId}">

@@ -14,7 +14,7 @@ final class Journal
     private const SKIP_TABLES = ['journal', 'login_tokens', 'read_marks', 'notifications', 'api_tokens', 'audit_keys', 'user_api_keys', 'ai_clients',
         'mentions', 'activity', 'blobs', 'schema_version', 'rate_limits', 'chat_reads', 'client_traces'];
     /** An update that only touches these columns is bookkeeping. */
-    private const QUIET = ['updated_at', 'last_seen_at', 'seen_message_id', 'last_used_at', 'uses', 'lease_until', 'lease_hash', 'lead_at', 'last_activity_id'];
+    private const QUIET = ['updated_at', 'last_seen_at', 'seen_message_id', 'last_used_at', 'uses', 'lease_until', 'lease_hash', 'lead_at', 'last_activity_id', 'progress_json', 'progress_at'];
     /** Never copied into the journal. */
     private const SECRET = ['token_hash', 'password', 'password_hash', 'secret', 'api_key', 'key_hash', 'lease_hash', 'selector', 'validator_hash'];
     /** Tables without a project_id: the column that leads to the row that has one. */

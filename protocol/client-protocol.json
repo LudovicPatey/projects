@@ -1,7 +1,7 @@
 {
  "min_version": "1.0.0",
- "client_version": "1.26.6",
- "fingerprint": "70004e1310a235057cd3a6f1708cdcb2a1ac46ebde65cce6672238c8bade777d",
+ "client_version": "1.26.8",
+ "fingerprint": "e34bf8fc21b3f46d0a6a64f456b96903ba95b66ab4e99d8f98825b700548b6fd",
  "routes": [
   "GET /api/ai/procedures AiTaskController::procedures",
   "GET /api/audit/traces AuditController::traces",
@@ -138,7 +138,7 @@
   "AiTaskController::finish": "440ffa96be4e94b12a56b54c23397f0c4bca238ee89d6ca7739d469259a927fd",
   "AiTaskController::group": "7ec34c6a802b23c2c4db92b84cd442c6ec011684968ecaeeef5e0a0f1a9a68ef",
   "AiTaskController::groups": "1d1eae390cc50da5dd8b21644813614682e0ab154131d307843ce79db0ac1e55",
-  "AiTaskController::heartbeat": "7306ed4cd3624253e454785914e22074e908e2afa8738a4b8d49e4bbe97028e1",
+  "AiTaskController::heartbeat": "fddfdb30115050b5461e1b587829c8bd430dd61b74f239ac882fe2ff012cb23c",
   "AiTaskController::insertTask": "219484c0ee91b7fa80766ffeb654e538467311380d8dc73747bc8af7d5baf13e",
   "AiTaskController::installerPath": "bf36122b350847a9191d7011196a7522308b2b8232ab4eff006aae553bb0f976",
   "AiTaskController::installers": "f135bf20f77557dfb08c0ff2766a22abee88a5c228d2dba1814af67e33839c41",
@@ -153,10 +153,11 @@
   "AiTaskController::owned": "eaeaafdd80af0b378ab3fc612d2d975429ff06c90c16db12adaa4fa2f9790d56",
   "AiTaskController::pinRewrite": "b7b396c0a78cd551ed0707e6708900eb4f2173feb05b9755d92ca8e86e080f5a",
   "AiTaskController::postReply": "7e1ded5477bb253e16b5fd57e452eca0a998f6546e0379a857b4e42fa034a347",
-  "AiTaskController::present": "318c368e68862624b1416d15f7c76742dbddd3ad3807dca88a72505ab9d8d840",
+  "AiTaskController::present": "7a8803939b56316e70c7894d2dfa7072cd9821d8557016005be0a6d8f68b3d4a",
   "AiTaskController::presentSuggestion": "8354a522973c884b3d02329a1ce885b91f15c5840e461bd1ad60fdb70d1b1c29",
   "AiTaskController::priority": "bce9900af6621865fac1430acc4ac7ea341f97a3f169926f1a0cae7e04758a4a",
   "AiTaskController::procedures": "e5d55088db572092cfb2de8db046aa025f175b3e5887e2c0cb03aafa08751ce0",
+  "AiTaskController::progress": "a790f8338463456273c505d64ea433e30d92a9ac678e1ae35e4014826f79f959",
   "AiTaskController::queueConsolidation": "c0f98a4aa66e7ef1186659aa9607c9d9dd99fe2614570f0b8319860e5468b3d7",
   "AiTaskController::queueFor": "dd141d37263f4ce723ea7bfee0cb39d7d6573e6bb323292881bb2bf1c9cf7d3c",
   "AiTaskController::queueSweep": "d071ab43a085e8aff57bef9139b00eef148a037aa5bb604d20bc1824f1750e1d",
@@ -406,7 +407,7 @@
   "Instructions::strategyContext": "814f177f02a3e0b1491c657140c3f15357aad83965e142333aa9ab10e465991d",
   "Instructions::subQuestions": "0c5c7f496983f0708d6eaa9944727e09b453b411d977b1c5bd3c7d5d4497f2b0",
   "Journal::PARENT": "b5a2c8558804a4066d52b6bf2b6dd9b728a284824b95b0690cac2b36aa85f3aa",
-  "Journal::QUIET": "0b99ec44e5c262a08623f2fdeec3b35e0e157f466c3e5de591f0f282516e19e7",
+  "Journal::QUIET": "a1df65c68d285e820f3c90146c1a478c8b3498d2d7c5f8eda5443ce4145b54f4",
   "Journal::SECRET": "b4a477f347b3eb9c4376e0b325c3b3865fdcbd0242e09c294191f93839c93120",
   "Journal::SKIP_TABLES": "ef9140fe25f429af2cf64895e7ff52e628c329c715b2bc3bc997e53b93d2d354",
   "Journal::clean": "bfe2c2eb92d0848b882dc39cb224e3ba7fb4c6a593fff4313ee8280a1e14fd6b",
@@ -593,10 +594,11 @@
   "QuestionController::LINK_TYPES": "67408ad5da4fb20db94d1b51353d451d8be66a808f88fc178f0f54777265e613",
   "QuestionController::MAX_DEPTH": "05cef4cbc1bb7f502910f7918a34865d3cf223d9cea43defb7e4300cdb3b6d7e",
   "QuestionController::PRIORITIES": "5a47fe7df993350aeef915e84394ab19de1251ab6c7b5e5bede0e932a71464c6",
+  "QuestionController::RUN_SHOWN_HOURS": "d92a77885a02c033f0e3eb7451bebc649bfb63c2609bb47aba236b81498cd25d",
   "QuestionController::STATUSES": "489682761bb3bb282f174a63e7c4c8469fea92a9b4ca3810ff9f03f2e5074018",
   "QuestionController::STRATEGY_STATUSES": "2c86026481fc637b59dc4d6ff5c9aa3fb0352cfdaad01a7feedba609e9b7fa51",
   "QuestionController::addLink": "2b51b1603c63a36350046183376d4eb3a7c003a7920dda37dd28938db9b0eda4",
-  "QuestionController::aiWork": "be555ee7cf69a6fc62c0c92270e5b963e024b613aa3adadb6f4940edb53b8b6b",
+  "QuestionController::aiWork": "1550defe919ab2bd8d21db50a29a6ae36e00697900083aa2892dbe6e211b1b9f",
   "QuestionController::answerRow": "4db533b94dc10334e735af2f2a76160c6bc571881d4a7c325b322622be5e1e4a",
   "QuestionController::answers": "3a1e9ac8cbcc4eadb7b58a9be9410050ff9138727a9d85a84c0d78be47e91387",
   "QuestionController::checkParent": "4e6bf7da0d85f4cf490ad5734588373d735f2094ae9da82ec8f30c15370175c0",
@@ -2716,6 +2718,21 @@
     "Procedures::version",
     "+Procedures::PROBLEM_NOTE",
     "+Procedures::schema"
+   ]
+  },
+  {
+   "date": "2026-12-04",
+   "decision": "compatible",
+   "client_version": "1.26.8",
+   "min_version": "1.0.0",
+   "note": "The heartbeat takes an optional progress object; older clients send none and are served as before. Tasks and the question's AI work gain fields older clients do not read.",
+   "changed": [
+    "AiTaskController::heartbeat",
+    "AiTaskController::present",
+    "Journal::QUIET",
+    "QuestionController::aiWork",
+    "+AiTaskController::progress",
+    "+QuestionController::RUN_SHOWN_HOURS"
    ]
   }
  ]

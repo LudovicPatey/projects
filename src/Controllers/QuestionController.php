@@ -526,21 +526,29 @@ final class QuestionController
      * only after its first round, so the page says that one is under way rather than leaving the question looking untouched.
      * Running work names the client (as the AI page does), its model and its owner; waiting work, who asked for it.
      */
+    public const RUN_SHOWN_HOURS = 12;
+
     public static function aiWork(int $pid, int $qid, array $strategyIds): array
     {
         $ids = implode(',', array_map('intval', $strategyIds));
-        $rows = Db::all("SELECT t.id, t.kind, t.status, t.source_type, t.source_id, t.client_name, t.ai_model, t.started_at, t.created_at,
-                                o.name AS owner, r.name AS requester
+        // A run that sent where it stands (a proof search) stays listed RUN_SHOWN_HOURS after it ended: why it stopped, and its last steps.
+        $rows = Db::all("SELECT t.id, t.kind, t.status, t.source_type, t.source_id, t.client_name, t.ai_model, t.started_at, t.created_at, t.finished_at,
+                                t.error_text, t.summary_text, t.progress_json, t.progress_at, o.name AS owner, r.name AS requester
                          FROM ai_tasks t LEFT JOIN users o ON o.id = t.claimed_by LEFT JOIN users r ON r.id = t.requested_by
-                         WHERE t.project_id = ? AND (t.status = 'pending' OR (t.status = 'running' AND t.lease_until >= ?))
+                         WHERE t.project_id = ? AND (t.status = 'pending' OR (t.status = 'running' AND t.lease_until >= ?)
+                                OR (t.status IN ('done', 'failed') AND t.progress_json IS NOT NULL AND t.finished_at >= ?))
                            AND ((t.source_type = 'question' AND t.source_id = ?)" . ($ids !== '' ? " OR (t.source_type = 'strategy' AND t.source_id IN ($ids))" : '') . ")
-                         ORDER BY t.id", [$pid, gmdate('Y-m-d H:i:s'), $qid]);
+                         ORDER BY t.id", [$pid, gmdate('Y-m-d H:i:s'), gmdate('Y-m-d H:i:s', time() - self::RUN_SHOWN_HOURS * 3600), $qid]);
         $out = array_map(function ($t) {
-            $running = $t['status'] === 'running';
+            $running = $t['status'] !== 'pending';
+            $progress = json_decode((string)$t['progress_json'], true);
             return ['id' => (int)$t['id'], 'kind' => $t['kind'], 'status' => $t['status'],
                 'strategy_id' => $t['source_type'] === 'strategy' ? (int)$t['source_id'] : null,
                 'client' => $running ? AiTaskController::clientLabel($t['client_name']) : null, 'owner' => $running ? $t['owner'] : null,
                 'ai_model' => $running ? $t['ai_model'] : null, 'started_at' => $running ? $t['started_at'] : null,
+                'finished_at' => $t['status'] === 'running' ? null : $t['finished_at'], 'error' => $t['status'] === 'failed' ? $t['error_text'] : null,
+                'summary' => $t['status'] === 'done' ? $t['summary_text'] : null,
+                'progress' => is_array($progress) ? $progress + ['received_at' => $t['progress_at']] : null,
                 'requested_by' => $t['requester'], 'created_at' => $t['created_at']];
         }, $rows);
         // A campaign of the native prover on the question: its rounds run on members' clients, the lead writes its strategy.

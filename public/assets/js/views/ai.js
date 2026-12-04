@@ -3,6 +3,7 @@ import { store, link, attempt, refreshCounters, toast } from '../store.js';
 import { timeAgo, fullDate } from '../util.js';
 import { texToUnicode } from '../bare-tex.js';
 import { Pill, Kpi, StackBar } from '../dashboard.js';
+import { RunProgress } from '../run-progress.js';
 import { bibProgress, privateExtractionNotice, clientStatus, splitClients, computeTime, timeByKind, CLIENT_PERIODS, AI_KINDS, TASK_SEGMENTS, TASK_STATUS, filterTasks, requestBody, requestError, resultLinks, suggestionLink, taskActions, taskTitle, queueGroups, groupSummary, kindInfo, usageView } from '../ai-model.js';
 
 /** One AI client on the AI page: who runs it, what it does now, and how much it computed in the period. */
@@ -21,7 +22,7 @@ const AiClientCard = {
 };
 
 export const AiView = {
-  components: { Pill, Kpi, StackBar, AiClientCard },
+  components: { Pill, Kpi, StackBar, AiClientCard, RunProgress },
   props: { pid: Number, id: Number, query: Object },
   data() {
     return { d: null, filter: 'all', period: 'd7', draft: { kind: 'bib', prompt: '', document: '', question: '', fact: '' }, documents: [], references: [], conversations: [], questions: [], facts: [], busy: false, timer: null, bibData: null, openGroups: {} };
@@ -191,6 +192,7 @@ export const AiView = {
             <p v-if="task.prompt_text" class="ai-quote">{{ task.prompt_text }}</p>
             <p v-if="task.summary_text">{{ task.summary_text }}</p>
             <p v-if="task.error_text" class="ai-error"><icon name="x" :size="14"/> {{ task.error_text }}</p>
+            <run-progress v-if="task.progress" :progress="task.progress" :status="task.status" :no-state="task.status !== 'running'"/>
             <div v-if="resultLinks(task).length" class="ai-results"><a v-for="x in resultLinks(task)" :key="x.label" class="chip-link" :href="resultHref(x)">{{ x.label }}</a></div>
             <dl class="ai-task-meta">
               <div><dt>Requested by</dt><dd>{{ task.requested_by_name || 'Platform' }}</dd></div>

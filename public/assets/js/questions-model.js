@@ -1,4 +1,5 @@
-// Open questions: tree logic. No dependency, so that it can be unit tested.
+// Open questions: tree logic. No dependency but run-progress.js (itself dependency-free), so that it can be unit tested.
+import { runProgress } from './run-progress.js';
 
 // Each status with its icon and what it means, for lists that show the icon alone and explain it on hover. "quiet": the common
 // state, which lists leave out (almost every question is open).
@@ -182,14 +183,23 @@ export function aiWorkRows(work, strategies = []) {
         text: w.status === 'paused' ? 'No client works on it until a member resumes it.' : `No client works on it now: it goes on when a member's client that proves takes a round. ${strategy}` };
     }
     const on = w.strategy_id ? (strategies.find((s) => s.id === w.strategy_id)?.title ?? null) : null;
+    // A run that ended stays listed a while with why it stopped and its last steps (QuestionController::RUN_SHOWN_HOURS).
+    if (w.status === 'done' || w.status === 'failed') {
+      return { id: w.id, href: w.id, running: false, ended: true, head: `${name} ${w.status === 'failed' ? 'stopped on an error' : 'ended'}`, on,
+        who: [w.client || 'An AI client', w.ai_model, w.owner && `for ${w.owner}`].filter(Boolean).join(' · '), at: w.finished_at, when: 'ended',
+        // Its last state already gives the reason it stopped: said once.
+        text: w.progress?.reason ? '' : w.status === 'failed' ? (w.error || 'It stopped on an error.') : (w.summary || ''), progress: w.progress, status: w.status };
+    }
     if (w.status === 'running') {
       const danus = w.kind === 'derive' && /\(danus\)/i.test(w.client || '');
       const text = w.kind !== 'derive' ? 'Its result appears on the AI page when it is done.'
         : danus ? 'Its strategy appears below after its first round, once its agents write where the search stands, and is revised as the search goes. The facts it proves are linked to this question when it stops.'
           : 'The facts it proves are linked to this question when it stops.';
-      return { id: w.id, href: w.id, running: true, head: `${name} running`, on, who: [w.client || 'An AI client', w.ai_model, w.owner && `for ${w.owner}`].filter(Boolean).join(' · '), at: w.started_at, text };
+      const state = runProgress(w.progress);
+      const head = !state || state.state === 'running' ? `${name} running` : state.label === 'Not heard from' ? `${name} not heard from` : state.state === 'waiting' ? `${name} on hold` : `${name} ${state.label.toLowerCase()}`;
+      return { id: w.id, href: w.id, running: true, head, on, who: [w.client || 'An AI client', w.ai_model, w.owner && `for ${w.owner}`].filter(Boolean).join(' · '), at: w.started_at, when: 'started', text, progress: w.progress, status: w.status };
     }
-    return { id: w.id, href: w.id, running: false, head: `${name} waiting`, on, who: w.requested_by ? `Asked by ${w.requested_by}` : 'Asked by the platform', at: w.created_at,
+    return { id: w.id, href: w.id, running: false, head: `${name} waiting`, on, who: w.requested_by ? `Asked by ${w.requested_by}` : 'Asked by the platform', at: w.created_at, when: 'asked',
       text: w.kind === 'derive' ? 'It starts when a member starts a proof search from their AI client.' : 'It starts when an AI client takes it.' };
   });
 }

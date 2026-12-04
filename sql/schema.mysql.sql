@@ -856,6 +856,8 @@ CREATE TABLE IF NOT EXISTS ai_tasks (
   ai_generation_ms INT UNSIGNED NULL,
   summary_text TEXT NULL,
   error_text TEXT NULL,
+  progress_json TEXT NULL,                -- where a long run stands, sent by its client with each heartbeat (AiTaskController::progress)
+  progress_at DATETIME NULL,
   result_json TEXT NULL,
   created_at DATETIME NOT NULL,
   updated_at DATETIME NOT NULL,

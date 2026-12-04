@@ -380,3 +380,43 @@ assert b and b[0].startswith("Claude reports that its limit"), b
   const src = fs.readFileSync(CLIENT, 'utf8');
   assert.match(src, /failed = danus_agents_failed\([^\n]*\n\s+if failed and not danus_block\(s\):/, 'the limit is handled first, as the run chose: end or wait');
 });
+
+// Asked on 4 December 2026: a search on Claude ran 75 minutes, then stopped at the subscription's 5-hour limit, and the platform
+// showed nothing of it. The adapter now reports each step of its agent; the run keeps the latest and sends them, with its state, to
+// the platform with each heartbeat, and its last state when it ends.
+test('the agents\' steps reach the run, and the run sends where it stands with its heartbeat', () => {
+  python(fresh(), `
+m, vm = installed(); a = adapter(vm)
+line = lambda **e: json.dumps(e)
+steps = a.activity(line(type="assistant", message={"content": [{"type": "text", "text": "Trying  the\\ncoding step."},
+    {"type": "tool_use", "name": "mcp__danus__fact_search", "input": {"query": "triple jump"}}, {"type": "tool_use", "name": "Read", "input": {"file_path": "/x/y/facts/ab.md"}}]}))
+assert steps == [{"kind": "text", "text": "Trying the coding step."}, {"kind": "tool", "text": "fact_search: triple jump"}, {"kind": "tool", "text": "Read: ab.md"}], steps
+assert a.activity(line(type="user", message={"content": [{"type": "tool_result", "content": "a long result"}]})) == [], "results are not steps"
+assert a.activity(line(type="user", message={"content": [{"type": "tool_result", "is_error": True, "content": [{"type": "text", "text": "too large"}]}]})) == [{"kind": "error", "text": "too large"}]
+assert a.activity(line(type="result", subtype="success", result="You've hit your 5-hour limit · resets 6pm (Europe/Paris)", num_turns=1))[0]["kind"] == "error"
+assert a.activity(line(type="result", subtype="success", result="Done.", num_turns=21)) == [{"kind": "done", "text": "Ended its call after 21 turns"}]
+assert a.activity("plain text") == []
+run = oq.DanusRun(); run.write(status="running", engine="claude", model="claude-fable-5-2", project_id=1, facts=[5, 6], active_seconds=4500)
+events = vm.tools / "danus-claude-events.jsonl"
+events.write_text("".join(json.dumps({"role": "worker", "activity": {"kind": "tool", "text": f"step {i}"}, "at": 1796393000 + i}) + "\\n" for i in range(15)))
+run.collect(vm)
+kept = run.read()["activity"]
+assert [x["text"] for x in kept] == [f"step {i}" for i in range(3, 15)], kept
+assert oq.Ledger().read().get("tokens", 0) == 0, "a step is not a call: nothing counted"
+p = oq.danus_progress({**run.read(), "status": "failed", "stop_reason": "Every agent stopped."}, '{"worker": "high", "state": "error", "round": 5, "error": "5 consecutive failed rounds"}')
+assert p["state"] == "failed" and p["reason"] == "Every agent stopped." and p["facts"] == 2 and p["active_seconds"] == 4500, p
+assert p["agents"] == [{"name": "high", "state": "error", "round": 5, "error": "5 consecutive failed rounds"}]
+assert p["billing"] == "subscription", "no key: the subscription"
+assert len(p["steps"]) == 12
+sent = []
+class Api:
+    def post(self, url, body): sent.append((url, body))
+assert run.keep_lease(Api(), {"task_id": 9, "lease": "L"}, p)
+assert sent == [("/api/ai/tasks/9/heartbeat", {"lease": "L", "progress": p})]
+`);
+  const src = fs.readFileSync(CLIENT, 'utf8');
+  assert.match(src, /for step in activity\(line\):\n\s+report\(role=role, activity=step/, 'the adapter reports each step as it comes');
+  assert.match(src, /if not self\.keep_lease\(api, s, danus_progress\(self\.read\(\), self\.statuses\)\):/, 'sent while it runs');
+  assert.match(src, /self\.keep_lease\(api, s, danus_progress\(s, self\.statuses\)\)/, 'and while it waits');
+  assert.match(src, /danus_progress\(\{\*\*self\.read\(\), "status": final_status, "stop_reason": reason\}, self\.statuses\)\)\n\s+self\.finish\(/, 'and its last state, before it ends');
+});

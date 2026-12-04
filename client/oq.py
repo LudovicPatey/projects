@@ -57,7 +57,7 @@ import webbrowser
 import zipfile
 import zlib
 
-VERSION = "1.26.7"
+VERSION = "1.26.8"
 # The oldest desktop app this engine runs in. Raise it, with the app's version, only when the app itself must change (main.js,
 # engine.js, or a module the packaged build lacks): its users then get the full installer instead of an engine update.
 MIN_SHELL_VERSION = "1.26.0"
@@ -1241,15 +1241,19 @@ class ApiSpend:
         tmp.write_text(json.dumps(d), encoding="utf-8")
         os.replace(str(tmp), str(self.path))
 
-    def add(self, usd):
+    def add(self, usd, call=True, correction=False):
+        """Adds a call's cost. `call=False`: part of a call still running (not counted as a call). `correction`: may be negative, the
+        exact cost at the end of a call less the estimate already added; the month's total never goes below zero."""
         try:
-            usd = max(0.0, float(usd or 0))
+            usd = float(usd or 0)
         except (TypeError, ValueError):
             usd = 0.0
+        if not correction:
+            usd = max(0.0, usd)
         with self.lock:
             d = self.read()
-            d["usd"] = round(d["usd"] + usd, 6)
-            d["calls"] += 1
+            d["usd"] = round(max(0.0, d["usd"] + usd), 6)
+            d["calls"] += 1 if call else 0
             self.write(d)
 
     def hold(self, reason, until):
@@ -1287,10 +1291,13 @@ def claude_api_now(limits=None, day=None):
     spend = ApiSpend().read()
     if claude_api_capped(limits, spend) or spend["held_until"]:
         return False
-    if mode == "api":
-        return True
+    # Without a key, Claude can only work on the subscription, and must wait at its limits. "api" without a key counted as the
+    # API: calls ran on the subscription, a proof search failed five rounds at its 5-hour limit instead of waiting, and the
+    # subscription's notional cost was added to this month's API spending (4 December).
     if not claude_api_available():
         return False
+    if mode == "api":
+        return True
     hold = ((day or Ledger().read()).get("holds") or {}).get("claude") or {}
     return float(hold.get("until") or 0) > time.time()
 
@@ -3604,6 +3611,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 
 REPO = pathlib.Path(os.environ.get("DANUS_ROOT") or ".").resolve()
 HERE = pathlib.Path(__file__).resolve().parent
@@ -3808,6 +3816,37 @@ def show(line):
             print(f"[result{' error' if block.get('is_error') else ''}] {text[:4000]}", flush=True)
 
 
+def activity(line):
+    """What an agent does, in short entries the run sends to the platform (a long round shows its steps as they come): its text, the
+    tools it calls with what they look for, errors, and how the call ended. An empty list for any other line."""
+    try:
+        event = json.loads(line)
+    except ValueError:
+        return []
+    if not isinstance(event, dict):
+        return []
+    one = lambda text: " ".join(str(text or "").split())[:300]
+    if event.get("type") == "result":
+        said = str(event.get("result") or "").strip().split("\n")[0]
+        failed = bool(event.get("is_error")) or bool(re.search(r"hit your .{0,20}limit|usage limit|rate limit", said, re.I))
+        return [{"kind": "error" if failed else "done", "text": one(said) if failed else f"Ended its call after {event.get('num_turns') or 0} turns"}]
+    out = []
+    for block in (event.get("message") or {}).get("content") or [] if event.get("type") in ("assistant", "user") else []:
+        if not isinstance(block, dict):
+            continue
+        if block.get("type") == "text" and str(block.get("text") or "").strip():
+            out.append({"kind": "text", "text": one(block["text"])})
+        elif block.get("type") == "tool_use":
+            name = str(block.get("name") or "a tool").split("__")[-1]
+            x = block.get("input") if isinstance(block.get("input"), dict) else {}
+            what = x.get("query") or x.get("description") or x.get("pattern") or (pathlib.PurePath(str(x["file_path"])).name if x.get("file_path") else "")
+            out.append({"kind": "tool", "text": one(f"{name}: {what}" if what else name)})
+        elif block.get("type") == "tool_result" and block.get("is_error"):
+            content = block.get("content")
+            out.append({"kind": "error", "text": one(content if isinstance(content, str) else " ".join(y.get("text", "") for y in content or [] if isinstance(y, dict)))})
+    return out
+
+
 def started(line):
     """The exact model of Claude's opening message ("system", "init"), or None."""
     try:
@@ -3816,6 +3855,42 @@ def started(line):
         return None
     model = event.get("model") if isinstance(event, dict) and event.get("type") == "system" and event.get("subtype") == "init" else None
     return model if isinstance(model, str) and model.startswith("claude-") else None
+
+
+# Dollars per million tokens: input, output, cache read (a cache write costs 1.25 times the input for five minutes, twice for an hour).
+# Only to show what a call spends while it runs: the cost Claude reports at its end replaces the estimate. Longest names first.
+PRICES = (("claude-fable-5-2", 8, 40, 0.2), ("claude-mythos-5-2", 8, 40, 0.2), ("claude-fable-5", 10, 50, 1), ("claude-mythos-5", 10, 50, 1),
+          ("claude-opus-5-5", 4, 20, 0.2), ("claude-opus-5", 5, 25, 0.5), ("claude-opus-4", 5, 25, 0.5),
+          ("claude-sonnet-5-5", 2, 10, 0.1), ("claude-sonnet-5", 2, 10, 0.2), ("claude-sonnet-4", 3, 15, 0.3),
+          ("claude-haiku-5-5", 0.1, 0.5, 0.01), ("claude-haiku-4", 1, 5, 0.1))
+REPORT_SECONDS = 60
+
+
+def message_cost(model, usage):
+    """What one message of the call costs, in dollars, from its usage; 0 for a model not listed."""
+    price = next((p for p in PRICES if str(model or "").startswith(p[0])), None)
+    if not price or not isinstance(usage, dict):
+        return 0.0
+    n = lambda k: int(usage.get(k) or 0)
+    written = usage.get("cache_creation") if isinstance(usage.get("cache_creation"), dict) else {}
+    hour = int(written.get("ephemeral_1h_input_tokens") or 0)
+    five = max(0, n("cache_creation_input_tokens") - hour)
+    return (n("input_tokens") * price[1] + n("output_tokens") * price[2] + n("cache_read_input_tokens") * price[3]
+            + five * price[1] * 1.25 + hour * price[1] * 2) / 1e6
+
+
+def running_cost(line, spent):
+    """Adds what a message of the stream costs to `spent` (by message, as a message may come in several parts). The total so far, or
+    None when the line is not a message."""
+    try:
+        event = json.loads(line)
+    except ValueError:
+        return None
+    message = event.get("message") if isinstance(event, dict) and event.get("type") == "assistant" else None
+    if not isinstance(message, dict) or not message.get("usage"):
+        return None
+    spent[str(message.get("id") or len(spent))] = message_cost(message.get("model"), message["usage"])
+    return sum(spent.values())
 
 
 def main(argv):
@@ -3836,9 +3911,19 @@ def main(argv):
             final = None
             tail = ""
             role, named = p["mcp"]["env"].get("DANUS_ROLE") or "", False
+            # Through the API key, what the call spends is reported while it runs: a round can last hours, and the monthly cap is
+            # checked against the spending so far. Before, the cost came only at the end of the call.
+            spent, estimate, reported, said_at = {}, 0.0, 0.0, time.time()
             for line in proc.stdout:
                 tail = (line if line.strip() else tail)[-400:]
                 final = show(line) or final
+                for step in activity(line):
+                    report(role=role, activity=step, at=round(time.time()))
+                if api:
+                    estimate = running_cost(line, spent) or estimate
+                    if estimate - reported >= 0.01 and time.time() - said_at >= REPORT_SECONDS:
+                        report(role=role, progress=True, api=True, cost_usd=round(estimate - reported, 6))
+                        reported, said_at = estimate, time.time()
                 # Claude names its exact model when it starts: said at once, so that the run sends its facts without waiting
                 # for the end of this call, which may last a whole round.
                 if not named and '"init"' in line:
@@ -3852,7 +3937,9 @@ def main(argv):
             # A refusal by the safeguards ends with its category ("Details: `[reasoning_extraction]`"): kept, as the long text is cut.
             kind = re.search(r"Details: `\[?([a-z_]+)", said)
             error = said.strip().split("\n")[0][:300] + (f" (category: {kind.group(1)})" if kind else "") if kind else said[:400]
-            report(role=role, failed=failed, error=error if failed else "", api=api, cost_usd=float((final or {}).get("total_cost_usd") or 0),
+            # The exact cost, less what was already reported (negative when the estimate was over); the estimate when Claude gave none.
+            total = float((final or {}).get("total_cost_usd") or 0) or estimate
+            report(role=role, failed=failed, error=error if failed else "", api=api, cost_usd=round(total - reported, 6),
                    # The model asked for, not Claude Code's own helper model (Haiku, reading web pages), which may write more.
                    model=max([k for k in usage if k == model or f"-{model}-" in f"-{k}-"] or list(usage), key=lambda k: (usage[k] or {}).get("outputTokens", 0)) if usage else None,
                    tokens=sum(int((m or {}).get(k) or 0) for m in usage.values() for k in ("inputTokens", "outputTokens", "cacheCreationInputTokens")))
@@ -4581,6 +4668,7 @@ class DanusRun:
         name = s.get("project_name")
         q = shlex.quote
         poll = int(os.environ.get("OQ_DANUS_POLL") or 30)
+        self.statuses = ""
         missed = 0
         last = time.time()
         graph = pathlib.Path(tempfile.mkdtemp(prefix="oq-danus-")) / "g"
@@ -4629,8 +4717,8 @@ class DanusRun:
                     if s["on_limit"] == "stop":
                         reason = block[0]
                         break
-                    self.write(status="waiting", wait_reason=block[0], retry_at=block[1])
-                    self.keep_lease(api, s)
+                    s = self.write(status="waiting", wait_reason=block[0], retry_at=block[1])
+                    self.keep_lease(api, s, danus_progress(s, self.statuses))
                     self.pause(min(60, poll * 2))
                     last = time.time()
                     continue
@@ -4652,7 +4740,8 @@ class DanusRun:
                 # Every agent stopped on errors (a model the AI refuses, a broken setup): the run says so instead of seeming to work.
                 # A usage limit comes first: agents that stopped on it are the limit's work (the run ends or waits for the reset as
                 # chosen), not a broken setup. Claude's limit failed five rounds within seconds, before this check (2 December).
-                failed = danus_agents_failed(dm.sh(vm, f"cat {DANUS_HOME}/runtime/projects/{name}/workers/*/.status.json 2>/dev/null", timeout=60).stdout)
+                self.statuses = dm.sh(vm, f"cat {DANUS_HOME}/runtime/projects/{name}/workers/*/.status.json 2>/dev/null", timeout=60).stdout
+                failed = danus_agents_failed(self.statuses)
                 if failed and not danus_block(s):
                     raise RuntimeError(f"Every agent stopped: {failed}. The last round logs are in the Danus project {name}.")
                 try:
@@ -4661,7 +4750,7 @@ class DanusRun:
                         say(f"{time.strftime('%H:%M:%S')}  The proof search was interrupted and restarts.")
                 except subprocess.TimeoutExpired:
                     pass
-                if not self.keep_lease(api, s):
+                if not self.keep_lease(api, s, danus_progress(self.read(), self.statuses)):
                     reason = "a cancellation on the platform"
                     final_status = "cancelled"
                     break
@@ -4681,6 +4770,9 @@ class DanusRun:
                         pass  # the run is ending anyway: its facts are still sent
                     self.sync(api, dm, vm, name, graph, self.read(), final=True)
                 self.api_switch(vm, off=True)
+                if final_status != "cancelled" and self.read().get("lease"):
+                    # The last state stays on the platform with the run: why it stopped, and what its agents did last.
+                    self.keep_lease(api, self.read(), danus_progress({**self.read(), "status": final_status, "stop_reason": reason}, self.statuses))
                 self.finish(api, reason, final_status)
                 vm.stop()
             except (ApiError, OSError, subprocess.SubprocessError) as e:
@@ -4839,9 +4931,10 @@ class DanusRun:
     def sh_stop(self, dm, vm, name, hb):
         dm.sh(vm, f"rm -f {hb}; cd {DANUS_HOME} && bin/danus stop {name} --force", timeout=120)
 
-    def keep_lease(self, api, s):
+    def keep_lease(self, api, s, progress=None):
+        """Keeps the task, and sends where the run stands: the platform shows it on the question and the AI page."""
         try:
-            api.post(f"/api/ai/tasks/{s['task_id']}/heartbeat", {"lease": s["lease"]})
+            api.post(f"/api/ai/tasks/{s['task_id']}/heartbeat", {"lease": s["lease"], **({"progress": progress} if progress else {})})
         except ApiError as e:
             return e.status != 409  # a network problem is not a cancellation
         return True
@@ -4896,20 +4989,35 @@ class DanusRun:
             if not lines:
                 return
         failures = int(self.read().get("claude_failures") or 0)
+        # The agents' latest steps, kept for the platform's page of the run (danus_progress), before any error below ends it.
+        steps = []
         for line in lines:
             try:
                 ev = json.loads(line)
             except ValueError:
                 continue
-            if not isinstance(ev, dict):
+            if isinstance(ev, dict) and isinstance(ev.get("activity"), dict):
+                steps.append({"kind": str(ev["activity"].get("kind") or "")[:10], "text": str(ev["activity"].get("text") or "")[:300], "role": str(ev.get("role") or "")[:40], "at": ev.get("at")})
+        if steps:
+            self.write(activity=((self.read().get("activity") or []) + steps)[-DANUS_STEPS:])
+        for line in lines:
+            try:
+                ev = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(ev, dict) or ev.get("activity"):
                 continue
             if ev.get("started"):  # a call that has just begun: its model, and nothing yet of its outcome
                 if ev.get("role") == "worker" and str(ev.get("model") or "").startswith("claude-"):
                     self.write(model=ev["model"])
                 continue
+            if ev.get("progress"):  # what a call still running has spent since its last report
+                if ev.get("api"):
+                    ApiSpend().add(ev.get("cost_usd"), call=False)
+                continue
             Ledger().add(tokens=max(0, int(ev.get("tokens") or 0)))
             if ev.get("api"):
-                ApiSpend().add(ev.get("cost_usd"))
+                ApiSpend().add(ev.get("cost_usd"), correction=True)
             if ev.get("role") == "worker" and str(ev.get("model") or "").startswith("claude-"):
                 self.write(model=ev["model"])
             if not ev.get("failed"):
@@ -5099,6 +5207,28 @@ for role in sorted(root.glob("workers/*/.role")):
         role.write_text(new, encoding="utf-8")
         print(role.parent.name)
 '''
+
+
+DANUS_STEPS = 12  # the agents' latest steps that the platform shows
+
+
+def danus_progress(run, statuses):
+    """Where a proof search stands, as the platform shows it on the question and the AI page while it runs and after it ended: its
+    state (and why it waits or stopped), each agent with its round and error, its facts, and the agents' latest steps."""
+    agents = []
+    for m in re.finditer(r"\{[^{}]*\}", statuses or ""):
+        try:
+            x = json.loads(m.group(0))
+        except ValueError:
+            continue
+        if isinstance(x, dict):
+            agents.append({"name": str(x.get("worker") or "")[:40], "state": str(x.get("state") or "")[:20], "round": int(x.get("round") or 0),
+                           "error": str(x.get("error") or "")[:300] or None})
+    claude = run.get("engine") == "claude"
+    return {"state": run.get("status"), "reason": run.get("wait_reason") or run.get("stop_reason"), "retry_at": run.get("retry_at"),
+            "active_seconds": round(float(run.get("active_seconds") or 0)), "facts": len(run.get("facts") or []), "engine": run.get("engine"),
+            "billing": ("api" if claude_api_now() else "subscription") if claude else None, "agents": agents[:8],
+            "steps": (run.get("activity") or [])[-DANUS_STEPS:], "at": round(time.time())}
 
 
 def danus_agents_failed(statuses):
@@ -7720,7 +7850,7 @@ const here=()=>S.danus?.here||'this computer';const CLAUDE_WARNING=()=>'Prove wi
 const modeChoice=d=>d.can_native?`<div class=mode-pick role=radiogroup aria-label="Where proving runs"><label class=check><input type=radio name=dmode data-dmode=isolated ${d.mode!=='native'?'checked':''}> <span><b>Isolated machine</b> (recommended). The agents cannot see your files. Can use about 8 GB of disk.${d.engine==='claude'?' Claude signs in there with a token you create once.':''}</span></label><label class=check><input type=radio name=dmode data-dmode=native ${d.mode==='native'?'checked':''}> <span><b>Directly on ${here()}</b>. About 1 GB. ${d.engine==='claude'?'The agents have no shell, and read only their folder and project; Claude uses the sign-in of '+here()+'.':'The agents can write only in their folder and temporary folders, but <b>can read your files</b>.'}</span></label></div>`:'<p>The agents run in a separate machine that cannot see your files. It can use about 8 GB of disk.</p>';
 const money=x=>'$'+(+x||0).toFixed(2);
 const apiNow=a=>a.active?'<span class="pill good">Used now</span>':'<span class=pill>Not used now</span>';
-const apiWhy=(a,v)=>a.held_reason?`Held until ${e(when(a.held_until))}: ${e(a.held_reason)}`:a.capped?`This month's cap is reached: the key is used again from the 1st.`:!a.key&&!a.env_key?'Save a key below: until then, Claude waits for its limit to reset.':v==='hold'?(a.active?`Your subscription is on hold${S.day?.holds?.claude?' until '+e(when(S.day.holds.claude.until)):''}: Claude works with the key until the reset.`:'Claude uses your subscription; the key takes over when the subscription is on hold, until its reset.'):'Every Claude call goes through the key.';
+const apiWhy=(a,v)=>a.held_reason?`Held until ${e(when(a.held_until))}: ${e(a.held_reason)}`:a.capped?`This month's cap is reached: the key is used again from the 1st.`:!a.key&&!a.env_key?'No key is saved: until you save one below, Claude works on your subscription, and waits at its limits.':v==='hold'?(a.active?`Your subscription is on hold${S.day?.holds?.claude?' until '+e(when(S.day.holds.claude.until)):''}: Claude works with the key until the reset.`:'Claude uses your subscription; the key takes over when the subscription is on hold, until its reset.'):'Every Claude call goes through the key.';
 const claudeBilling=()=>{const v=bill('claude'),a=S.claude_api||{},o=(x,b,t)=>`<label class=check><input type=radio name=billing-claude data-billing="claude:${x}" ${v===x?'checked':''}> <span><b>${b}</b> ${t}</span></label>`;
 let h=`<fieldset class=billing><legend>Claude</legend>${o('subscription','My subscription only','(recommended). Claude API keys on this computer are ignored.')}${o('hold','My subscription, then my API key while it is on hold.','When Claude reaches its plan limit, its work and proof searches go on with the key, and return to the subscription at the reset.')}${o('api','My API key for all Claude work.','Anthropic charges each use to the key. No Claude subscription is needed.')}`;
 if(v!=='subscription'){const key=a.key&&!AKR?`<div class=row><div><b>API key saved</b><small>On this computer only, readable by your account alone. Claude gets it; the platform and the agents never do.</small></div><div class=actions><button class=btn data-a=apikeyreplace>Replace</button><button class="btn danger" data-a=apikeyremove>Remove</button></div></div>`:`<label class=f>Claude API key<small>Create it on platform.claude.com, under API keys.${a.env_key&&!a.key?' Until you save one, the key in this program\'s environment (ANTHROPIC_API_KEY) is used.':''}</small><input id=akey type=password autocomplete=off spellcheck=false placeholder="sk-ant-api…"></label><div class=actions><button class="btn primary" data-a=apikeysave>Save the key</button>${AKR?'<button class=btn data-a=apikeycancel>Cancel</button>':''}</div>`;

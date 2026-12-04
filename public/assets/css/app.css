@@ -1892,6 +1892,21 @@ input:focus-visible, select:focus-visible, textarea:focus-visible { outline: non
 .q-ai-work li > div { min-width: 0; }
 .q-ai-work small { display: block; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
 .q-ai-work p { margin: 3px 0 0; color: var(--muted); }
+.q-ai-work li.ended > .icon { color: var(--good); } .q-ai-work li.failed > .icon { color: var(--bad); }
+/* Where a long run stands (run-progress.js): its state, a line of what it did, its latest steps folded. */
+.run-prog { margin-top: 6px; display: grid; gap: 4px; min-width: 0; font-size: 12.5px; }
+.run-prog p { margin: 0; }
+.run-state { display: flex; align-items: baseline; gap: 7px; flex-wrap: wrap; color: var(--text); }
+.run-line { color: var(--muted); overflow-wrap: anywhere; }
+.run-line .bad { color: var(--bad); }
+.run-steps summary { cursor: pointer; color: var(--accent); font-weight: 600; width: fit-content; }
+.run-steps ol { list-style: none; margin: 5px 0 0; padding: 0; display: grid; gap: 4px; max-height: 280px; overflow-y: auto; }
+.run-steps li { display: grid; grid-template-columns: 15px minmax(0, 1fr); column-gap: 6px; padding: 4px 7px; border-radius: 6px; background: var(--panel); border: 1px solid var(--line-2); }
+.run-steps li > .icon { margin-top: 2px; color: var(--muted); }
+.run-steps li > span { overflow-wrap: anywhere; color: var(--text); }
+.run-steps li > small { grid-column: 2; color: var(--muted); font-size: 11.5px; }
+.run-steps li.k-error > .icon, .run-steps li.k-error > span { color: var(--bad); }
+.run-steps li.k-tool > span { font-family: var(--mono, ui-monospace, monospace); font-size: 12px; }
 .ai-pending b { color: var(--text); font-weight: 600; }
 .ai-pending-pass { display: block; margin-top: 2px; }
 .ai-pending.compact { margin: 4px 0; padding: 4px 8px; font-size: 12px; }

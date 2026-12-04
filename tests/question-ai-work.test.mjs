@@ -69,3 +69,36 @@ test('the page says what each piece of work will show, and when a Danus search p
   assert.equal(rows[3].on, 'Via ultrafilters');
   assert.equal(rows[3].who, 'An AI client · gpt');
 });
+
+// Asked on 4 December 2026: a proof search on Claude stopped at the subscription's 5-hour limit, and the platform showed nothing of
+// it: no state, no reason, no sign of what its agents had done for 75 minutes. Its client now sends where it stands with each
+// heartbeat; the question and the AI page show it while it runs, and the question for a while after it ended.
+test('a run sends where it stands: the question shows its state, agents and latest steps, and keeps them once it stopped', async () => {
+  const q2 = (await app.call(ann, 'POST', `/api/projects/${pid}/questions`, { title: 'A long search' })).data.id;
+  const id = (await app.call(ann, 'POST', `/api/projects/${pid}/ai/tasks`, { kind: 'derive', source_type: 'question', source_id: q2 })).data.id;
+  const t = (await app.call(key, 'POST', '/api/ai/tasks/claim', { client_name: 'mac (danus)', ai_model: 'claude-fable-5-2', kinds: ['derive'], project_id: pid, task_id: id })).data.task;
+  const steps = Array.from({ length: 15 }, (_, i) => ({ kind: i === 14 ? 'error' : 'tool', text: `fact_search: step ${i}`, role: 'worker', at: 1796393000 + i }));
+  const progress = { state: 'running', reason: null, active_seconds: 4500, facts: 2, engine: 'claude', billing: 'subscription', secret: 'dropped',
+    agents: [{ name: 'high', state: 'running', round: 1, error: null }], steps: [...steps, 'junk', { kind: 'tool' }], at: 1796393100 };
+  assert.equal((await app.call(key, 'POST', `/api/ai/tasks/${t.id}/heartbeat`, { lease: t.lease, progress })).status, 200);
+  assert.equal((await app.call(key, 'POST', `/api/ai/tasks/${t.id}/heartbeat`, { lease: t.lease })).status, 200, 'an older client sends none: what was sent stays');
+  let w = (await app.call(ann, 'GET', `/api/questions/${q2}`)).data.ai_work.find((x) => x.id === t.id);
+  assert.equal(w.progress.state, 'running');
+  assert.equal(w.progress.billing, 'subscription');
+  assert.equal(w.progress.secret, undefined, 'only what the pages show is kept');
+  assert.equal(w.progress.steps.length, 12, 'the latest twelve steps, without the malformed ones');
+  assert.equal(w.progress.steps.at(-1).text, 'fact_search: step 14');
+  assert.ok(w.progress.received_at);
+  assert.equal((await app.call(ann, 'GET', `/api/projects/${pid}/ai`)).data.tasks.find((x) => x.id === t.id).progress.facts, 2, 'the AI page has it too');
+  // Its last state, then the end: Claude's limit stopped every agent.
+  await app.call(key, 'POST', `/api/ai/tasks/${t.id}/heartbeat`, { lease: t.lease, progress: { ...progress, state: 'failed', reason: 'Every agent stopped: 5 consecutive failed rounds.',
+    agents: [{ name: 'high', state: 'error', round: 5, error: '5 consecutive failed rounds' }], steps: [{ kind: 'error', text: "You've hit your 5-hour limit · resets 6pm (Europe/Paris)", role: 'worker', at: 1796393333 }] } });
+  await app.call(key, 'POST', `/api/ai/tasks/${t.id}/fail`, { lease: t.lease, error: 'Every agent stopped: 5 consecutive failed rounds.', final: true });
+  w = (await app.call(ann, 'GET', `/api/questions/${q2}`)).data.ai_work.find((x) => x.id === t.id);
+  assert.ok(w, 'a run that ended stays on its question a while');
+  assert.equal(w.status, 'failed');
+  assert.match(w.error, /5 consecutive failed rounds/);
+  const [row] = aiWorkRows([w]);
+  assert.equal(row.head, 'Proof search stopped on an error');
+  assert.equal(row.progress.steps[0].text, "You've hit your 5-hour limit · resets 6pm (Europe/Paris)");
+});
