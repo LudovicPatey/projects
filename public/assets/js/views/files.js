@@ -1,6 +1,8 @@
 import { api } from '../api.js';
 import { store, go, link, attempt, toast, refreshMentionables, unreadCount, markRead, markItemUnread } from '../store.js';
 import { timeAgo, fullDate, fileSize, isTextFile } from '../util.js';
+import { SourceFacts, sourceFactsMixin } from '../source-facts.js';
+import { kindLabel } from '../fact-format.js';
 
 /** Upload form used both for a new file and for a new version. */
 const UploadForm = {
@@ -85,8 +87,9 @@ const UploadForm = {
 };
 
 export const FilesView = {
-  components: { UploadForm },
+  components: { UploadForm, SourceFacts },
   props: { pid: Number, id: Number, query: Object },
+  mixins: [sourceFactsMixin],
   data() {
     return {
       docs: [], loaded: false, filter: 'all', search: '',
@@ -118,11 +121,16 @@ export const FilesView = {
       return h;
     },
     canDelete() { return this.doc && (this.doc.created_by === store.user.id || store.project.my_role === 'owner'); },
+    pdfTab() { return 'preview'; },
+    // A file's facts were read in one of its versions: the PDF shown marks those of its version.
+    factsVersionId() { return this.version?.id ?? null; },
   },
   watch: {
     id: { immediate: true, handler() { this.onRoute(); } },
     'query.v'() { this.pending = null; this.textPreview = null; },
     'query.upload': { immediate: true, handler(v) { if (v) this.uploading = true; } },
+    // Another fact of the file already open: the PDF moves to its passage.
+    'query.fact'(v) { if (v && this.doc?.id === this.id) this.showFact(+v); },
   },
   mounted() { this.loadList(); },
   template: `<div class="cols3">
@@ -193,12 +201,20 @@ export const FilesView = {
         <a :href="link('files', doc.id)">Go to current</a></div>
       <nav class="tabs">
         <button :class="{on: tab==='preview'}" @click="tab='preview'"><icon name="eye" :size="14"/> PDF</button>
+        <button :class="{on: tab==='facts'}" @click="tab='facts'"><icon name="graph" :size="14"/> Facts <b v-if="doc.fact_count" class="seg-n plain">{{ doc.fact_count }}</b></button>
         <button :class="{on: tab==='sources'}" @click="tab='sources'"><icon name="code" :size="14"/> Sources <b v-if="sources.length" class="seg-n plain">{{ sources.length }}</b></button>
         <button :class="{on: tab==='versions'}" @click="tab='versions'"><icon name="history" :size="14"/> Versions <b class="seg-n plain">{{ doc.versions.length }}</b></button>
         <button :class="{on: tab==='links'}" @click="tab='links'; loadBacklinks()"><icon name="at" :size="14"/> Mentions</button>
       </nav>
+      <div v-if="tab==='preview' && activeFactRow" class="pdf-fact-bar">
+        <icon name="graph" :size="14"/><span>Drawn from the marked passage: <span class="tag">{{ kindLabel(activeFactRow.kind) }}</span> <a :href="link('facts', activeFactRow.id)"><math-text :text="activeFactRow.title"/></a>
+          <span class="sf-status" :style="{color: factStatus(activeFactRow).color, background: factStatus(activeFactRow).bg}">{{ factStatus(activeFactRow).label }}</span></span>
+        <button class="icon-btn xs" title="Stop pointing at this fact. Its passage stays marked." aria-label="Stop pointing at this fact" @click="activeFact = null"><icon name="x" :size="14"/></button></div>
       <pdf-viewer v-show="tab==='preview'" ref="pdf" :src="pdfUrl" :download-url="pdfUrl + '?download=1'" :highlights="highlights" :active-id="activeThread"
-        @selection="onSelection" @highlight-click="activeThread = $event"/>
+        :passages="passages" :active-passage="activeFact" @selection="onSelection" @highlight-click="activeThread = $event" @passage-click="activeFact = $event" @located="onLocated"/>
+      <div v-if="tab==='facts'" class="pad scroll">
+        <source-facts :facts="factRows" :located="factsLocated" :active="activeFact" :has-pdf="!!pdfUrl" noun="file" @show="showFact"/>
+      </div>
       <div v-if="tab==='sources'" class="pad scroll">
         <div v-if="!sources.length" class="empty">No LaTeX sources for this version. Upload a new version to add them.</div>
         <table v-else class="table">
@@ -288,9 +304,15 @@ export const FilesView = {
         this.loaded = true;
       } catch (e) { /* ignore */ }
     },
+    kindLabel,
     onRoute() {
       this.pending = null; this.textPreview = null; this.backlinks = [];
       this.activeThread = this.query?.comment ? +this.query.comment : null;
+      // From a fact's page: the PDF of the version it was read in opens at its passage.
+      this.activeFact = this.query?.fact ? +this.query.fact : null;
+      if (this.activeFact) this.tab = 'preview';
+      this.factScroll = this.activeFact;
+      if (this.doc?.id !== this.id) { this.sourceFacts = []; this.factsLocated = {}; }
       if (this.id) { this.uploading = false; this.loadDoc(); } else { this.doc = null; }
     },
     async loadDoc() {
@@ -300,6 +322,8 @@ export const FilesView = {
         if (id !== this.id) return;
         this.doc = d; this.docError = null;
         markRead('document', d.id, d.last_activity_id);
+        await this.loadSourceFacts(`api/documents/${id}/facts`, id);
+        if (this.factScroll) { const f = this.factScroll; this.factScroll = null; this.$nextTick(() => this.$refs.pdf?.scrollToPassage(f)); }
         if (this.tab === 'links') this.loadBacklinks();
       } catch (e) { this.doc = null; this.docError = e.message; }
     },

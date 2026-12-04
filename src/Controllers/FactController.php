@@ -1901,6 +1901,42 @@ final class FactController
         return (bool)preg_match('/(?<![\w.\'])(sorry|admit|axiom)(?![\w\'])/', $s);
     }
 
+    /** How many live facts have their current version drawn from a file or a reference, for the label of its Facts tab. */
+    public static function countFromSource(string $type, int $sid): int
+    {
+        return (int)Db::value("SELECT COUNT(DISTINCT f.id) FROM fact_sources s JOIN facts f ON f.id = s.fact_id AND s.revision_no = f.current_revision AND f.deleted_at IS NULL
+                               WHERE s.source_type = ? AND s.source_id = ?", [$type, $sid]);
+    }
+
+    /**
+     * The facts drawn from a file or a reference: one entry per fact whose current version names it as a source, in the order of
+     * the paper (first page, then id), each with its status and every passage it was drawn from (page, quote, what it covers, and for
+     * a file the version it was read in). A fact merged into another is the other's now, and is not listed.
+     */
+    public static function fromSource(int $pid, string $type, int $sid): array
+    {
+        $rows = Db::all("SELECT s.fact_id, s.page, s.quote, s.covers, s.is_human, s.version_id, v.version_no FROM fact_sources s
+                         JOIN facts f ON f.id = s.fact_id AND s.revision_no = f.current_revision AND f.deleted_at IS NULL AND f.project_id = ?
+                         LEFT JOIN document_versions v ON s.source_type = 'document' AND v.id = s.version_id
+                         WHERE s.source_type = ? AND s.source_id = ? ORDER BY s.id", [$pid, $type, $sid]);
+        if (!$rows) return [];
+        $byId = array_column(self::graph($pid)['facts'], null, 'id');
+        $out = [];
+        foreach ($rows as $x) {
+            $id = (int)$x['fact_id'];
+            $f = $byId[$id] ?? null;
+            if (!$f) continue;
+            $out[$id] ??= ['id' => $id, 'label' => $f['label'], 'kind' => $f['kind'], 'title' => $f['title'], 'status' => $f['status'], 'page' => null, 'passages' => []];
+            $page = $x['page'] !== null ? (int)$x['page'] : null;
+            $out[$id]['passages'][] = ['page' => $page, 'quote' => (string)$x['quote'], 'covers' => $x['covers'], 'is_human' => (bool)$x['is_human'],
+                'version_id' => $x['version_id'] !== null ? (int)$x['version_id'] : null, 'version_no' => $x['version_no'] !== null ? (int)$x['version_no'] : null];
+            if ($page !== null && ($out[$id]['page'] === null || $page < $out[$id]['page'])) $out[$id]['page'] = $page;
+        }
+        $out = array_values($out);
+        usort($out, fn($a, $b) => [$a['page'] === null, $a['page'] ?? 0, $a['id']] <=> [$b['page'] === null, $b['page'] ?? 0, $b['id']]);
+        return $out;
+    }
+
     /** Sources with a link. A quote from a conversation is only shown to its participants. */
     public static function presentSources(int $id, int $revision): array
     {
@@ -1922,11 +1958,11 @@ final class FactController
                 case 'document':
                     $d = Db::one('SELECT d.title, v.version_no FROM documents d LEFT JOIN document_versions v ON v.id = ? WHERE d.id = ?', [$s['version_id'], $sid]);
                     $item['label'] = ($d['title'] ?? 'Deleted file') . ' (v' . ($d['version_no'] ?? '?') . ')';
-                    $item['link'] = ['view' => 'files', 'id' => $sid, 'query' => ['v' => (int)$s['version_id']]];
+                    $item['link'] = ['view' => 'files', 'id' => $sid, 'query' => ['v' => (int)$s['version_id'], 'fact' => $id]];
                     break;
                 case 'bib':
                     $item['label'] = (string)(Db::value("SELECT COALESCE(NULLIF(title, ''), cite_key) FROM bib_entries WHERE id = ?", [$sid]) ?: 'Deleted reference');
-                    $item['link'] = ['view' => 'bib', 'id' => $sid];
+                    $item['link'] = ['view' => 'bib', 'id' => $sid, 'query' => ['fact' => $id]];
                     break;
                 case 'message':
                     $item['label'] = 'Conversation: ' . (Db::value('SELECT subject FROM conversations WHERE id = ?', [$s['conversation_id']]) ?: 'deleted');

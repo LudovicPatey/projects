@@ -63,6 +63,13 @@ final class DocumentController
         Response::json(self::present((int)$d['id']));
     }
 
+    /** The facts drawn from this file, in the order of the paper, with the version each passage was read in. */
+    public static function facts(Request $r): never
+    {
+        $d = Access::document($r->int('id'));
+        Response::json(['facts' => FactController::fromSource((int)$d['project_id'], 'document', (int)$d['id'])]);
+    }
+
     public static function update(Request $r): never
     {
         $d = self::writable($r->int('id'));
@@ -282,6 +289,7 @@ final class DocumentController
         // A document assembled from a fact links back to it: the facts are its content, and the file is redone from them.
         $d['exported_fact'] = $d['exported_fact_id'] ? Db::one('SELECT id, label, title FROM facts WHERE id = ? AND deleted_at IS NULL', [$d['exported_fact_id']]) : null;
         $d['last_activity_id'] = Activity::latest((int)$d['project_id'], 'document', $id);
+        $d['fact_count'] = FactController::countFromSource('document', $id);
         // Its description, often an abstract pasted from the paper, renders with the paper's own macros and without its references.
         $d['tex_macros'] = \App\TexMacros::forDocument($id);
         $d['description_shown'] = $d['description'] !== null ? \App\TexMacros::dropRefs((string)$d['description']) : null;

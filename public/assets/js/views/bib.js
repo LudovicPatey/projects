@@ -5,6 +5,8 @@ import { EXTRACTION_LABEL, bibProgress } from '../ai-model.js';
 import { bibBadges } from '../fact-badges.js';
 import { BibPicker } from '../bib-picker.js';
 import { entryLine, firstAuthor } from '../bib-picker-model.js';
+import { SourceFacts, sourceFactsMixin } from '../source-facts.js';
+import { kindLabel } from '../fact-format.js';
 
 const TYPES = ['article', 'inproceedings', 'book', 'incollection', 'phdthesis', 'mastersthesis', 'techreport', 'misc', 'unpublished'];
 
@@ -82,6 +84,7 @@ export const MissingPdfs = {
 
 export const BibView = {
   props: { pid: Number, id: Number, query: Object },
+  mixins: [sourceFactsMixin],
   data() {
     return {
       entries: [], loaded: false, search: '', sort: 'key', extracting: false, progressData: null, extractingAll: false,
@@ -112,8 +115,16 @@ export const BibView = {
     listed() { return this.entries.find((e) => e.id === this.entry?.id) || null; },
     extractState() { return this.listed?.extraction?.state || 'none'; },
     canDelete() { return this.entry && (this.entry.created_by === store.user.id || store.project.my_role === 'owner'); },
+    pdfTab() { return 'pdf'; },
+    factsWaiting() {
+      return this.extractState === 'queued' ? 'Extraction is queued: an AI client will add the facts of this PDF here. Nothing to do meanwhile.' : null;
+    },
   },
-  watch: { id: { immediate: true, handler() { this.onRoute(); } } },
+  watch: {
+    id: { immediate: true, handler() { this.onRoute(); } },
+    // Another fact of the reference already open: the PDF moves to its passage.
+    'query.fact'(v) { if (v && this.entry?.id === this.id) this.showFact(+v); },
+  },
   mounted() { this.loadList(); },
   template: `<div class="cols3">
   <section class="col col-list">
@@ -183,17 +194,26 @@ export const BibView = {
       <div v-if="uploadProgress !== null" class="progress"><div :style="{width: (uploadProgress * 100) + '%'}"></div></div>
       <nav class="tabs">
         <button :class="{on: tab==='pdf'}" @click="tab='pdf'"><icon name="eye" :size="14"/> PDF</button>
+        <button :class="{on: tab==='facts'}" @click="tab='facts'"><icon name="graph" :size="14"/> Facts <b v-if="entry.fact_count" class="seg-n plain">{{ entry.fact_count }}</b></button>
         <button :class="{on: tab==='bibtex'}" @click="tab='bibtex'; editBib = entry.bibtex"><icon name="code" :size="14"/> BibTeX</button>
         <button :class="{on: tab==='links'}" @click="tab='links'; loadBacklinks()"><icon name="at" :size="14"/> Mentions</button>
       </nav>
+      <div v-if="tab==='pdf' && entry.has_pdf && activeFactRow" class="pdf-fact-bar">
+        <icon name="graph" :size="14"/><span>Drawn from the marked passage: <span class="tag">{{ kindLabel(activeFactRow.kind) }}</span> <a :href="link('facts', activeFactRow.id)"><math-text :text="activeFactRow.title"/></a>
+          <span class="sf-status" :style="{color: factStatus(activeFactRow).color, background: factStatus(activeFactRow).bg}">{{ factStatus(activeFactRow).label }}</span></span>
+        <button class="icon-btn xs" title="Stop pointing at this fact. Its passage stays marked." aria-label="Stop pointing at this fact" @click="activeFact = null"><icon name="x" :size="14"/></button></div>
+      <pdf-viewer v-if="entry.has_pdf" v-show="tab==='pdf'" ref="pdf" :src="pdfUrl" :download-url="'api/bib/' + entry.id + '/pdf?download=1'"
+        :highlights="highlights" :active-id="activeThread" :passages="passages" :active-passage="activeFact"
+        @selection="onSelection" @highlight-click="activeThread = $event" @passage-click="activeFact = $event" @located="onLocated"/>
       <template v-if="tab==='pdf'">
-        <pdf-viewer v-if="entry.has_pdf" ref="pdf" :src="pdfUrl" :download-url="'api/bib/' + entry.id + '/pdf?download=1'"
-          :highlights="highlights" :active-id="activeThread" @selection="onSelection" @highlight-click="activeThread = $event"/>
-        <label v-else class="dropzone" @dragover.prevent @drop.prevent="dropPdf">
+        <label v-if="!entry.has_pdf" class="dropzone" @dragover.prevent @drop.prevent="dropPdf">
           <icon name="pdf" :size="36"/><p><b>No PDF attached.</b><br>Drop a PDF here or click to upload one.</p>
           <input type="file" accept="application/pdf,.pdf" hidden @change="uploadPdf">
         </label>
       </template>
+      <div v-if="tab==='facts'" class="pad scroll">
+        <source-facts :facts="factRows" :located="factsLocated" :active="activeFact" :has-pdf="entry.has_pdf" noun="reference" :waiting="factsWaiting" @show="showFact"/>
+      </div>
       <div v-if="tab==='bibtex'" class="pad scroll">
         <textarea class="bibtex-edit" v-model="editBib" spellcheck="false"></textarea>
         <div class="row-end"><button class="btn ghost" :title="explain('bib.reset')" @click="editBib = entry.bibtex">Reset</button>
@@ -247,7 +267,7 @@ export const BibView = {
   </modal>
 </div>`,
   created() { this.types = TYPES; this.extractionLabel = EXTRACTION_LABEL; },
-  components: { MissingPdfs },
+  components: { MissingPdfs, SourceFacts },
   methods: {
     bibBadges,
     timeAgo, fullDate, fileSize, link, markItemUnread,
@@ -259,9 +279,15 @@ export const BibView = {
     async loadList() {
       try { const r = await api.get(`api/projects/${this.pid}/bib`); this.entries = r.entries; this.progressData = r.progress; this.loaded = true; } catch (e) { /* ignore */ }
     },
+    kindLabel,
     onRoute() {
       this.pending = null; this.backlinks = [];
       this.activeThread = this.query?.comment ? +this.query.comment : null;
+      // From a fact's page: the PDF opens at the passage it was drawn from.
+      this.activeFact = this.query?.fact ? +this.query.fact : null;
+      if (this.activeFact) this.tab = 'pdf';
+      this.factScroll = this.activeFact;
+      if (this.entry?.id !== this.id) { this.sourceFacts = []; this.factsLocated = {}; }
       if (this.id) this.loadEntry(); else this.entry = null;
     },
     async loadEntry() {
@@ -271,6 +297,8 @@ export const BibView = {
         if (id !== this.id) return;
         this.entry = e; this.entryError = null; this.editBib = e.bibtex;
         markRead('bib', e.id, e.last_activity_id);
+        await this.loadSourceFacts(`api/bib/${id}/facts`, id);
+        if (this.factScroll) { const f = this.factScroll; this.factScroll = null; this.$nextTick(() => this.$refs.pdf?.scrollToPassage(f)); }
         if (this.tab === 'links') this.loadBacklinks();
       } catch (e) { this.entry = null; this.entryError = e.message; }
     },

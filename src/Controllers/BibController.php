@@ -29,6 +29,13 @@ final class BibController
         Response::json(self::present($b));
     }
 
+    /** The facts drawn from this reference, in the order of the paper. */
+    public static function facts(Request $r): never
+    {
+        $b = Access::bib($r->int('id'));
+        Response::json(['facts' => FactController::fromSource((int)$b['project_id'], 'bib', (int)$b['id'])]);
+    }
+
     public static function present(array $b): array
     {
         $fields = json_decode($b['fields_json'], true) ?: [];
@@ -38,6 +45,7 @@ final class BibController
         $b['added_by'] = Db::value('SELECT name FROM users WHERE id = ?', [$b['created_by']]);
         $b['ai_user_name'] = $b['ai_user_id'] ? Db::value('SELECT name FROM users WHERE id = ?', [$b['ai_user_id']]) : null;
         $b['last_activity_id'] = Activity::latest((int)$b['project_id'], 'bib', (int)$b['id']);
+        $b['fact_count'] = FactController::countFromSource('bib', (int)$b['id']);
         if ($b['has_pdf']) {
             $blob = Storage::blob((int)$b['pdf_blob_id']);
             $b['pdf'] = [

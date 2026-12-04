@@ -34,6 +34,10 @@
       break;
     }
   }
+  // A row of tabs scrolls sideways with its scrollbar hidden: a tab it cuts looks broken, and one it hides is never found.
+  for (const t of document.querySelectorAll('.tabs')) {
+    if (visible(t) && t.scrollWidth > t.clientWidth + 1) problems.push(`tabs cut: ${name(t)} needs ${t.scrollWidth}px and has ${t.clientWidth}px`);
+  }
   // Dropdowns: one style, room for the arrow, text not cut, same height as the controls beside them.
   for (const s of document.querySelectorAll('select')) {
     if (!visible(s)) continue;

@@ -1,7 +1,7 @@
 {
  "min_version": "1.0.0",
  "client_version": "1.26.6",
- "fingerprint": "88d8bed96d229d7864ec4fe04a223f5d3faf7cd8f302b1f37851104e34a95841",
+ "fingerprint": "64ebb481e64c6b3d122a5d819cd8e6d009c73da27ce77a33f9b9dd119554d6b8",
  "routes": [
   "GET /api/ai/procedures AiTaskController::procedures",
   "GET /api/audit/traces AuditController::traces",
@@ -206,7 +206,7 @@
   "BibCheck::words": "b827089452809ebb64b1681a5cd693a1e062108b907559bd1472594c9dd00ecf",
   "BibController::makeKey": "78fdadb05fa7825a4dca921adda834d04b6b6c6ff7991992962eb3902efe51af",
   "BibController::pdf": "9c71ea26e73f8068e3c696f6c89a3202ef3365afc200dcc40c6d7e3bfe665775",
-  "BibController::present": "8f241ad73f1f7a281984335159e1a515868d1fbf3ad366717c203c283604fa82",
+  "BibController::present": "df91c93df7ef73850e4205f5ce2e1ce25f5ce32e651010e4947e921433e1375c",
   "BibController::uniqueKey": "23d28b2297c625aa820b1c8e25b04f14ceec047989a4475a1fe9d30d6b5c4598",
   "BibTex::authorList": "227cf17b4392937b5e5b6a253204ccf4371b364ed75b4ab9f48e9186723e6cb8",
   "BibTex::columns": "fabe63119db1e3aba22932904d918add414b2740cab22a28225136242889ac16",
@@ -264,7 +264,7 @@
   "Db::value": "a12962354cae7c2bc8239a60ebe6d67c5509977be3ed77d4455c22029e4636d9",
   "DocumentController::file": "7df277e0a89f501884141a70da4987e09c137d5cb9c365b1732a51fafd463f81",
   "DocumentController::insertVersion": "2f6712ebe3dd638fc2222e3a7b6cdc9a69ae951cd303c472e714c6df4f9fa4da",
-  "DocumentController::present": "0ee05dd96db69234a2d1d3ed24dc49c0bede1d3a580328fb9276065718f9afe9",
+  "DocumentController::present": "a3db01d7e713474a67802df70e99b53ff516ad71bb51ea748c6ea2f1b1a9ec31",
   "DocumentController::saveExport": "cace5528bcf3f57e5247fb08ab2e8b4a09e4dcded1a7e78acacaa3a4d65b6e78",
   "ExportController::JSON": "63153fe3204aff41217a22c55621befd29a6f339f8c53d128673d95fdfcbca2e",
   "ExportController::bibliography": "13329407f1aa2687385c006a09bb9eb39e2f5aff819e346850aa9c6a0a10a17a",
@@ -319,6 +319,7 @@
   "FactController::checkFormat": "544663280cd0040c40430c42e2acad39436f5b18d2a8470a3adf65aeb0a06e35",
   "FactController::checkLean": "52f05190c7b97ea6449bc85b5594b68ccabb10350e040befef2ade89120d8118",
   "FactController::content": "f5e0c3e75588e8a020460a2fd31cfb20ce7677bccba781778546e4cb0386b2c0",
+  "FactController::countFromSource": "9fbf68b1ace7ec6f793fd255f5e674892a2179b15302884da385b6a1c61126f3",
   "FactController::create": "6bef9cdf710bc15409e96f7cf3d848bbb0ee562a7a7c68508067ba5838a46b50",
   "FactController::createCited": "ea5159b692993b86a98b5987ca5b32c71b6179b52a257b2c5f0c5e3d2649e02e",
   "FactController::createForAi": "14cacdfdeff4bbbc3bafe718a78a1ffe5de1e6e94814ab839fdd3393b7720a96",
@@ -349,7 +350,7 @@
   "FactController::notifyMentions": "815bedeb8165cf7198bf00f6b60bf31748671febeb28d1442a72e420dbf7567d",
   "FactController::order": "e2261ef07490b848925439c25b3c143f618ab44d84cb5d0c5f75935d1da55acd",
   "FactController::present": "d4399e1988c9216c092d140b2cd21636faa60f95c5103d644ca8f35742c78a80",
-  "FactController::presentSources": "517d072f6729ce1c3f5b709c4fb3ed3a279781cc921b6c042e633ed5a7af603a",
+  "FactController::presentSources": "aaca0a96f625ab28a252bd3bb8be4b1645c93c37b5610479141a7073e824933b",
   "FactController::proof": "d7e3d8c35694e57b80ffe49a074be6df196d3cb67dfbcc5a60f7bc8e212d2f1c",
   "FactController::proposeProof": "5fac4e0914d1988066dda73e48a190264f969627db75b7de0afdbf38ade18953",
   "FactController::provenance": "ee075c6f9668905f148a9797b608c2908934fbbecbcf3131d0a0f3ea4fe5ae7b",
@@ -2638,6 +2639,19 @@
     "+QuestionController::FOLLOW_ROUTES",
     "+QuestionController::follows",
     "+QuestionController::followsOf"
+   ]
+  },
+  {
+   "date": "2026-12-04",
+   "decision": "compatible",
+   "client_version": "1.26.6",
+   "min_version": "1.0.0",
+   "note": "Files and references gain fact_count and a facts list; a fact's source link gains a fact query. Only additions: the client reads none of them.",
+   "changed": [
+    "BibController::present",
+    "DocumentController::present",
+    "FactController::presentSources",
+    "+FactController::countFromSource"
    ]
   }
  ]
