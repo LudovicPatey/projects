@@ -178,28 +178,95 @@ assert "ANTHROPIC_API_KEY" not in a.child_env({"ANTHROPIC_API_KEY": "from-the-se
 // "My API key for all Claude work" with no key saved counted as working through the API: Claude's calls ran on the subscription
 // all the same, a proof search failed five rounds at the subscription's 5-hour limit instead of waiting for its reset, and the
 // subscription's notional cost was added to the month's API spending (4 December).
-test('without a key, the API choice works on the subscription and waits at its limits', () => {
+// 4 December 2026: "API key only" without a key counted as the API (1.26.7): calls ran on the subscription past its 5-hour limit.
+// 1.26.8 then ran them on the subscription at its limits, which this choice must never do: without a usable key Claude waits, and
+// says why. "Subscription, then API key" still works on the subscription without a key.
+test('API key only never uses the subscription: without a usable key, Claude waits and says why', () => {
   python(fresh(), `
 oq.save_limits({"ai_billing": {"claude": "api"}})
 assert oq.read_claude_api_key() is None and not oq.claude_api_available()
-assert oq.claude_api_now() is False, "no key: not the API"
-on_hold()
+assert oq.claude_api_now() is False
 day = oq.day_for(oq.Ledger().read(), "claude")
-assert day["blocked_until"] > time.time(), "the subscription's limit holds Claude"
+assert day["blocked_until"] > time.time() and "no key is saved" in day["blocked_reason"], day
+try:
+    oq.claude_call_api(); raise SystemExit("a call ran without the key")
+except oq.LimitReached as e:
+    assert "does not use your subscription" in str(e) and e.tool == "claude"
+assert "ANTHROPIC_API_KEY" not in oq.safe_env("claude"), "sign-in checks still run, without a key"
+oq.shutil.which = lambda name, *a, **k: "/usr/bin/true" if name == "claude" else None
+oq.tool_signed_in("claude")  # the Accounts page still reads whether Claude is signed in
 run = oq.DanusRun(); s = run.write(engine="claude", project_id=1)
-assert oq.danus_block(s), "a proof search waits for the reset"
+assert oq.danus_block(s) and "no key is saved" in oq.danus_block(s)[0]
 oq.save_claude_api_key(KEY)
-assert oq.claude_api_now() is True
-assert oq.day_for(oq.Ledger().read(), "claude")["blocked_until"] == 0, "with a key, the API takes over"
+assert oq.claude_api_now() is True and oq.claude_call_api() is True
+assert oq.day_for(oq.Ledger().read(), "claude")["blocked_until"] == 0, "with a key, the API works"
+# A key Anthropic rejects holds the API until another key is saved; Claude waits, it does not turn to the subscription.
+try:
+    oq.api_failed('API Error: 401 {"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}'); raise SystemExit("not stopped")
+except oq.LimitReached as e:
+    assert "rejected" in str(e) and e.until < time.time() + 3600
+assert oq.claude_api_now() is False
+assert "rejected" in oq.day_for(oq.Ledger().read(), "claude")["blocked_reason"]
+oq.save_claude_api_key(KEY)
+assert oq.claude_api_now() is True, "a new key releases it"
+# Credit used up and the cap: the same wait.
+try:
+    oq.api_failed("Your credit balance is too low to access the Anthropic API.")
+except oq.LimitReached:
+    pass
+assert "does not use your subscription" in oq.day_for(oq.Ledger().read(), "claude")["blocked_reason"]
+# "Subscription, then API key" without a key: the subscription, at its own limits.
+oq.ApiSpend().release(); oq.remove_claude_api_key(); oq.save_limits({"ai_billing": {"claude": "hold"}})
+assert oq.claude_call_api() is False and oq.claude_api_block() is None
+on_hold()
+assert oq.day_for(oq.Ledger().read(), "claude")["blocked_until"] > time.time(), "the subscription's limit holds Claude"
+`);
+});
+
+// The proof search's adapter signs Claude in with the subscription when it finds no key: with API key only, the client writes a
+// marker there instead, and the adapter refuses the call.
+test('with API key only and no usable key, the proof search adapter refuses calls instead of using the subscription', () => {
+  python(fresh(), `
+oq.save_limits({"ai_billing": {"claude": "api"}})
+class VM:
+    native = True
+    tools = oq.data_dir() / "tools"
+run = oq.DanusRun(); run.write(engine="claude", project_id=1)
+vm = VM(); run.api_switch(vm)
+assert (vm.tools / "api_key").read_text().strip() == oq.API_ONLY_NO_KEY
+spec = importlib.util.spec_from_file_location("adapter", vm.tools / "adapter.py")
+(vm.tools / "adapter.py").write_text(oq.DANUS_CLAUDE_ADAPTER)
+a = importlib.util.module_from_spec(spec); spec.loader.exec_module(a)
+a.settings = lambda: {"home": "/tmp", "api_key_file": str(vm.tools / "api_key")}
+try:
+    a.child_env({}); raise SystemExit("the adapter would run Claude on the subscription")
+except a.Refused as e:
+    assert "instead of using the subscription" in str(e)
+oq.save_claude_api_key(KEY); run.api_switch(vm)
+assert (vm.tools / "api_key").read_text().strip() == KEY
+assert a.child_env({})["ANTHROPIC_API_KEY"] == KEY
+oq.save_limits({"ai_billing": {"claude": "hold"}}); oq.remove_claude_api_key(); run.api_switch(vm)
+assert not (vm.tools / "api_key").exists(), "with the subscription first, no marker: the adapter signs in with the subscription"
+run.api_switch(vm, off=True)
 `);
 });
 
 test('the Accounts page offers the three choices for Claude, the key, the cap and the month', () => {
   const ui = python(fresh(), 'print(oq.UI_HTML)');
   for (const x of ['claude:subscription', 'claude:hold', 'claude:api']) assert.ok(ui.includes('data-billing="claude:${x}"') || ui.includes(`data-billing="${x}"`), x);
-  assert.match(ui, /My subscription, then my API key while it is on hold\./);
+  // Four choices as two questions: what Claude uses first, and whether it waits or switches when that cannot be used.
+  assert.match(ui, /<span class=bill-l>Uses first<\/span>/); assert.match(ui, /<span class=bill-l>When it cannot be used<\/span>/);
+  assert.match(ui, /r\('first',sw\?'hold':'subscription',!keyFirst,/); assert.match(ui, /r\('first',sw\?'api_then':'api',keyFirst,/);
+  assert.match(ui, /r\('then',keyFirst\?'api':'subscription',!sw,/); assert.match(ui, /r\('then',keyFirst\?'api_then':'hold',sw,/);
+  for (const k of ['subscription', 'hold', 'api_then', 'api']) assert.match(ui, new RegExp(`[{,]${k}:'`), `a summary for ${k}`);
   assert.match(ui, /data-a=apikeysave/); assert.match(ui, /data-a=apicapsave/); assert.match(ui, /\/api\/claude-api-key/);
   assert.match(ui, /working with your API key/);
+  // Replace showed its field only at the next refresh, up to 3 s later: a press blocks renders until a timeout after it, and the
+  // click came first (found by clicking through the page, 4 December 2026). The click ends the press.
+  assert.match(ui, /document\.addEventListener\('click',ev=>\{pressing=false;/);
+  // A key Anthropic rejected is held until another is saved: no date a month away (4 December 2026).
+  assert.match(ui, /a\.held_until-Date\.now\(\)\/1000>7\*86400\?`Held until you save another key: /);
+  assert.match(ui, /No key is saved: Claude waits until you save one below\. With this choice it never uses your subscription\./);
   // At 1024 and 800 px, Replace and Remove stood in a column beside the key's text: they stay on one line, and wrap on a phone.
   assert.match(ui, /\.api-box \.row \.actions\{flex-wrap:nowrap;flex-shrink:0;width:auto\}/);
   // On Prove new facts, the token's and the API key's buttons stood in a column beside their text at 1024 px, and ran off the page
@@ -258,4 +325,31 @@ assert not oq.claude_api_key_path().exists()
   assert.match(src, /call\('\/api\/claude-api-key',\{key:v\}\)\.then\(\(\)=>\{AKE=msg;msg='';/, 'the error moves beside the field');
   assert.match(src, /placeholder="sk-ant-api…"><\/label>\$\{AKE\?`<div class=err id=akerr role=alert>/, 'shown under the key field');
   assert.match(src, /call\('\/api\/danus\/claude-token',\{token:v\}\)\.then\(\(\)=>\{CTE=msg;msg='';/, 'the same for the subscription token');
+});
+
+// Asked on 4 December 2026: every combination, the API key first and then the subscription included. "api_then" uses the key, and
+// the subscription while the key cannot be used: no key, credit used up, the cap, a rejected key. Used-up credit no longer holds
+// the subscription for six hours (it held both with 1.26.10).
+test('"api_then": the key first, and the subscription while the key cannot be used', () => {
+  python(fresh(), `
+oq.save_limits({"ai_billing": {"claude": "api_then"}})
+assert oq.billing_of(oq.load_limits(), "claude") == "api_then"
+assert oq.claude_call_api() is False and oq.claude_api_block() is None, "no key: the subscription"
+on_hold()
+assert oq.day_for(oq.Ledger().read(), "claude")["blocked_until"] > time.time(), "and its limits"
+oq.save_claude_api_key(KEY)
+assert oq.claude_call_api() is True
+assert oq.day_for(oq.Ledger().read(), "claude")["blocked_until"] == 0, "with the key, the subscription's limit does not stop Claude"
+oq.Ledger().path.unlink()
+try:
+    oq.api_failed("Your credit balance is too low to access the Anthropic API.")
+except oq.LimitReached as e:
+    oq.Ledger().block(str(e), e.until, "claude")
+    assert e.until < time.time() + 120, "the call stops; the subscription is not held for hours"
+assert oq.claude_call_api() is False, "the subscription takes over"
+time.sleep(0)
+oq.save_limits({"ai_billing": {"claude": "api_then"}, "claude_api_cap_usd": 1}); oq.ApiSpend().release(); oq.ApiSpend().add(2)
+assert oq.claude_api_now() is False and oq.claude_api_block() is None, "at the cap: the subscription, no wait"
+assert oq.billing_setting("claude=api_then")["claude"] == "api_then"
+`);
 });
