@@ -7,7 +7,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
-import { startApp } from './harness.mjs';
+import { FAKE_AI_READS, startApp } from './harness.mjs';
 
 const ANN = '0000-0002-1825-0097'; const BOB = '0000-0001-5109-3700'; const EVE = '0000-0002-1694-233X';
 const CLIENT = path.resolve('client/oq.py');
@@ -137,6 +137,7 @@ test('API: a suggested reference must be checkable, and enters the bibliography 
 
 function fakeAi(dir, name) {
   const body = `#!/usr/bin/env python3
+${FAKE_AI_READS}
 import json, os, sys, pathlib
 argv = sys.argv[1:]
 if argv[:1] == ["app-server"]:
@@ -167,7 +168,7 @@ else: a = {"summary": "Derived", "facts": [{"ref": "new", "title": "Derived fact
 if "${name}" == "claude":
     print(json.dumps({"is_error": False, "result": "", "structured_output": a, "modelUsage": {"fake-claude-1": {"outputTokens": 5}}}))
 else:
-    open(argv[argv.index("-o") + 1], "w").write(json.dumps(a))
+    open(argv[argv.index("-o") + 1], "w").write(json.dumps(echo_check(a)))
 `;
   const p = path.join(dir, name); fs.writeFileSync(p, body, { mode: 0o755 });
 }
@@ -403,6 +404,7 @@ exit 0
 function usageCodex(file) {
   fs.writeFileSync(file, '5');
   fs.writeFileSync(path.join(tmp, 'bin', 'codex'), `#!/usr/bin/env python3
+${FAKE_AI_READS}
 import json, sys
 a = sys.argv[1:]
 if a[:2] == ["login", "status"]: print("Logged in using ChatGPT"); sys.exit()

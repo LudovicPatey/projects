@@ -272,6 +272,8 @@ final class Db
         // Where a long run stands (a proof search: its state, agents and latest steps), sent by its client with each heartbeat.
         $migrations[] = 'ALTER TABLE ai_tasks ADD COLUMN progress_json TEXT NULL';
         $migrations[] = 'ALTER TABLE ai_tasks ADD COLUMN progress_at DATETIME NULL';
+        $migrations[] = 'ALTER TABLE ai_clients ADD COLUMN hold_reason VARCHAR(1000) NULL';
+        $migrations[] = 'ALTER TABLE ai_clients ADD COLUMN hold_until DATETIME NULL';
         // A question the AI asks the members about its rewrite or its check of a source: shown until a person answers it.
         $migrations[] = 'ALTER TABLE fact_rephrasings ADD COLUMN doubt_text TEXT NULL';
         $migrations[] = 'ALTER TABLE fact_source_checks ADD COLUMN doubt_text TEXT NULL';

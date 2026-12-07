@@ -6,7 +6,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
-import { startApp } from './harness.mjs';
+import { FAKE_AI_READS, startApp } from './harness.mjs';
 
 const ANN = '0000-0002-1825-0097';
 const CLIENT = path.resolve('client/oq.py');
@@ -19,6 +19,7 @@ const python = (code) => spawnSync('python3', ['-c', code, CLIENT], { encoding: 
 // Claude, played by a script: as a worker it launches the tools process from --mcp-config and calls the tools like Claude would;
 // with a schema it answers as the lead, the verifier or the source check.
 const FAKE_CLAUDE = `#!/usr/bin/env python3
+${FAKE_AI_READS}
 import json, os, subprocess, sys
 a = sys.argv[1:]
 prompt = sys.stdin.read()

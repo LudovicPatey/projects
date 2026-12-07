@@ -47,3 +47,29 @@ export async function startApp({ feedbackAdmins = [], config = {} } = {}) {
   const stop = () => { server.kill(); fs.rmSync(dir, { recursive: true, force: true }); };
   return { base, dir, signIn, call, stop };
 }
+
+// The first lines of a fake AI written in Python: like a real one, it reads the input file of its folder and repeats its
+// "input_check" in its answer (run_ai in client/oq.py refuses an answer that does not). A Claude answer printed with json.dumps
+// gets it in "structured_output"; a codex fake calls echo_check(answer) itself.
+export const FAKE_AI_READS = `
+import glob as _glob, json as _json
+def _input_check():
+    for _f in _glob.glob("*.json"):
+        try:
+            _v = _json.load(open(_f, encoding="utf-8"))
+        except Exception:
+            continue
+        if isinstance(_v, dict) and _v.get("input_check"):
+            return _v["input_check"]
+_CHECK = _input_check()
+def echo_check(answer):
+    if _CHECK and isinstance(answer, dict):
+        answer.setdefault("input_check", _CHECK)
+    return answer
+_dumps = _json.dumps
+def _dumps_checked(obj, *args, **kwargs):
+    if isinstance(obj, dict) and isinstance(obj.get("structured_output"), dict):
+        echo_check(obj["structured_output"])
+    return _dumps(obj, *args, **kwargs)
+_json.dumps = _dumps_checked
+`;

@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
-import { startApp } from './harness.mjs';
+import { FAKE_AI_READS, startApp } from './harness.mjs';
 import { requestBody, requestError } from '../public/assets/js/ai-model.js';
 
 const ANN = '0000-0002-1825-0097'; const EVE = '0000-0002-1694-233X';
@@ -174,6 +174,7 @@ test('the client records a review and a compiled Lean proof, and never a failed 
   await clear();
   const bin = path.join(tmp, 'bin'); fs.mkdirSync(bin, { recursive: true });
   fs.writeFileSync(path.join(bin, 'claude'), `#!/usr/bin/env python3
+${FAKE_AI_READS}
 import json, sys
 a = sys.argv[1:]
 if a == ["--version"]: print("1.0"); sys.exit()

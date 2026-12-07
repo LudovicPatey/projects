@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { after, before, test } from 'node:test';
 import { startApp } from './harness.mjs';
-import { aiTimeSummary, clientStatus, computeTime, splitClients, timeByKind } from '../public/assets/js/ai-model.js';
+import { aiTimeSummary, clientBanner, clientStatus, computeTime, holdUntil, splitClients, timeByKind } from '../public/assets/js/ai-model.js';
 
 const ANN = '0000-0002-1825-0097'; const BOB = '0000-0001-5109-3700'; const EVE = '0000-0002-1694-233X';
 const LATEST = fs.readFileSync('client/oq.py', 'utf8').match(/^VERSION = "([^"]+)"/m)[1];
@@ -124,4 +124,57 @@ test('the AI page shows the clients running now and folds the others, most recen
   assert.deepEqual(running.map((x) => x.key), ['busy', 'waiting']);
   assert.deepEqual(idle.map((x) => x.key), ['recent', 'old', 'never']);
   assert.deepEqual(splitClients(undefined), { running: [], idle: [] });
+});
+
+// A client waiting for a usage limit showed as online and idle, and a proof search waiting for its limit as working on it for
+// hours (7 December 2026): the page now says it is on hold, why and until when.
+test('a client on hold says why and until when, and so does a proof search waiting for its limit', async () => {
+  const state = (body) => asClient(bobKey, '/api/ai/clients/state', { client_name: 'Bob server', ...body });
+  const bobServer = async () => (await computers()).clients.find((x) => x.name === 'Bob server');
+  await state({ state: 'hold', reason: 'Claude: the session limit is reached.', until: '2099-01-01 10:00:00' });
+  assert.deepEqual((await bobServer()).hold, { reason: 'Claude: the session limit is reached.', until: '2099-01-01 10:00:00' });
+  await state({ state: 'working', reason: '' });
+  assert.equal((await bobServer()).hold, null, 'it works again');
+  await state({ state: 'hold', reason: 'Old limit.', until: '2001-01-01 10:00:00' });
+  assert.equal((await bobServer()).hold, null, 'a hold whose time has passed is over');
+  await state({ state: 'working' });
+
+  const run = (await app.call(ann, 'POST', `/api/projects/${pid}/ai/tasks`, { kind: 'derive', prompt_text: `h${Math.random()}` })).data;
+  const t = (await asClient(bobKey, '/api/ai/tasks/claim', { client_name: 'Bob server', ai_model: 'claude-opus-5-5', kinds: ['derive'], project_id: pid, task_id: run.id, features: [] })).task;
+  await asClient(bobKey, `/api/ai/tasks/${t.id}/heartbeat`, { lease: t.lease, progress: { state: 'waiting', reason: 'Claude: the weekly limit is reached.', retry_at: 4070944800, facts: 0, active_seconds: 60 } });
+  const w = (await bobServer()).working;
+  assert.deepEqual(w.waiting, { reason: 'Claude: the weekly limit is reached.', until: '2099-01-01 10:00:00' });
+  await asClient(bobKey, `/api/ai/tasks/${t.id}/heartbeat`, { lease: t.lease, progress: { state: 'running', facts: 0, active_seconds: 90 } });
+  assert.equal((await bobServer()).working.waiting, null, 'running again');
+  await fail(bobKey, t);
+});
+
+test('the page says a client is on hold, why and until when, not that it works or waits for work', () => {
+  const now = new Date(2026, 11, 7, 12, 0).getTime();
+  const at = (h, d = 7) => new Date(2026, 11, d, h, 30).toISOString().slice(0, 19).replace('T', ' ');
+  const s = clientStatus({ online: true, working: { kind: 'derive', subject: 'Question 12', waiting: { reason: 'Claude: the session limit is reached.', until: at(15) } } }, now);
+  assert.equal(s.label, 'On hold'); assert.equal(s.tone, 'warn'); assert.equal(s.since, null);
+  const hm = (h, d = 7) => new Date(2026, 11, d, h, 30).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+  assert.equal(s.text, `On hold until ${hm(15)}: Claude: the session limit is reached (Proof search: Question 12)`);
+  const idle = clientStatus({ online: true, hold: { reason: 'Codex: usage limit.', until: at(9, 8) } }, now);
+  assert.equal(idle.text, `On hold until tomorrow ${hm(9, 8)}: Codex: usage limit`);
+  assert.equal(clientStatus({ online: false, hold: { reason: 'Limit', until: null } }, now).text, 'On hold: Limit', 'even when it does not call meanwhile');
+  assert.equal(holdUntil(null), '');
+  assert.ok(holdUntil(at(9, 12), now).endsWith(` ${hm(9, 12)}`) && !holdUntil(at(9, 12), now).includes('tomorrow'));
+  assert.deepEqual(splitClients([{ name: 'x', hold: { reason: 'r' } }]).running.map((c) => c.name), ['x'], 'listed with the running clients');
+});
+
+// "3 AI clients running" counted the clients on hold: the top of the page said they ran while they waited for their limit.
+test('the top of the AI page counts the clients on hold apart from those running', () => {
+  const now = new Date(2026, 11, 7, 12, 0).getTime();
+  const until = new Date(2026, 11, 7, 15, 30).toISOString().slice(0, 19).replace('T', ' ');
+  const b = clientBanner([
+    { user_name: 'Ann', ai_model: 'claude-fable-5-2', online: true, working: { kind: 'derive', waiting: { reason: 'Weekly limit.', until } } },
+    { user_name: 'Lu', ai_model: 'gpt-6.2-sol', online: false, hold: { reason: 'Session limit.', until: null } },
+    { user_name: 'Eve', ai_model: 'claude-opus-5-5', online: true, working: { kind: 'bib' } },
+    { user_name: 'Old', online: false },
+  ], now);
+  assert.equal(b.on, 1); assert.equal(b.held, 2); assert.equal(b.headline, '1 AI client running');
+  assert.match(b.text, /^Eve · claude-opus-5-5 · 2 on hold: Ann · claude-fable-5-2 \(until .+\), Lu · gpt-6\.2-sol \(no time given\)$/);
+  assert.equal(clientBanner([{ user_name: 'Lu', ai_model: 'm', hold: { reason: 'r' } }], now).headline, 'No AI client is running: 1 on hold');
 });

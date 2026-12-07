@@ -323,7 +323,7 @@ assert not oq.claude_api_key_path().exists()
 `);
   const src = fs.readFileSync(CLIENT, 'utf8');
   assert.match(src, /call\('\/api\/claude-api-key',\{key:v\}\)\.then\(\(\)=>\{AKE=msg;msg='';/, 'the error moves beside the field');
-  assert.match(src, /placeholder="sk-ant-api…"><\/label>\$\{AKE\?`<div class=err id=akerr role=alert>/, 'shown under the key field');
+  assert.match(src, /placeholder="sk-ant-…"><\/label>\$\{AKE\?`<div class=err id=akerr role=alert>/, 'shown under the key field');
   assert.match(src, /call\('\/api\/danus\/claude-token',\{token:v\}\)\.then\(\(\)=>\{CTE=msg;msg='';/, 'the same for the subscription token');
 });
 
@@ -351,5 +351,17 @@ time.sleep(0)
 oq.save_limits({"ai_billing": {"claude": "api_then"}, "claude_api_cap_usd": 1}); oq.ApiSpend().release(); oq.ApiSpend().add(2)
 assert oq.claude_api_now() is False and oq.claude_api_block() is None, "at the cap: the subscription, no wait"
 assert oq.billing_setting("claude=api_then")["claude"] == "api_then"
+`);
+});
+
+// A member's key began with sk-ant-usr (7 December 2026): the client took it for a subscription token and refused it.
+test('every kind of Claude API key is kept, and neither a subscription token nor an admin key', () => {
+  python(fresh(), `
+usr = "sk-ant-usr01-" + "u" * 40
+oq.save_claude_api_key(usr)
+assert oq.read_claude_api_key() == usr
+assert "subscription token" in refused(oq.save_claude_api_key, "sk-ant-ort01-" + "t" * 40)
+assert "admin key" in refused(oq.save_claude_api_key, "sk-ant-admin01-" + "a" * 40)
+assert oq.read_claude_api_key() == usr, "a refused key leaves the saved one"
 `);
 });

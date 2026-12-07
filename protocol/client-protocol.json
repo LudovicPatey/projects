@@ -1,7 +1,7 @@
 {
  "min_version": "1.0.0",
- "client_version": "1.26.8",
- "fingerprint": "e34bf8fc21b3f46d0a6a64f456b96903ba95b66ab4e99d8f98825b700548b6fd",
+ "client_version": "1.26.11",
+ "fingerprint": "1197b1ed36b8c852bab67d3c2d40262bab440b8a8c85d680eb96a5798c0520ed",
  "routes": [
   "GET /api/ai/procedures AiTaskController::procedures",
   "GET /api/audit/traces AuditController::traces",
@@ -112,13 +112,13 @@
   "AiTaskController::cleanSuggestion": "a5976b1eb2199a33b66bc77edf7a3bf524a27d64ccdb5a8c7ad54e0e68fea0d5",
   "AiTaskController::clientInfo": "a5f52976a4ae10b40a8683d06f636668a21838ada14fb51010d88287d7537150",
   "AiTaskController::clientLabel": "1f003298255d039d713fa9e059a072e2709c6ecc2974acf7c4b4efb583777c06",
-  "AiTaskController::clientState": "0fd5cd14d87d8befb396e0ca10a59a0063e853eb63f74d862ede257a7ad4c0a8",
+  "AiTaskController::clientState": "4240498d4fe694cc5603a1d93f9aa9706a3383f55e81c17815c13bc988d80571",
   "AiTaskController::commentRows": "453253e5ff23a1d1adf2cea129bd37fe1f64202bc8d301a4c426e11ef03e6ec3",
   "AiTaskController::commentScope": "52d1375ff0a7ebd40a7c33890d48117d9c68d2e7dac9cfbeb9890b10afb6a6ad",
   "AiTaskController::commentsHash": "630765097ec5fae62ebec20279c59a6df062d1aba2f7192890142dc62a439cb7",
   "AiTaskController::complete": "14649896d16f0ea92e077574c6cc23551b603cc748c2c80b72f835af4af99161",
   "AiTaskController::computeSummary": "a8b57a62535a0c6a88dc28ae65cef5b9402f8f9780a255496fd4957e5d637912",
-  "AiTaskController::computers": "e4eb9a314ca38ddf51970b7d93c33be7232c200f45f0d426e4b0a5c18a5454c5",
+  "AiTaskController::computers": "43159dc1708fddd5051d6334faca6e59962e405d2450e8ed7096060279a2323b",
   "AiTaskController::context": "9c27e2bcfbbc376be4496fd3d62ff17cec1728931bdcf85159d67a09281b799b",
   "AiTaskController::conversationBlocked": "f32758b0c318c285be52be714f866a1368c141c814a73ed17274f29767916a6e",
   "AiTaskController::conversationComments": "5e6966d4aa5a5837698eb6f45632134ce5f7512306728fcf630e3e229a582f33",
@@ -2733,6 +2733,17 @@
     "QuestionController::aiWork",
     "+AiTaskController::progress",
     "+QuestionController::RUN_SHOWN_HOURS"
+   ]
+  },
+  {
+   "date": "2026-12-07",
+   "decision": "compatible",
+   "client_version": "1.26.11",
+   "min_version": "1.0.0",
+   "note": "clients/state takes the same body and answers the same; it now also keeps a hold on the client row, and computers() adds hold and working.waiting for the page only",
+   "changed": [
+    "AiTaskController::clientState",
+    "AiTaskController::computers"
    ]
   }
  ]

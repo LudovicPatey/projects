@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
-import { startApp } from './harness.mjs';
+import { FAKE_AI_READS, startApp } from './harness.mjs';
 
 const ANN = '0000-0002-1825-0097';
 const CLIENT = path.resolve('client/oq.py');
@@ -94,6 +94,7 @@ test('only procedures take an answer, and only from the client holding the task'
 
 test('the client runs a procedure it has no code for, with the model its user chose', () => {
   fs.writeFileSync(path.join(bin, 'claude'), `#!/usr/bin/env python3
+${FAKE_AI_READS}
 import json, sys
 a = sys.argv[1:]
 if a == ["--version"]: print("1.0 (Claude Code)"); sys.exit()

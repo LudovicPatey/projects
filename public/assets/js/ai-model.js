@@ -227,15 +227,62 @@ export function aiTimeSummary(t) {
   return `${computeTime(s.ms)} standard · ${computeTime(p.ms)} proving, ${p.facts} new fact${p.facts === 1 ? '' : 's'}`;
 }
 
-/** What a client is doing now. */
+const utc = (s) => (s ? Date.parse(String(s).replace(' ', 'T') + 'Z') : NaN);
+
+/** "until 15:45", "until tomorrow 09:00", "until Mon 12 Dec 09:00": when a hold ends, in the reader's time. */
+export function holdUntil(until, now = Date.now()) {
+  const t = utc(until);
+  if (!Number.isFinite(t)) return '';
+  const d = new Date(t); const today = new Date(now);
+  const hm = d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+  const days = Math.round((new Date(d.getFullYear(), d.getMonth(), d.getDate()) - new Date(today.getFullYear(), today.getMonth(), today.getDate())) / 86400000);
+  if (days <= 0) return `until ${hm}`;
+  if (days === 1) return `until tomorrow ${hm}`;
+  return `until ${d.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' })} ${hm}`;
+}
+
+/**
+ * What a client is doing now. A client that waits for a usage limit says so, with why and until when: shown as working, a proof
+ * search waiting for its limit looked busy for hours (7 December 2026); shown as online, a client on hold looked idle.
+ */
 export function clientStatus(c, now = Date.now()) {
+  const hold = (h, what) => {
+    const until = holdUntil(h.until, now);
+    const why = String(h.reason || '').trim().replace(/\.?\s*$/, '');
+    return { tone: 'warn', label: 'On hold', text: `On hold${until ? ' ' + until : ''}${why ? ': ' + why : ''}${what ? ` (${what})` : ''}`, since: null };
+  };
+  if (c.working?.waiting) {
+    const what = c.working.private ? 'a task in a private conversation' : `${kindInfo(c.working.kind)?.short || 'a task'}${c.working.subject ? ': ' + c.working.subject : ''}`;
+    return hold(c.working.waiting, what);
+  }
   if (c.working) {
     const start = c.working.started_at ? Date.parse(c.working.started_at.replace(' ', 'T') + 'Z') : NaN;
     const what = c.working.private ? 'a task in a private conversation' : `${kindInfo(c.working.kind)?.short || 'a task'}${c.working.subject ? ': ' + c.working.subject : ''}`;
     return { tone: 'info', label: 'Working', text: `Working on ${what}`, since: Number.isFinite(start) ? computeTime(Math.max(0, now - start)) : null };
   }
+  if (c.hold) return hold(c.hold, '');
   if (c.online) return { tone: 'good', label: 'Online', text: 'Online, waiting for work' };
   return { tone: 'off', label: 'Offline', text: c.last_seen_at ? 'Offline' : 'Not seen since this page started tracking it' };
+}
+
+/**
+ * The line at the top of the AI page: the clients that work or wait for work, and apart from them those on hold, which do nothing
+ * until their limit resets. Counted as running, a client on hold made a stopped search look busy (7 December 2026).
+ */
+export function clientBanner(clients, now = Date.now()) {
+  const on = []; const held = [];
+  for (const c of clients || []) {
+    const s = clientStatus(c, now);
+    if (s.label === 'On hold') held.push(c);
+    else if (c.online || c.working) on.push(c);
+  }
+  const who = (c) => `${c.user_name} · ${c.ai_model || c.name}`;
+  const holds = held.length ? `${held.length} on hold: ${held.map((c) => `${who(c)} (${holdUntil(c.working?.waiting?.until ?? c.hold?.until, now) || 'no time given'})`).join(', ')}` : '';
+  return {
+    on: on.length, held: held.length,
+    headline: on.length ? `${on.length} AI client${on.length > 1 ? 's' : ''} running` : held.length ? `No AI client is running: ${held.length} on hold` : 'No AI client is running',
+    text: [on.map(who).join(', '), holds].filter(Boolean).join(' · '),
+  };
 }
 
 /**
@@ -244,7 +291,7 @@ export function clientStatus(c, now = Date.now()) {
  */
 export function splitClients(clients) {
   const running = []; const idle = [];
-  for (const c of clients || []) (c.working || c.online ? running : idle).push(c);
+  for (const c of clients || []) (c.working || c.online || c.hold ? running : idle).push(c);
   idle.sort((a, b) => String(b.last_seen_at || '').localeCompare(String(a.last_seen_at || '')));
   return { running, idle };
 }

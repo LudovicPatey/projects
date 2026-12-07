@@ -4,7 +4,7 @@ import { timeAgo, fullDate } from '../util.js';
 import { texToUnicode } from '../bare-tex.js';
 import { Pill, Kpi, StackBar } from '../dashboard.js';
 import { RunProgress } from '../run-progress.js';
-import { bibProgress, privateExtractionNotice, clientStatus, splitClients, computeTime, timeByKind, CLIENT_PERIODS, AI_KINDS, TASK_SEGMENTS, TASK_STATUS, filterTasks, requestBody, requestError, resultLinks, suggestionLink, taskActions, taskTitle, queueGroups, groupSummary, kindInfo, usageView } from '../ai-model.js';
+import { bibProgress, privateExtractionNotice, clientBanner, clientStatus, splitClients, computeTime, timeByKind, CLIENT_PERIODS, AI_KINDS, TASK_SEGMENTS, TASK_STATUS, filterTasks, requestBody, requestError, resultLinks, suggestionLink, taskActions, taskTitle, queueGroups, groupSummary, kindInfo, usageView } from '../ai-model.js';
 
 /** One AI client on the AI page: who runs it, what it does now, and how much it computed in the period. */
 const AiClientCard = {
@@ -37,10 +37,10 @@ export const AiView = {
     decided() { return (this.d?.suggestions || []).filter((s) => s.status !== 'proposed' && !(s.auto_added && s.status === 'accepted')).slice(0, 5); },
     autoAdded() { return (this.d?.suggestions || []).filter((s) => s.auto_added && s.status === 'accepted').slice(0, 10); },
     error() { return requestError(this.draft); },
-    online() { return this.d?.clients || []; },
     actions() { return this.task ? taskActions(this.task, { me: store.user.id, owner: store.project?.my_role === 'owner' }) : {}; },
     bib() { return bibProgress(this.bibData); },
     computers() { return this.d?.computers?.clients || []; },
+    banner() { return clientBanner(this.computers); },
     clientGroups() { return splitClients(this.computers); },
     totals() { return this.d?.computers?.totals?.[this.period] || { done: 0, failed: 0, ms: 0, by_kind: {}, groups: null }; },
     groups() { const z = { done: 0, failed: 0, ms: 0, facts: 0 }; return { standard: z, proving: z, ...(this.totals.groups || {}) }; },
@@ -105,11 +105,11 @@ export const AiView = {
       <a class="btn" href="#/client"><icon name="download" :size="15"/> Get the AI client</a></header>
     <div v-if="!d" class="d-empty">Loading…</div>
     <template v-else>
-      <section class="ai-banner" :class="online.length ? 'is-on' : 'is-off'" role="status">
+      <section class="ai-banner" :class="banner.on ? 'is-on' : banner.held ? 'is-held' : 'is-off'" role="status">
         <span class="ai-dot" aria-hidden="true"></span>
-        <div v-if="online.length"><b>{{ online.length }} AI client{{ online.length > 1 ? 's' : '' }} running</b><span>{{ online.map((c) => c.user_name + ' · ' + (c.ai_model || c.name)).join(', ') }}</span></div>
+        <div v-if="banner.on || banner.held"><b>{{ banner.headline }}</b><span>{{ banner.text }}</span></div>
         <div v-else><b>No AI client is running</b><span>{{ open ? open + ' task' + (open > 1 ? 's wait' : ' waits') + ' until a member starts one.' : 'Requests will wait until a member starts one.' }}</span></div>
-        <a v-if="!online.length" class="btn sm primary" href="#/client">Get the client</a>
+        <a v-if="!banner.on && !banner.held" class="btn sm primary" href="#/client">Get the client</a>
       </section>
       <div class="kpi-grid ai-kpis">
         <kpi icon="clock" :value="d.counts.pending" label="waiting" tone="neutral"/>
@@ -126,7 +126,7 @@ export const AiView = {
               <div><b>{{ computeTime(totals.ms) }}</b><small>computing in all</small></div>
               <div><b>{{ computeTime(groups.standard.ms) }}</b><small><i class="ai-swatch is-standard" aria-hidden="true"></i>standard tasks · {{ groups.standard.done }} done</small></div>
               <div><b>{{ computeTime(groups.proving.ms) }}</b><small><i class="ai-swatch is-proving" aria-hidden="true"></i>proving new facts · {{ groups.proving.facts }} fact{{ groups.proving.facts === 1 ? '' : 's' }}</small></div>
-              <div><b>{{ computers.filter((c) => c.online).length }}</b><small>online now</small></div>
+              <div><b>{{ banner.on }}</b><small>running now<template v-if="banner.held"> · {{ banner.held }} on hold</template></small></div>
             </div>
             <div v-if="totals.ms" class="ai-split" role="img" :aria-label="'Standard tasks ' + share(groups.standard.ms) + '%, proving new facts ' + share(groups.proving.ms) + '%'"><span class="is-standard" :style="{width: share(groups.standard.ms) + '%'}"></span><span class="is-proving" :style="{width: share(groups.proving.ms) + '%'}"></span></div>
             <p v-if="kindTimes.length" class="ai-kind-times"><span v-for="k in kindTimes" :key="k.kind" class="chip">{{ k.label }} · {{ computeTime(k.ms) }} <small>{{ k.share }}%</small></span></p>

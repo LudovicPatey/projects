@@ -878,6 +878,8 @@ CREATE TABLE IF NOT EXISTS ai_clients (
   ai_model VARCHAR(120) NULL,
   version VARCHAR(20) NULL,               -- client release, from its User-Agent
   last_seen_at DATETIME NOT NULL,
+  hold_reason VARCHAR(1000) NULL,         -- why the client waits (a usage limit), as it reported it; NULL when it works
+  hold_until DATETIME NULL,               -- when it expects to resume, if it knows
   UNIQUE KEY uq_ai_client (user_id, name),
   FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

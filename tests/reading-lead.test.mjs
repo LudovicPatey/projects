@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
-import { startApp } from './harness.mjs';
+import { FAKE_AI_READS, startApp } from './harness.mjs';
 
 const ANN = '0000-0002-1825-0097'; const BOB = '0000-0001-5109-3700';
 const CLIENT = path.resolve('client/oq.py');
@@ -84,6 +84,7 @@ test('a continuous campaign: a client that offers to lead runs a lead session wh
 
 test('the lead session steers with its own tools, and a worker rereads its lane', async () => {
   fs.writeFileSync(path.join(bin, 'claude'), `#!/usr/bin/env python3
+${FAKE_AI_READS}
 import json, os, subprocess, sys
 a = sys.argv[1:]; sys.stdin.read()
 srv = json.loads(a[a.index("--mcp-config") + 1])["mcpServers"]["prover"] if "--mcp-config" in a else None
@@ -127,6 +128,7 @@ print(json.dumps({"is_error": False, "result": role + " done", "modelUsage": {"c
 
 test('a lead whose session ends early is woken when the workers report, or at the next beat', async () => {
   fs.writeFileSync(path.join(bin, 'claude'), `#!/usr/bin/env python3
+${FAKE_AI_READS}
 import json, os, subprocess, sys
 a = sys.argv[1:]; prompt = sys.stdin.read()
 srv = json.loads(a[a.index("--mcp-config") + 1])["mcpServers"]["prover"] if "--mcp-config" in a else None

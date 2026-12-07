@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
-import { startApp } from './harness.mjs';
+import { FAKE_AI_READS, startApp } from './harness.mjs';
 import { asMath, entryBody, entryError, rephrasingState, shownRephrasing, toRewrite } from '../public/assets/js/notation-model.js';
 import { AI_KINDS, requestBody } from '../public/assets/js/ai-model.js';
 
@@ -25,6 +25,7 @@ const notation = async () => (await app.call(ann, 'GET', `/api/projects/${pid}/n
 const claim = async (features = FEATURES) => (await app.call(key, 'POST', '/api/ai/tasks/claim', { client_name: 'c', ai_model: 'claude-opus-5-5', kinds: ['notation'], project_id: pid, features })).data.task;
 const clear = async () => { for (const t of (await app.call(ann, 'GET', `/api/projects/${pid}/ai`)).data.tasks) if (['pending', 'running'].includes(t.status)) await app.call(ann, 'POST', `/api/ai/tasks/${t.id}/cancel`, {}); };
 const fakeClaude = (output) => fs.writeFileSync(path.join(bin, 'claude'), `#!/usr/bin/env python3
+${FAKE_AI_READS}
 import json, sys
 a = sys.argv[1:]
 if a == ["--version"]: print("1.0 (Claude Code)"); sys.exit()

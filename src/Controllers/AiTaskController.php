@@ -379,10 +379,13 @@ final class AiTaskController
         $group = fn() => ['standard' => ['done' => 0, 'failed' => 0, 'ms' => 0, 'facts' => 0], 'proving' => ['done' => 0, 'failed' => 0, 'ms' => 0, 'facts' => 0]];
         $list = [];
         $key = fn($uid, $name) => $uid . "\n" . $name;
-        foreach (Db::all('SELECT c.user_id, c.name, c.ai_model, c.version, c.last_seen_at, u.name AS user_name FROM ai_clients c JOIN users u ON u.id = c.user_id
+        $nowSql = gmdate('Y-m-d H:i:s', $now);
+        foreach (Db::all('SELECT c.user_id, c.name, c.ai_model, c.version, c.last_seen_at, c.hold_reason, c.hold_until, u.name AS user_name FROM ai_clients c JOIN users u ON u.id = c.user_id
                           JOIN project_members m ON m.user_id = c.user_id AND m.project_id = ?', [$pid]) as $c) {
+            // A hold whose time has passed is over: the client either works again or is offline.
+            $hold = $c['hold_reason'] !== null && ($c['hold_until'] === null || $c['hold_until'] > $nowSql) ? ['reason' => $c['hold_reason'], 'until' => $c['hold_until']] : null;
             $list[$key($c['user_id'], $c['name'])] = ['user_id' => (int)$c['user_id'], 'user_name' => $c['user_name'], 'name' => $c['name'], 'ai_model' => $c['ai_model'],
-                'version' => $c['version'], 'last_seen_at' => $c['last_seen_at'], 'online' => $c['last_seen_at'] >= $online, 'member' => true];
+                'version' => $c['version'], 'last_seen_at' => $c['last_seen_at'], 'online' => $c['last_seen_at'] >= $online, 'member' => true, 'hold' => $hold];
         }
         $totals = array_map(fn() => $blank() + ['by_kind' => [], 'groups' => $group()], $periods);
         $rows = Db::all("SELECT t.claimed_by, t.client_name, t.status, t.kind, t.ai_generation_ms, t.finished_at, t.result_json, u.name AS user_name FROM ai_tasks t JOIN users u ON u.id = t.claimed_by
@@ -408,18 +411,21 @@ final class AiTaskController
                 $totals[$p]['by_kind'][$t['kind']] = ['n' => ($totals[$p]['by_kind'][$t['kind']]['n'] ?? 0) + ($t['status'] === 'done' ? 1 : 0), 'ms' => ($totals[$p]['by_kind'][$t['kind']]['ms'] ?? 0) + $ms];
             }
         }
-        $working = Db::all("SELECT t.id, t.kind, t.claimed_by, t.client_name, t.started_at, t.conversation_id, " . self::subjectSql() . " AS subject
+        $working = Db::all("SELECT t.id, t.kind, t.claimed_by, t.client_name, t.started_at, t.conversation_id, t.progress_json, " . self::subjectSql() . " AS subject
                             FROM ai_tasks t " . self::subjectJoins() . " WHERE t.project_id = ? AND t.status = 'running' AND t.lease_until >= ?", [$pid, gmdate('Y-m-d H:i:s', $now)]);
         foreach ($working as $w) {
             $k = $key($w['claimed_by'], (string)$w['client_name']);
             if (!isset($list[$k])) continue;
             $hidden = $w['conversation_id'] && !Db::value('SELECT 1 FROM conversation_participants WHERE conversation_id = ? AND user_id = ?', [$w['conversation_id'], Auth::id()]);
-            $list[$k]['working'] = ['id' => $hidden ? null : (int)$w['id'], 'kind' => $w['kind'], 'subject' => $hidden ? null : $w['subject'], 'private' => (bool)$hidden, 'started_at' => $w['started_at']];
+            // A long run that waits for a usage limit says so (its client sends it with each heartbeat): it is not working.
+            $p = json_decode((string)$w['progress_json'], true);
+            $waiting = is_array($p) && ($p['state'] ?? '') === 'waiting' ? ['reason' => mb_substr((string)($p['reason'] ?? ''), 0, 1000), 'until' => is_numeric($p['retry_at'] ?? null) ? gmdate('Y-m-d H:i:s', (int)$p['retry_at']) : null] : null;
+            $list[$k]['working'] = ['id' => $hidden ? null : (int)$w['id'], 'kind' => $w['kind'], 'subject' => $hidden ? null : $w['subject'], 'private' => (bool)$hidden, 'started_at' => $w['started_at'], 'waiting' => $waiting];
         }
         $out = [];
         $seen = [];
         foreach ($list as $c) {
-            $c += ['stats' => [], 'working' => null, 'last_done_at' => null];
+            $c += ['stats' => [], 'working' => null, 'last_done_at' => null, 'hold' => null];
             // Never the computer's own name, which the client sends by default: a member's computers are told apart by a number.
             $c['key'] = substr(sha1($c['user_id'] . "\n" . $c['name']), 0, 12);
             $label = self::clientLabel($c['name']);
@@ -853,14 +859,23 @@ final class AiTaskController
         Response::json(['document_id' => $id] + DocumentController::present($id), 201);
     }
 
-    /** A client went on hold, resumed or met an error: kept in the journal, so that a waiting client is told from a broken one. */
+    /**
+     * A client went on hold, resumed or met an error: kept in the journal, so that a waiting client is told from a broken one, and on
+     * the client, so that the AI page says it waits for a usage limit rather than showing it idle or working for hours (7 December 2026).
+     */
     public static function clientState(Request $r): never
     {
         self::aiOnly();
         $state = $r->str('state');
         if (!in_array($state, ['hold', 'working', 'error'], true)) throw new HttpError(422, 'state must be hold, working or error.');
-        \App\Journal::event('client.' . $state, null, ['client' => mb_substr($r->str('client_name'), 0, 80), 'reason' => mb_substr($r->str('reason'), 0, 1000),
-            'until' => $r->str('until') ?: null, 'version' => \App\ClientProtocol::clientVersion()]);
+        $name = mb_substr(trim($r->str('client_name')), 0, 80);
+        $reason = mb_substr(trim($r->str('reason')), 0, 1000);
+        $until = preg_match('/^\d{4}-\d\d-\d\d[ T]\d\d:\d\d:\d\d$/', $r->str('until')) ? str_replace('T', ' ', $r->str('until')) : null;
+        \App\Journal::event('client.' . $state, null, ['client' => $name, 'reason' => $reason, 'until' => $until, 'version' => \App\ClientProtocol::clientVersion()]);
+        if ($name !== '' && Db::value('SELECT 1 FROM ai_clients WHERE user_id = ? AND name = ?', [Auth::id(), $name])) {
+            Db::update('ai_clients', ['last_seen_at' => Db::now()] + ($state === 'hold' ? ['hold_reason' => $reason ?: 'It waits for a usage limit.', 'hold_until' => $until] : ['hold_reason' => null, 'hold_until' => null]),
+                'user_id = :u AND name = :n', ['u' => Auth::id(), 'n' => $name]);
+        }
         Response::json(['ok' => true]);
     }
 

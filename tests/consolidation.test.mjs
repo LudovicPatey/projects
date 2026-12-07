@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
-import { startApp } from './harness.mjs';
+import { FAKE_AI_READS, startApp } from './harness.mjs';
 import { groupSuggestions, suggestionText, topicFilter } from '../public/assets/js/consolidation-model.js';
 
 const ANN = '0000-0002-1825-0097'; const BOB = '0000-0001-5109-3700'; const OUT = '0000-0003-1415-9269';
@@ -194,6 +194,7 @@ test('the last extraction queues a consolidation, and only clients that handle i
 test('the client runs a consolidation and posts its proposals', async () => {
   const { w } = await facts([F('w')]);
   fs.writeFileSync(path.join(bin, 'claude'), `#!/usr/bin/env python3
+${FAKE_AI_READS}
 import json, sys
 a = sys.argv[1:]
 if a == ["--version"]: print("1.0 (Claude Code)"); sys.exit()
