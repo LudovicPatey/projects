@@ -1,0 +1,132 @@
+// The Prove new facts page of the client app runs the platform's own prover by default (8 December 2026, asked by the owner: "use my
+// new prover as default on all platforms"). Until then it ran Danus, which needs an installation and, on Windows, WSL; the native prover
+// ran only from the command line. A run started from the page needs no Danus, records the request on the platform like a Danus run
+// (so the team sees it and can cancel it), shares where it stands, keeps to its time, and stops at once when asked.
+import assert from 'node:assert/strict';
+import { spawn, spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { after, before, test } from 'node:test';
+import { FAKE_AI_READS, startApp } from './harness.mjs';
+import { aiWorkRows } from '../public/assets/js/questions-model.js';
+
+const CLIENT = path.resolve('client/oq.py');
+let app; let ann; let key; let pid; let qid; let tmp; let bin;
+
+const LOAD = 'import importlib.util, json, sys, os, time, pathlib\nspec = importlib.util.spec_from_file_location("oq", sys.argv[1]); oq = importlib.util.module_from_spec(spec); spec.loader.exec_module(oq)\n';
+const env = (extra = {}) => ({ ...process.env, PATH: `${bin}:/usr/bin:/bin`, HOME: tmp, OQ_CONFIG_DIR: path.join(tmp, 'c'), OQ_DANUS_MINUTE: '1', OQ_DANUS_POLL: '0.3', OQ_PROVER_STAGGER: '0.2', ...extra });
+const python = (code, extra) => spawnSync(process.env.PYTHON || 'python3', ['-c', `${LOAD}${code}`, CLIENT], { encoding: 'utf8', env: env(extra), timeout: 120000 });
+
+// Claude, played by a script: as a worker it submits one fact through the tools (or waits, to be stopped); with a schema it answers as
+// the lead or the verifier; `auth status` says it is signed in.
+const FAKE_CLAUDE = `#!/usr/bin/env python3
+${FAKE_AI_READS}
+import json, os, subprocess, sys, time
+a = sys.argv[1:]
+prompt = sys.stdin.read() if "-p" in a else ""
+def out(structured=None, result=""):
+    print(json.dumps({"is_error": False, "result": result, "structured_output": structured, "modelUsage": {"claude-opus-5-5": {"inputTokens": 5, "outputTokens": 5}}}))
+if "--mcp-config" in a:
+    if os.path.exists(os.environ["HOME"] + "/slow"):
+        open(os.environ["HOME"] + "/worker.pid", "w").write(str(os.getpid()))
+        time.sleep(120)
+    srv = json.loads(a[a.index("--mcp-config") + 1])["mcpServers"]["prover"]
+    p = subprocess.Popen([srv["command"]] + srv["args"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    n = [0]
+    def rpc(method, params=None):
+        n[0] += 1
+        p.stdin.write(json.dumps({"jsonrpc": "2.0", "id": n[0], "method": method, "params": params or {}}) + "\\n"); p.stdin.flush()
+        return json.loads(p.stdout.readline())
+    rpc("initialize", {"protocolVersion": "2025-06-18"})
+    call = lambda name, args: json.loads(rpc("tools/call", {"name": name, "arguments": args})["result"]["content"][0]["text"])
+    base = [f for f in call("fact_search", {"query": "checked lemma"})["results"] if f["usable"]][0]
+    with open(os.environ["HOME"] + "/rounds", "a+") as f:
+        f.seek(0); k = len(f.read()); f.write("x")
+    call("fact_submit", {"title": f"Good {k}", "statement": f"Every S{k} is good.", "proof": f"By the checked lemma, applied to each S{k} in turn, every S{k} is good.", "depends_on": [base["id"]]})
+    p.stdin.close(); p.wait()
+    out(result="Found a lemma.")
+elif "lanes" in prompt:
+    out({"summary": "Start.", "elaboration": "Nothing yet.", "guidance": "Try ultrafilters.", "lanes": [{"title": "Ultrafilters", "task": "Build one."}], "routes": [], "stop": False})
+elif "claim.json" in prompt:
+    out({"verdict": "correct", "report": "Checked.", "repair_hints": ""})
+else:
+    out({"ok": "ok"})
+`;
+
+before(async () => {
+  app = await startApp(); ann = await app.signIn('0000-0002-1825-0097');
+  pid = (await app.call(ann, 'POST', '/api/projects', { title: 'Prove from the app', question_html: '<p>Q</p>' })).data.id;
+  key = { token: (await app.call(ann, 'POST', '/api/me/keys', { name: 'k' })).data.token };
+  qid = (await app.call(ann, 'POST', `/api/projects/${pid}/questions`, { title: 'Triples?' })).data.id;
+  const made = (await app.call(key, 'POST', `/api/projects/${pid}/facts/batch`, { format: 'native', ai_model: 'gpt-5.6-sol', facts: [
+    { ref: 'checked', title: 'checked', kind: 'lemma', labels: ['conclusion'], method: 'deduced', statement_text: 'The checked lemma holds.', proof_text: 'Proof.' }] })).data.created;
+  await app.call(ann, 'POST', `/api/facts/${made[0].id}/reviews`, { verdict: 'correct' });
+  tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'oq-prover-app-')); bin = path.join(tmp, 'bin'); fs.mkdirSync(bin);
+  fs.writeFileSync(path.join(bin, 'claude'), FAKE_CLAUDE, { mode: 0o755 });
+  fs.symlinkSync(spawnSync('which', ['python3'], { encoding: 'utf8' }).stdout.trim(), path.join(bin, 'python3'));
+  fs.mkdirSync(path.join(tmp, 'c')); fs.writeFileSync(path.join(tmp, 'c/config.json'), JSON.stringify({ url: app.base, key: key.token }));
+  fs.writeFileSync(path.join(tmp, 'c/danus.json'), JSON.stringify({ engine: 'claude' }));
+});
+after(() => { app?.stop(); if (tmp) fs.rmSync(tmp, { recursive: true, force: true }); });
+
+const RUN = { project_id: 0, question_id: 0, minutes: 8, workers: 1, on_limit: 'stop', model: 'claude-opus-5-5', finish_round: true };
+
+test('the page runs the platform\'s prover without Danus, once the member accepted it, and the platform follows the run', async () => {
+  const raw = { ...RUN, project_id: pid, question_id: qid, model: 'opus' }; // an alias: the facts record the exact model
+  let r = python(`print(oq.proof_engine(), oq.DanusManager().state().get("ready"))
+try:
+    oq.DanusRun().start(json.loads(${JSON.stringify(JSON.stringify(raw))}), background=False)
+except oq.Stop as e:
+    print("refused:", e)`);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /^native (None|False)/, 'the default, with no Danus installed');
+  assert.match(r.stdout, /refused: Proving with Claude directly on .* must be accepted/);
+  r = python(`oq.DanusRun().start(json.loads(${JSON.stringify(JSON.stringify({ ...raw, accept: true }))}), background=False)
+s = oq.DanusRun().public()
+print(json.dumps({k: s.get(k) for k in ("status", "stop_reason", "facts", "prover", "campaign_id", "task_id", "agents", "activity")}))
+print(oq.prover_accepted("claude"))`);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const [line, accepted] = r.stdout.trim().split('\n').slice(-2);
+  const s = JSON.parse(line);
+  assert.equal(accepted, 'True', 'asked once');
+  assert.equal(s.status, 'stopped'); assert.match(s.stop_reason, /time limit of 8 minutes/);
+  assert.equal(s.prover, 'native'); assert.ok(s.campaign_id);
+  assert.ok(s.facts.length >= 1, JSON.stringify(s));
+  assert.ok(s.activity.some((x) => /lane 1: Ultrafilters/.test(x.text)), 'the lead planned the lanes first');
+  assert.ok(s.activity.some((x) => x.kind === 'done' && /Found a lemma/.test(x.text)));
+  const task = (await app.call(ann, 'GET', `/api/projects/${pid}/ai`)).data.tasks.find((t) => t.id === s.task_id);
+  assert.equal(task.status, 'done'); assert.match(task.client_name, /\(prover\)$/);
+  assert.equal(task.source_type, 'question'); assert.equal(task.source_id, qid);
+  const fact = (await app.call(ann, 'GET', `/api/facts/${s.facts[0]}`)).data;
+  assert.equal(fact.tool, 'prover'); assert.equal(fact.reviews[0].verdict, 'correct'); assert.equal(fact.ai_model, 'claude-opus-5-5');
+  assert.equal(task.ai_model, 'claude-opus-5-5');
+  const q = (await app.call(ann, 'GET', `/api/questions/${qid}`)).data;
+  assert.ok(q.links.some((l) => l.target_type === 'fact' && l.target_id === s.facts[0]), 'its facts are linked to the question');
+});
+
+test('Stop now stops the round in progress too', async () => {
+  fs.writeFileSync(path.join(tmp, 'slow'), '');
+  const p = spawn(process.env.PYTHON || 'python3', ['-c', `${LOAD}oq.DanusRun().start(json.loads(${JSON.stringify(JSON.stringify({ ...RUN, project_id: pid, minutes: 60 }))}), background=False)\nprint(json.dumps(oq.DanusRun().public()))`, CLIENT], { env: env() });
+  let out = ''; p.stdout.on('data', (d) => { out += d; });
+  const pidFile = path.join(tmp, 'worker.pid');
+  const until = Date.now() + 60000; while (!fs.existsSync(pidFile) && Date.now() < until) await new Promise((r) => setTimeout(r, 100));
+  assert.ok(fs.existsSync(pidFile), 'a worker round started');
+  const worker = Number(fs.readFileSync(pidFile, 'utf8'));
+  const began = Date.now();
+  assert.equal(python('print(oq.DanusRun().request_stop())').stdout.trim(), 'True');
+  await new Promise((r) => p.on('exit', r));
+  assert.ok(Date.now() - began < 20000, 'it does not wait for the round to end');
+  const s = JSON.parse(out.trim().split('\n').pop());
+  assert.equal(s.status, 'stopped'); assert.equal(s.stop_reason, 'your request');
+  assert.throws(() => process.kill(worker, 0), 'the AI of the round was stopped');
+  fs.rmSync(path.join(tmp, 'slow'));
+});
+
+test('a run from the app shows once on its question, as the native prover', () => {
+  const rows = aiWorkRows([
+    { kind: 'derive', id: 9, status: 'running', client: 'mac (prover)', ai_model: 'claude-fable-5-2', progress: { state: 'running', facts: 1 } },
+    { kind: 'prover', campaign_id: 3, status: 'running', client: 'mac (prover)' },
+  ]);
+  assert.equal(rows.length, 1); assert.match(rows[0].text, /native prover/);
+});

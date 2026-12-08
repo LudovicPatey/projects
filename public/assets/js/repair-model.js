@@ -42,7 +42,7 @@ export function repairView(r, proofNumber) {
 export const CORRECTION_STATE = {
   revise: { icon: 'clock', tone: 'ai', head: 'Waits for proposals', text: 'An AI checks the request against the source and proposes corrected statements, each with a proof, or says the statement is right as it is. Nothing changes yet.' },
   verify: { icon: 'clock', tone: 'ai', head: 'Waits for a check', text: 'An AI of another company checks each proposal against the request, the source and its proof. Nothing changes yet.' },
-  decide: { icon: 'users', tone: 'warn', head: 'Waits for a member', text: 'Both AIs accept the statements below. Tick one or several to replace this fact: each becomes a new fact, this one is retracted as superseded, and the facts that relied on it are checked again.' },
+  decide: { icon: 'users', tone: 'warn', head: 'Waits for a member', text: 'Both AIs accept the statements below. Tick one or several to replace this fact: each becomes a new fact, this one is retracted as superseded, and the facts that relied on it are checked again. A proposal that only rewords this fact is a new proof of it: Same statement: add as a proof keeps the statement.' },
   applied: { icon: 'check-circle', tone: 'good', head: 'Superseded', text: 'Corrected statements replace this fact as new facts; this one is retracted and kept for the record. The facts that relied on it are checked again.' },
   kept: { icon: 'check', tone: 'warn', head: 'Both AIs find the statement right as it is', text: 'Left to the member who asked: the reasons are below.' },
   gap: { icon: 'x', tone: 'warn', head: 'No correct statement found', text: 'The AI could not write a correct statement from the source: left to people.' },
@@ -69,7 +69,7 @@ export function correctionStep(s, variant = false) {
   if (s.step === 'revise') return { icon: 'edit', tone: 'ai', who, what: { corrected: `Proposed ${s.count || ''} ${noun}${s.count === 1 ? '' : 's'}`.replace('  ', ' '), keep: 'Answered that the statement is right as it is', impossible: variant ? 'Found no variant it could prove' : 'Found no correct statement' }[s.outcome] || 'Answered', text: s.text || '' };
   if (s.step === 'decide' && s.auto) return { icon: 'check-circle', tone: 'good', who, what: `Applied every accepted statement: ${s.auto} fact${s.auto === 1 ? '' : 's'} waited for this one`, text: s.text || '' };
   if (s.step === 'decide') return { icon: 'check-circle', tone: 'good', who, what: variant ? 'Chose the variants to add' : 'Chose the statements that replace this fact', text: s.text || '' };
-  if (s.step === 'note' && s.outcome === 'same_statement') return { icon: 'check-circle', tone: 'good', who: 'The platform', what: 'Added an accepted proof as another proof of this fact', text: s.text || '' };
+  if (s.step === 'note' && s.outcome === 'same_statement') return { icon: 'check-circle', tone: 'good', who: s.person || 'The platform', what: s.person ? 'Kept the statement and added a proposal\'s proof as another proof' : 'Added an accepted proof as another proof of this fact', text: s.text || '' };
   if (s.step === 'undo') return { icon: 'restore', tone: 'muted', who, what: variant ? 'Undid the variants' : 'Undid the correction', text: s.text || '' };
   const ok = (s.verdicts || []).filter((v) => v.verdict === 'correct').length;
   return { icon: ok ? 'check' : 'x', tone: ok ? 'good' : 'warn', who, what: s.verdicts?.length > 1 || s.verdicts?.[0]?.proposal != null ? `Checked the proposals: ${ok} of ${(s.verdicts || []).length} accepted` : `Checked it and ${VERDICT[s.verdicts?.[0]?.verdict] || 'answered'}`, text: s.text || '' };
@@ -85,7 +85,7 @@ export function correctionView(c) {
   if (!st) return null;
   // A proposal that restated the fact as it is joined it as another proof (src/StatementFix.php): no choice is left about it.
   const asProof = (c.proposals || []).some((x) => x.as_proof);
-  if (c.state === 'kept' && asProof) Object.assign(st, { icon: 'check-circle', tone: 'good', head: 'The statement stands, with a new proof', text: 'The only accepted proposal stated this fact exactly as it is: its proof is added to the fact as another proof, with the check as its review.' });
+  if (c.state === 'kept' && asProof) Object.assign(st, { icon: 'check-circle', tone: 'good', head: 'The statement stands, with a new proof', text: 'The accepted proposal stated this fact as it is: its proof is added to the fact as another proof, with the check as its review.' });
   else if (c.state === 'kept' && c.mode === 'gap') st.text = 'Left to people: the reasons are below.';
   const open = c.state === 'revise' || c.state === 'verify';
   const showProposals = ['verify', 'decide', 'disagree'].includes(c.state) || (c.state === 'kept' && asProof);
@@ -97,6 +97,8 @@ export function correctionView(c) {
   return { ...st, open, waits, waitsForMember: c.state === 'decide', round: open || c.state === 'decide' ? `Round ${c.round} of ${c.rounds}` : `${c.round} round${c.round === 1 ? '' : 's'}`, asked: c.asked_by ? `Asked by ${c.asked_by}` : null,
     proposals: showProposals ? (c.proposals || []).map((x, i) => ({ index: i, title: x.title || '', statement: x.statement, fromSource: !!x.from_source, why: x.why || '', check: x.check || '', checkedBy: x.checked_by || null,
       verdict: x.verdict ? { label: PROPOSAL_VERDICT[x.verdict][0], tone: PROPOSAL_VERDICT[x.verdict][1] } : null, accepted: x.verdict === 'correct' && !x.as_proof, asProof: !!x.as_proof })) : [],
+    // A proposal that only rewords the fact is a new proof of it, not a correction: a member may say so (src/StatementFix.php asProof).
+    sameAsFact: c.state === 'decide' && !variant ? { label: 'Same statement: add as a proof', hint: 'This proposal states the fact as it is, only reworded: its proof is added to the fact as another proof, with the check as its review. The statement and the facts that rely on it stay as they are. The other proposals still wait for your choice.' } : null,
     applied: c.state === 'applied', steps: (c.steps || []).map((x) => correctionStep(x, variant)), variant,
     title: afterFix ? 'Variants proposed while the proof was disputed' : variant ? 'Variant of the statement' : c.mode === 'gap' ? 'Natural corrections of the statement, after the repair' : 'Correction of the statement',
     reason: afterFix ? 'An AI proposed these statements when no AI could fix the proof. The proof was fixed since, so this fact stands: a chosen statement is added beside it, it does not replace it.'

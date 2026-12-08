@@ -1,8 +1,9 @@
 # The native prover
 
 A proof search that runs on the platform's own facts, in the spirit of [Danus](https://github.com/frenzymath/Danus)
-(Apache-2.0). It runs beside the Danus integration until a side-by-side comparison shows it keeps up. Its agent
-instructions adapt Danus's worker, verifier and main-agent contracts.
+(Apache-2.0). It is the default proof search of the client app's **Prove new facts** page, on every system, from client
+1.26.16; the Danus integration stays available there. Its agent instructions adapt Danus's worker, verifier and main-agent
+contracts.
 
 ## Why
 
@@ -97,9 +98,25 @@ the same questions before choosing.
 where each one is used. `npm run danus:upstream` reports what changed upstream since, and checks that the Danus integration
 still fits. See `third_party/danus/README.md`.
 
+## From the client app
+
+The **Prove new facts** page runs the native prover unless the member chose Danus (`proof_engine` in the client's preferences,
+`POST /api/prover/choice` on the local page). A run keeps the form and the state of a Danus run (`danus_run.json`, `DanusRun` in
+`client/oq.py`), so that the page, Home, the time and usage stops, waiting through a limit, resuming after a restart and the
+platform's view of the run are the same:
+
+- it claims the `derive` request of its goal as `<computer> (prover)`, and sends with each heartbeat where it stands
+  (`prover_progress`: its agents, their rounds, its facts, its latest steps); its facts are linked to its question when it stops;
+- it joins the campaign of the question (or of the project) and runs its agents as workers; the first takes the lead round;
+- rounds last at most 30 minutes; at the time limit, the agents finish their round when the member chose so, otherwise they stop;
+  **Stop now** stops the rounds in progress;
+- the member accepts once, for each AI, that its agents run on the computer: Claude's read only their folder, Codex's run in the
+  read-only sandbox, which can read the account's files.
+- On Windows, a Codex worker gets its problem in the prompt, since Codex's sandbox there could not read its folder.
+
 ## Phases
 
 1. Engine: campaigns, rounds, notes, tools, verifier, lead, command line, statistics. (This change.)
 2. Interface: start and follow a campaign from the platform and from the client app; show notes beside a question;
    the comparison as a panel.
-3. Decision: switch, or keep Danus.
+3. Decision: the native prover is the default (8 December 2026); Danus stays available.

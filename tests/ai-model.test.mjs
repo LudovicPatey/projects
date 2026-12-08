@@ -94,11 +94,14 @@ test('the interface says Prove new facts, and explains Danus only where it helps
   const client = fs.readFileSync('client/oq.py', 'utf8'); const ui = client.split("UI_HTML = r'''")[1];
   assert.match(ui, /<button data-v="danus"><svg[^>]*aria-hidden="true">.*?<\/svg><span>Prove new facts<\/span><\/button>/);
   assert.ok(ui.includes('▶ Start proving'));
-  assert.equal((ui.match(/Danus/g) || []).length, 1, 'the client names Danus once, in its explanation');
-  assert.ok(ui.includes('using the open-source system Danus'));
+  // The platform's prover is the default (8 December 2026): Danus is named where a member chooses it, and on its own page.
+  const page = ui.match(/^const danus=.*$/m)[0];
+  assert.ok(!/Danus/.test(page.replace(/danusPage\(\)/g, '')), 'the default page does not name Danus');
+  assert.match(ui.match(/^const proverPanel=.*$/m)[0], /<b>Danus<\/b>, the original open-source system/);
+  assert.ok(ui.includes('using the open-source system Danus'), 'the Danus page says what it runs');
   const article = ARTICLES.find((a) => a.slug === 'danus');
   assert.equal(article.title, 'Prove new facts');
-  assert.ok(JSON.stringify(article.blocks).includes('powered by [Danus]'));
+  assert.ok(JSON.stringify(article.blocks).includes('[Danus](https://github.com/frenzymath/Danus)')); assert.match(JSON.stringify(article.blocks), /runs \*\*the platform.s own prover\*\* by default/);
   assert.ok(!fs.readFileSync('public/assets/js/ai-model.js', 'utf8').includes('Danus'));
 });
 

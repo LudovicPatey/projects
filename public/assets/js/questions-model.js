@@ -168,7 +168,10 @@ const AI_WORK_NAME = { prover: 'Native prover', derive: 'Proof search', ask: 'Qu
  * only after its first round, so meanwhile the question would look untouched.
  */
 export function aiWorkRows(work, strategies = []) {
-  return (work || []).map((w) => {
+  // A proof search started from the client app runs the native prover: its request says where it stands, and its campaign is not listed
+  // a second time while it runs.
+  const fromApp = (work || []).some((w) => w.kind === 'derive' && w.status === 'running' && /\(prover\)/i.test(w.client || ''));
+  return (work || []).filter((w) => !(fromApp && w.kind === 'prover')).map((w) => {
     const name = AI_WORK_NAME[w.kind] || 'AI task';
     if (w.kind === 'prover') {
       const strategy = w.has_strategy ? 'It revises its strategy, Proof search with the native prover, below after each lead round.'
@@ -192,7 +195,9 @@ export function aiWorkRows(work, strategies = []) {
     }
     if (w.status === 'running') {
       const danus = w.kind === 'derive' && /\(danus\)/i.test(w.client || '');
+      const prover = w.kind === 'derive' && /\(prover\)/i.test(w.client || '');
       const text = w.kind !== 'derive' ? 'Its result appears on the AI page when it is done.'
+        : prover ? 'Its strategy, Proof search with the native prover, is revised below after each lead round. The facts its verifier accepts are added as they come, and linked to this question when it stops.'
         : danus ? 'Its strategy appears below after its first round, once its agents write where the search stands, and is revised as the search goes. The facts it proves are linked to this question when it stops.'
           : 'The facts it proves are linked to this question when it stops.';
       const state = runProgress(w.progress);

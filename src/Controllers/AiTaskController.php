@@ -893,6 +893,20 @@ final class AiTaskController
         return $shape($a) === $shape($b);
     }
 
+    /**
+     * The facts whose proof a fact uses: those its statement names (a statement names another fact for what that one builds), and those
+     * its proof names right after "proof of" ("the construction in the proof of fact 12"). @return array<int, true>
+     */
+    public static function constructionsUsed(string $statementHtml, string $proofHtml): array
+    {
+        $ids = [];
+        preg_match_all('/data-type="fact" data-id="(\d+)"/', $statementHtml, $m);
+        foreach ($m[1] as $x) $ids[(int)$x] = true;
+        preg_match_all('/proofs?\s+of\s+(?:[\p{L}.]+\s+){0,2}<span[^>]*data-type="fact" data-id="(\d+)"/iu', $statementHtml . ' ' . $proofHtml, $m);
+        foreach ($m[1] as $x) $ids[(int)$x] = true;
+        return $ids;
+    }
+
     public const TRACE_DAYS = 30;
     public const TRACE_MAX_ROWS = 300000; // per user: the oldest go first
 
@@ -1351,6 +1365,7 @@ final class AiTaskController
             foreach (self::batchFacts($t) as $fid) {
                 $f = Db::one('SELECT f.id, f.label, f.title, f.kind, r.statement_html, r.proof_html, r.external_refs_json FROM facts f JOIN fact_revisions r ON r.fact_id = f.id AND r.revision_no = f.current_revision WHERE f.id = ? AND f.project_id = ?', [$fid, $pid]);
                 if (!$f) continue;
+                $built = self::constructionsUsed((string)$f['statement_html'], (string)$f['proof_html']);
                 $ctx['facts'][] = ['fact_id' => (int)$f['id'], 'label' => $f['label'], 'title' => $f['title'], 'kind' => $f['kind'],
                     'statement' => Sanitizer::toText((string)$f['statement_html']), 'proof' => Sanitizer::toText((string)$f['proof_html']),
                     'definitions' => FactController::definitions($pid, (int)$f['id'], (int)$graph[$fid]['current_revision']),
@@ -1358,9 +1373,11 @@ final class AiTaskController
                     // Where the fact was taken from, so that a base system or a hypothesis changed by extraction is seen.
                     'sources' => array_values(array_map(fn($s) => ['label' => $s['label'] ?? $s['type'], 'page' => $s['page'] ?? null, 'quote' => $s['quote']], array_filter(FactController::presentSources($fid, (int)$graph[$fid]['current_revision']), fn($s) => !$s['hidden'] && $s['covers'] !== 'context'))),
                     'outside_refs' => array_values(array_map(fn($x) => ['label' => $x['label'], 'settled' => $x['resolved']], $graph[$fid]['outside_refs'] ?? [])),
+                    // A dependency whose construction the fact uses comes with its proof, where that construction is.
                     'dependencies' => array_map(fn($d) => ['label' => $d['label'], 'title' => $d['title'], 'statement' => Sanitizer::toText((string)$d['statement_html']),
-                        'basis' => $graph[(int)$d['id']]['basis'] ?? null, 'status' => $graph[(int)$d['id']]['status'] ?? null], Db::all(
-                        'SELECT f.id, f.label, f.title, r.statement_html FROM fact_deps d JOIN facts f ON f.id = d.depends_on_id JOIN fact_revisions r ON r.fact_id = f.id AND r.revision_no = f.current_revision WHERE d.fact_id = ? LIMIT 50', [$fid]))];
+                        'basis' => $graph[(int)$d['id']]['basis'] ?? null, 'status' => $graph[(int)$d['id']]['status'] ?? null]
+                        + (isset($built[(int)$d['id']]) && $d['proof_html'] ? ['proof' => mb_substr(Sanitizer::toText((string)$d['proof_html']), 0, 60000)] : []), Db::all(
+                        'SELECT f.id, f.label, f.title, r.statement_html, r.proof_html FROM fact_deps d JOIN facts f ON f.id = d.depends_on_id JOIN fact_revisions r ON r.fact_id = f.id AND r.revision_no = f.current_revision WHERE d.fact_id = ? LIMIT 50', [$fid]))];
             }
         }
         if ($t['kind'] === 'extract') {
@@ -1471,6 +1488,16 @@ final class AiTaskController
                     $l = Db::one("SELECT l.code, l.decl_name FROM fact_lean l JOIN facts f ON f.id = l.fact_id AND l.revision_no = f.current_revision
                                   WHERE l.fact_id = ? AND l.check_status = 'compiles' AND l.incomplete = 0 ORDER BY l.assumes_json IS NULL DESC, l.id DESC LIMIT 1", [$d['id']]);
                     if ($l) $d['lean'] = ['decl_name' => $l['decl_name'], 'code' => mb_substr((string)$l['code'], 0, 60000)];
+                }
+                unset($d);
+                // A fact may use what a dependency's proof constructs ("the colouring constructed in the proof of fact 1987"): the referee
+                // gets those proofs, or it reports as a gap what it was not shown (fact 2011, 8 December 2026).
+                $rev = Db::one('SELECT statement_html, proof_html FROM fact_revisions WHERE fact_id = ? AND revision_no = ?', [$id, (int)$ctx['fact']['current_revision']]) ?: [];
+                $shown = self::constructionsUsed((string)($rev['statement_html'] ?? ''), (string)($rev['proof_html'] ?? ''));
+                foreach ($ctx['dependencies'] as &$d) {
+                    if (!isset($shown[$d['id']])) continue;
+                    $proof = Db::value('SELECT r.proof_html FROM facts f JOIN fact_revisions r ON r.fact_id = f.id AND r.revision_no = f.current_revision WHERE f.id = ?', [$d['id']]);
+                    if ($proof) $d['proof'] = mb_substr(Sanitizer::toText((string)$proof), 0, 60000);
                 }
                 unset($d);
                 if (!$ctx['dependencies']) $ctx['dependencies_note'] = 'This proof relies on no other fact of the database: judge it on its own, with its definitions and standard facts.';

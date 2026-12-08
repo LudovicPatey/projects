@@ -82,7 +82,7 @@ const ByLine = {
  */
 const CorrectionSection = {
   props: { c: Object, chosen: Array },
-  emits: ['toggle', 'apply', 'undo'],
+  emits: ['toggle', 'apply', 'undo', 'asproof'],
   template: `        <section class="fact-sec repair-sec">
           <h4>{{ c.title }}<span class="count">{{ c.round }}</span><span v-if="c.waits" class="tag amber" :title="c.waits.hint">{{ c.waits.label }}</span><span class="grow"></span><span v-if="c.asked" class="muted small">{{ c.asked }}</span>
             <button v-if="c.applied" class="btn xs" :title="c.variant ? 'Retracts the variants: this fact is not touched, and nothing is deleted' : 'Retracts the new facts and brings this one back: nothing is deleted'" @click="$emit('undo')"><icon name="restore" :size="12"/> Undo</button></h4>
@@ -90,8 +90,9 @@ const CorrectionSection = {
           <div v-if="c.proposals.length" class="proposals">
             <article v-for="x in c.proposals" :key="x.index" class="proposal" :class="{off: !x.accepted}">
               <header><label v-if="c.waitsForMember && x.accepted" class="check choose" :title="c.variant ? 'Add this variant beside the fact' : 'This statement becomes a new fact; you may tick several'"><input type="checkbox" :checked="chosen.includes(x.index)" @change="$emit('toggle', x.index)"><b>Proposal {{ x.index + 1 }}</b></label>
-                <b v-else>Proposal {{ x.index + 1 }}</b><span v-if="x.asProof" class="tag good" title="It states the fact exactly as it is: its proof was added to the fact, with the check as its review">added as another proof</span><span v-else class="tag" :title="x.fromSource ? 'The statement its source states' : 'Another statement that also holds, such as the old one with an extra hypothesis'">{{ x.fromSource ? 'as in the source' : 'variant' }}</span>
-                <span class="grow"></span><span v-if="x.verdict && !x.asProof" class="tag" :class="x.verdict.tone" :title="x.checkedBy ? 'Checked by ' + x.checkedBy : null">{{ x.verdict.label }}</span></header>
+                <b v-else>Proposal {{ x.index + 1 }}</b><span v-if="x.asProof" class="tag good" title="It states the fact as it is: its proof was added to the fact, with the check as its review">added as another proof</span><span v-else class="tag" :title="x.fromSource ? 'The statement its source states' : 'Another statement that also holds, such as the old one with an extra hypothesis'">{{ x.fromSource ? 'as in the source' : 'variant' }}</span>
+                <span class="grow"></span><span v-if="x.verdict && !x.asProof" class="tag" :class="x.verdict.tone" :title="x.checkedBy ? 'Checked by ' + x.checkedBy : null">{{ x.verdict.label }}</span>
+                <button v-if="c.sameAsFact && x.accepted" class="btn xs" :title="c.sameAsFact.hint" @click="$emit('asproof', x.index)">{{ c.sameAsFact.label }}</button></header>
               <math-text v-if="x.title" class="proposal-title" :text="x.title"/>
               <math-text class="proposal-statement" :text="x.statement"/>
               <details v-if="x.why || x.check"><summary>Why</summary><math-text v-if="x.why" class="repair-why" :text="x.why"/><math-text v-if="x.check" class="repair-why" :text="'Check: ' + x.check"/></details>
@@ -530,7 +531,7 @@ export const FactsView = {
         </div>
         <p v-if="cited && !shownRevision" class="fact-note t-info"><icon name="book" :size="13"/><span>Proofs that use this result rely on its source. <template v-if="fact.status === 'accepted'">A member who read the source accepted it.</template><template v-else>Nobody has accepted it yet: read the source, then click <b>Accept</b>. You can also propose a proof below.</template></span></p>
         <section class="fact-sec statement"><h4>Statement</h4><rich-content :html="shown(statementHtml)" :notation="notationMarks" :fact-refs="fact.text_refs"/></section>
-        <correction-section v-if="!shownRevision && correction && !correctionLast" :c="correction" :chosen="chosenIndexes" @toggle="toggleChosen" @apply="applyCorrection" @undo="undoCorrection"/>
+        <correction-section v-if="!shownRevision && correction && !correctionLast" :c="correction" :chosen="chosenIndexes" @toggle="toggleChosen" @apply="applyCorrection" @undo="undoCorrection" @asproof="correctionAsProof"/>
         <section v-if="!shownRevision && relink" class="fact-sec repair-sec">
           <h4>After a correction</h4>
           <p class="repair-state" :class="'t-' + relink.tone"><icon :name="relink.icon" :size="14"/><span><b>{{ relink.head }}.</b> {{ relink.text }}<template v-if="relink.superseded"> It relied on <a :href="factLink(relink.superseded.id)" :title="relink.superseded.label"><math-text :text="relink.superseded.title"/></a>.</template></span></p>
@@ -602,7 +603,7 @@ export const FactsView = {
           <details v-if="oldProofs.length" class="old-proofs"><summary>{{ oldProofs.length }} proof{{ oldProofs.length > 1 ? 's' : '' }} of an earlier statement</summary>
             <article v-for="p in oldProofs" :key="p.id" class="alt-proof old"><header class="row-gap"><span class="tag">r{{ p.revision_no }}</span><by-line :name="p.author_name" :model="p.author_kind === 'agent' ? p.ai_model : null" :user="p.ai_user_name" :ms="p.ai_generation_ms"/></header><rich-content :html="shown(p.body_html)"/></article></details>
         </section>
-        <correction-section v-if="!shownRevision && correction && correctionLast" :c="correction" :chosen="chosenIndexes" @toggle="toggleChosen" @apply="applyCorrection" @undo="undoCorrection"/>
+        <correction-section v-if="!shownRevision && correction && correctionLast" :c="correction" :chosen="chosenIndexes" @toggle="toggleChosen" @apply="applyCorrection" @undo="undoCorrection" @asproof="correctionAsProof"/>
         <section class="fact-sec" v-if="content.intuition_html"><h4>Intuition</h4><rich-content :html="shown(content.intuition_html)" :notation="notationMarks" :fact-refs="fact.text_refs"/></section>
         <template v-if="!shownRevision">
           <section class="fact-sec" v-if="fact.sources.length"><h4>Sources</h4>
@@ -809,6 +810,11 @@ export const FactsView = {
       if (!confirm(variant ? `Add ${n} as variants of this fact? This fact stays as it is, and the facts that rely on it are not touched. You can undo it.`
         : `Replace this fact by ${n}? This fact is retracted as superseded and kept for the record, and each fact that relied on it is checked again by AIs. You can undo it.`)) return;
       const f = await attempt(() => api.post(`api/corrections/${this.correction.id}/apply`, { chosen }), variant ? 'Added: the variants are in the list, linked to this fact' : 'Replaced: the new facts are in the list, and the facts that relied on this one are being checked');
+      if (f) { this.chosen = null; await this.refresh(f); }
+    },
+    async correctionAsProof(i) {
+      if (!confirm(`Proposal ${i + 1} states this fact as it is? Its proof is added to the fact as another proof, with the check as its review; the statement and the facts that rely on it stay as they are. A project owner can withdraw the proof later.`)) return;
+      const f = await attempt(() => api.post(`api/corrections/${this.correction.id}/as-proof`, { proposal: i }), 'Added: the proof is with the fact\'s other proofs, and the statement stays');
       if (f) { this.chosen = null; await this.refresh(f); }
     },
     async undoCorrection() {

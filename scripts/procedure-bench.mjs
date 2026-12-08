@@ -38,7 +38,8 @@ const pid = (await app.call(ann, 'POST', '/api/projects', { title: 'Procedure be
 const key = (await app.call(ann, 'POST', '/api/me/keys', { name: 'bench' })).data.token;
 const bib = new Map();
 for (const s of sample.flatMap((f) => f.sources || [])) {
-  if (s.type !== 'bib' || !s.label || bib.has(s.label)) continue;
+  // A file of the project ("document") is copied as a reference of that name: an extracted fact must keep a source.
+  if (!['bib', 'document'].includes(s.type) || !s.label || bib.has(s.label)) continue;
   const r = await app.call(ann, 'POST', `/api/projects/${pid}/bib`, { fields: { title: s.label, author: s.author?.name || 'Unknown', year: '2000' }, cite_key: `b${bib.size + 1}` });
   bib.set(s.label, r.data.created?.[0]);
 }
@@ -52,7 +53,7 @@ for (const [m, list] of byModel) {
     statement_text: f.statement_text, proof_text: f.proof_text || '', glossary: f.glossary || undefined,
     depends_on: (f.deps || []).filter((d) => wanted.has(d.id)).map((d) => ids.get(d.id) ? String(ids.get(d.id)) : `f${d.id}`),
     external_refs: f.external_refs || undefined,
-    sources: (f.sources || []).filter((s) => s.type === 'bib' && bib.get(s.label)).map((s) => ({ type: 'bib', id: bib.get(s.label), quote: s.quote || '', page: s.page || undefined, covers: s.covers || 'statement' })),
+    sources: (f.sources || []).filter((s) => ['bib', 'document'].includes(s.type) && bib.get(s.label)).map((s) => ({ type: 'bib', id: bib.get(s.label), quote: s.quote || '', page: s.page || undefined, covers: s.covers || 'statement' })),
   })) });
   if (r.status >= 300) { log(`! facts of ${m} refused: ${JSON.stringify(r.data).slice(0, 400)}`); continue; }
   for (const c of r.data.created) ids.set(Number(c.ref.slice(1)), c.id);

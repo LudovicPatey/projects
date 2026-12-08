@@ -1,7 +1,7 @@
 {
  "min_version": "1.0.0",
- "client_version": "1.26.14",
- "fingerprint": "b251f34423c04ff972912513bad94f94e187d9cd68852bb966903dba10781847",
+ "client_version": "1.26.16",
+ "fingerprint": "de0704b4abdaba6230306b659d34993e1ab8ae3a0edcc176d07f884493ae8dc5",
  "routes": [
   "GET /api/ai/procedures AiTaskController::procedures",
   "GET /api/audit/traces AuditController::traces",
@@ -119,7 +119,8 @@
   "AiTaskController::complete": "14649896d16f0ea92e077574c6cc23551b603cc748c2c80b72f835af4af99161",
   "AiTaskController::computeSummary": "a8b57a62535a0c6a88dc28ae65cef5b9402f8f9780a255496fd4957e5d637912",
   "AiTaskController::computers": "43159dc1708fddd5051d6334faca6e59962e405d2450e8ed7096060279a2323b",
-  "AiTaskController::context": "9c27e2bcfbbc376be4496fd3d62ff17cec1728931bdcf85159d67a09281b799b",
+  "AiTaskController::constructionsUsed": "6031a5d5d7c3dc8cee1abfa394a2cf05b800ec5024d4299aa5a48fb5c393ff9e",
+  "AiTaskController::context": "191324eb7bd1be8961c385072a8c745ef9760b522e3005f0c3fe5569b875d889",
   "AiTaskController::conversationBlocked": "f32758b0c318c285be52be714f866a1368c141c814a73ed17274f29767916a6e",
   "AiTaskController::conversationComments": "5e6966d4aa5a5837698eb6f45632134ce5f7512306728fcf630e3e229a582f33",
   "AiTaskController::conversationHash": "edee696dcf4e3013026a75be4b20f37b502f78bc1eed6128113f66a7d8af0276",
@@ -514,8 +515,8 @@
   "Procedures::INSTRUCTIONS": "df53ed8b3ecccc57b93fb07636c30e569da0b50b621fe64a59b65ab08b2f62f2",
   "Procedures::PROBLEM_NOTE": "a0922abd6c63d1ed92b47c48424d7380a00463574519dcf9aa6cd1e27512f3c9",
   "Procedures::REQUEST_NOTE": "24b0a276d5999286c5ee3500049fb549cab02c47210fcc847ff3fd0c652e1b6a",
-  "Procedures::SCHEMAS": "41cb9132d89a3113f9722cf075bd131b31bb13ece5c3569ec80b53d1be23203b",
-  "Procedures::apply": "34bd79440ed5e8767956fe69cb7180bf87620faa1e471c36c77de316ff781330",
+  "Procedures::SCHEMAS": "b372478bf01afeca4bd8bd1559d72c6f1c43d902f46a00a2416896d1f0eaaa62",
+  "Procedures::apply": "cf9a486a681f4f3dee446f67cd231527e13bd051a0fe23b4bac859b19705473d",
   "Procedures::capabilities": "0cd0fd2bbacd82074d877b676192b2e11c0b127be10e089ebd2c1de62a47729e",
   "Procedures::defs": "800e4000b5cc4c5be78c1f37fed80242eae7b84bb587631327eb291d7222feb7",
   "Procedures::derived": "c5ce881403c9553b870575065a4cfd444e258f769660801af738f7e22aa9ced3",
@@ -678,7 +679,7 @@
   "StatementFix::ROUNDS": "f6cc850e045d52bb02de323c143468561810ec8efd5088c766050b87113f6f87",
   "StatementFix::afterGap": "5b0ec107cde6633e0aa9eddee18bfaf202842de447a87c431a981f45f0de11d5",
   "StatementFix::apply": "addd86bf5c88c2f67f5fd939751d3563a1361cd2fd9b133f3ef95176e153993e",
-  "StatementFix::applyChecks": "20681f6f59168ae31cd7d68283e4f339cbee8b8617e6e83f12db31f3b955938e",
+  "StatementFix::applyChecks": "bfba84b3b13ea92ab1d4b23332527abca756747363407384cd3a07608cc84a04",
   "StatementFix::applyRevisions": "3e98582805d166931d3b82e06dc7d8da67ae1bd49cc394272e860247b78685da",
   "StatementFix::ask": "0ae68f75b10c17076900ad7449e79c7b8537627fe05e4ce2d850960ad8ec7ef1",
   "StatementFix::autoDecide": "5ea2682e81d5bac94b61eb6f3414045dc7924dcc9751b7aafe289386c8ea484a",
@@ -693,7 +694,7 @@
   "StatementFix::pendingStep": "76a522caf9ff9ca1bc3c55c8d69e03615dfacd8ebab405909fe552a68a050196",
   "StatementFix::proved": "81017ae943c96dfa8bc9ae26e14c42680d0f69d9dd77a45e6dfffc538a94d6cf",
   "StatementFix::queue": "836bd4159cef85d377f83768a7a65268fed88add4a1b299fd7216c0d67fefee6",
-  "StatementFix::sameAsProofs": "8586b26c5a4bba9d760b7da66fee9c5c3070bbcb92074895a3ae3863498cb7b8",
+  "StatementFix::sameAsProofs": "10f087ab160042a6470695c6845f9e6d9ed38dc7abfb5b8b989a574ec234bbae",
   "StatementFix::sameStatement": "4f08876f3c6d00b4a0d278e2ced8068baa9caa552f98e7e18448b57791815b8f",
   "StatementFix::startVariant": "93251415143e4e64c0c975fdd2b553fbbff211c7fed5996505e1aec8640a31a5",
   "StatementFix::unblocks": "8c7392f4908c8d3b46c0895122410d1dadb5b72fc1213c7911abfd5009aed93d",
@@ -2809,6 +2810,40 @@
    "changed": [
     "AiTaskController::trace",
     "+AiTaskController::withoutPersonal"
+   ]
+  },
+  {
+   "date": "2026-12-08",
+   "decision": "compatible",
+   "client_version": "1.26.16",
+   "min_version": "1.0.0",
+   "note": "A new route for members (corrections as-proof); fix_check answers may add same_as_fact, read as false when missing; review tasks may give a dependency's proof. Older clients send what they did and keep working.",
+   "changed": [
+    "AiTaskController::context",
+    "Procedures::SCHEMAS",
+    "StatementFix::applyChecks",
+    "StatementFix::sameAsProofs",
+    "+AiTaskController::constructionsUsed"
+   ]
+  },
+  {
+   "date": "2026-12-08",
+   "decision": "compatible",
+   "client_version": "1.26.16",
+   "min_version": "1.0.0",
+   "note": "fix_check answers without same_as_fact, from a client's copy of the older recipe, are read with same_as_fact false.",
+   "changed": [
+    "Procedures::apply"
+   ]
+  },
+  {
+   "date": "2026-12-08",
+   "decision": "compatible",
+   "client_version": "1.26.16",
+   "min_version": "1.0.0",
+   "note": "proof_review context adds an optional proof to some dependencies and its recipe text changed; older clients pass the context and recipe through unchanged",
+   "changed": [
+    "AiTaskController::context"
    ]
   }
  ]

@@ -210,8 +210,12 @@ Another AI wrote them, from papers or its own work, so assume nothing. First rea
 symbols, from the fact itself and from the project notation. A term defined there is not a gap; a term used but defined nowhere, nor
 standard, is one. An empty list of "dependencies" means the proof relies only on standard facts. Check the statement and every step of the proof, relative to its
 "dependencies": assume that each dependency holds as stated, including a "cited" one, a result of another work that people check
-against its source, and check that the proof uses each one as stated. Do not search the web: a proof may rely only on its dependencies
-and on standard facts. If it uses a result of another work that is not among its dependencies, report a gap that names it.
+against its source, and check that the proof uses each one as stated. A dependency comes with its "proof" when the fact uses something
+that proof constructs or defines: read it for that construction, as part of the dependency, and assume what that proof shows about it;
+that proof is not under review. Do not search the web: a proof may rely only on its dependencies, on standard facts, and on the results
+of other works in the fact's "outside_refs". The platform follows each of those: it becomes a cited result that people check against its
+source. Assume such a result says what the proof quotes, check that the proof uses it that way, and name it in "explanation": it is not a
+gap. If it uses a result of another work that is in neither list, report a gap that names it.
 A proof that only says the source proves it, or "follows at once from Lemma 3.1", is correct when the dependencies it names give the
 result at once; otherwise it is a gap.
 "sources" quotes the passages the fact was taken from. Compare the statement's base theory, axioms and hypotheses with them: when the statement
@@ -219,7 +223,7 @@ names another theory or set of axioms than the quote (ZFC where it says ZF, a st
 quote does not, say so first in "explanation", quoting both. Then the verdict is "correct" only if the proof holds for the statement as
 written: a proof that uses more than the stated theory, axioms or hypotheses provide (the axiom of choice under ZF, say) is a gap.
 Answer in "reviews", one entry per fact with its "fact_id". "verdict": "correct" only if you checked the entire proof and found no
-error or gap; "gap" if a step is unjustified or uses a result that is not among its dependencies; "incorrect" if a step or the statement
+error or gap; "gap" if a step is unjustified or uses a result that is neither a dependency nor in "outside_refs"; "incorrect" if a step or the statement
 is false, with a counterexample if you can. In "explanation", name the exact location of each issue; for "correct", say what you checked.
 Do not repair the proofs. Leave out a fact you could not check carefully, rather than guess.
 TXT,
@@ -308,8 +312,11 @@ Answer in "checks", one entry per proposal, with the "correction_id", the "propo
 - "incorrect" if the statement is not what the source states, changes more than it should, or is false.
 When an item's "mode" is "gap", no member asked: a repair ended on a gap no AI could fix, and the proposals correct the statement. Then
 "correct" means the statement is true, is a natural correction of the fact (as close to it as the proof allows, not an unrelated or
-trivial weakening), and its proof is complete. A proposal stating the fact exactly as it stands is judged as a proof of the fact:
+trivial weakening), and its proof is complete. A proposal stating the fact as it stands is judged as a proof of the fact:
 "correct" if its proof is complete, and it is then added to the fact as another proof.
+"same_as_fact" is true when a proposal states the same result as the fact: the same hypotheses and the same conclusion, only worded
+differently or made more precise (a definition named, a quantifier spelled out). It is then such a proof, not a correction, and the
+statement stays. It is false for any change of meaning, however small.
 When there are no proposals (the AI answered that the statement is right as it is), give one entry with "proposal": null: "correct" if
 you agree, "incorrect" if the request is right and the statement must be corrected.
 In "explanation", name the exact place of each issue, or what you checked against the source. Do not write a correction yourself.
@@ -481,7 +488,7 @@ TXT,
         'source_check_batch' => ["type" => 'object', "additionalProperties" => false, "required" => ['summary', 'checks'], "properties" => ["summary" => ["type" => 'string'], "checks" => ["type" => 'array', "items" => ["type" => 'object', "additionalProperties" => false, "required" => ['fact_id', 'verdict', 'where', 'explanation', 'doubt', 'stated', 'stated_title', 'quote', 'bridge'], "properties" => ["fact_id" => ["type" => 'integer'], "doubt" => ["type" => 'string'], "verdict" => ["type" => 'string', "enum" => ['confirmed', 'derived', 'differs', 'not_found', 'secondhand', 'unreadable']], "where" => ["type" => 'string'], "explanation" => ["type" => 'string'], "stated" => ["type" => 'string'], "stated_title" => ["type" => 'string'], "quote" => ["type" => 'string'], "bridge" => ["type" => 'string']]]]]],
         'rewrite_check' => ["type" => 'object', "additionalProperties" => false, "required" => ['summary', 'checks'], "properties" => ["summary" => ["type" => 'string'], "checks" => ["type" => 'array', "items" => ["type" => 'object', "additionalProperties" => false, "required" => ['rewrite_id', 'verdict', 'note'], "properties" => ["rewrite_id" => ["type" => 'integer'], "verdict" => ["type" => 'string', "enum" => ['faithful', 'unfaithful']], "note" => ["type" => 'string']]]]]],
         'statement_fix' => ["type" => 'object', "additionalProperties" => false, "required" => ['summary', 'corrections'], "properties" => ["summary" => ["type" => 'string'], "corrections" => ["type" => 'array', "items" => ["type" => 'object', "additionalProperties" => false, "required" => ['correction_id', 'outcome', 'proposals', 'explanation'], "properties" => ["correction_id" => ["type" => 'integer'], "outcome" => ["type" => 'string', "enum" => ['corrected', 'keep', 'impossible']], "proposals" => ["type" => 'array', "items" => ["type" => 'object', "additionalProperties" => false, "required" => ['title', 'statement', 'proof', 'from_source', 'why'], "properties" => ["title" => ["type" => 'string'], "statement" => ["type" => 'string'], "proof" => ["type" => 'string'], "from_source" => ["type" => 'boolean'], "why" => ["type" => 'string']]]], "explanation" => ["type" => 'string']]]]]],
-        'fix_check' => ["type" => 'object', "additionalProperties" => false, "required" => ['summary', 'checks'], "properties" => ["summary" => ["type" => 'string'], "checks" => ["type" => 'array', "items" => ["type" => 'object', "additionalProperties" => false, "required" => ['correction_id', 'proposal', 'verdict', 'explanation'], "properties" => ["correction_id" => ["type" => 'integer'], "proposal" => ["type" => ['integer', 'null']], "verdict" => ["type" => 'string', "enum" => ['correct', 'gap', 'incorrect']], "explanation" => ["type" => 'string']]]]]],
+        'fix_check' => ["type" => 'object', "additionalProperties" => false, "required" => ['summary', 'checks'], "properties" => ["summary" => ["type" => 'string'], "checks" => ["type" => 'array', "items" => ["type" => 'object', "additionalProperties" => false, "required" => ['correction_id', 'proposal', 'verdict', 'same_as_fact', 'explanation'], "properties" => ["correction_id" => ["type" => 'integer'], "proposal" => ["type" => ['integer', 'null']], "verdict" => ["type" => 'string', "enum" => ['correct', 'gap', 'incorrect']], "same_as_fact" => ["type" => 'boolean'], "explanation" => ["type" => 'string']]]]]],
         'relink' => ["type" => 'object', "additionalProperties" => false, "required" => ['summary', 'relinks'], "properties" => ["summary" => ["type" => 'string'], "relinks" => ["type" => 'array', "items" => ["type" => 'object', "additionalProperties" => false, "required" => ['relink_id', 'outcome', 'new_fact_id', 'explanation'], "properties" => ["relink_id" => ["type" => 'integer'], "outcome" => ["type" => 'string', "enum" => ['use', 'needs_old']], "new_fact_id" => ["type" => ['integer', 'null']], "explanation" => ["type" => 'string']]]]]],
         'relink_check' => ["type" => 'object', "additionalProperties" => false, "required" => ['summary', 'checks'], "properties" => ["summary" => ["type" => 'string'], "checks" => ["type" => 'array', "items" => ["type" => 'object', "additionalProperties" => false, "required" => ['relink_id', 'verdict', 'explanation'], "properties" => ["relink_id" => ["type" => 'integer'], "verdict" => ["type" => 'string', "enum" => ['correct', 'incorrect']], "explanation" => ["type" => 'string']]]]]],
         'proof_repair' => ["type" => 'object', "additionalProperties" => false, "required" => ['summary', 'repairs'], "properties" => ["summary" => ["type" => 'string'], "repairs" => ["type" => 'array', "items" => ["type" => 'object', "additionalProperties" => false, "required" => ['repair_id', 'outcome', 'proof', 'explanation', 'counterexample'], "properties" => ["repair_id" => ["type" => 'integer'], "outcome" => ["type" => 'string', "enum" => ['repaired', 'review_wrong', 'real_gap', 'false_statement']], "proof" => ["type" => ['string', 'null']], "explanation" => ["type" => 'string'],
@@ -620,6 +627,11 @@ TXT,
         if ($v === 'consolidate_notation' && is_array($answer) && is_array($answer['decisions'] ?? null)) {
             foreach ($answer['decisions'] as &$d) if (is_array($d)) { $d['classes'] ??= []; if (!array_key_exists('class', $d)) $d['class'] = null; }
             unset($d);
+        }
+        // A check written to the recipe of before "same_as_fact" (a client's copy of it): the proposal is not read as the fact itself.
+        if ($v === 'fix_check' && is_array($answer) && is_array($answer['checks'] ?? null)) {
+            foreach ($answer['checks'] as &$c) if (is_array($c)) $c['same_as_fact'] ??= false;
+            unset($c);
         }
         // Answers to the recipes of before the problem reports: none reported.
         if (is_array($answer)) $answer['platform_problems'] ??= [];

@@ -50,6 +50,7 @@ import tempfile
 import threading
 import time
 import traceback
+import types
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -57,7 +58,7 @@ import webbrowser
 import zipfile
 import zlib
 
-VERSION = "1.26.15"
+VERSION = "1.26.16"
 # The oldest desktop app this engine runs in. Raise it, with the app's version, only when the app itself must change (main.js,
 # engine.js, or a module the packaged build lacks): its users then get the full installer instead of an engine update.
 MIN_SHELL_VERSION = "1.26.0"
@@ -1471,7 +1472,7 @@ def kill_live_trees():
 atexit.register(kill_live_trees)
 
 
-def run_tree(cmd, input=None, timeout=None, **kw):
+def run_tree(cmd, input=None, timeout=None, procs=None, **kw):
     """subprocess.run with captured output, for an AI: the command runs in its own process group, and at the time limit the whole
     group is stopped, then TimeoutExpired is raised. Without that, the call waited for grandchildren that still held its output."""
     if os.name == "nt":
@@ -1482,6 +1483,8 @@ def run_tree(cmd, input=None, timeout=None, **kw):
     began, out, err, outcome = time.time(), None, None, "finished"
     p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **kw)
     LIVE_TREES.add(p)
+    if procs is not None:
+        procs.add(p)  # the caller can stop it: a proof search stopped now
     try:
         try:
             out, err = p.communicate(input, timeout=timeout)
@@ -1499,6 +1502,8 @@ def run_tree(cmd, input=None, timeout=None, **kw):
             raise
     finally:
         LIVE_TREES.discard(p)
+        if procs is not None:
+            procs.discard(p)
         trace("process", cmd=cmd, cwd=kw.get("cwd"), timeout=timeout, environment=sorted(kw.get("env") or {}), input=input, pid=p.pid,
               outcome=outcome, returncode=p.poll(), stdout=out, stderr=err, seconds=round(time.time() - began, 3))
         for f in (p.stdin, p.stdout, p.stderr):
@@ -1860,10 +1865,14 @@ and from the project notation. A term defined there is not a gap; a term used bu
 An empty list of "dependencies" means the proof relies only on standard facts ("dependencies_note" says so).
 Check the statement and every step of the proof, relative to its "dependencies":
 assume that each dependency holds as stated, including a "cited" one, a result of another work that people check against its source,
-and check that the proof uses each one as stated. Do not search the web: the proof may rely only on its dependencies and on standard facts.
-If it uses a result of another work that is not among its dependencies, report a gap that names it.
+and check that the proof uses each one as stated. A dependency comes with its "proof" when the fact uses something that proof constructs
+or defines: read it for that construction, as part of the dependency; that proof is not under review.
+Do not search the web: the proof may rely only on its dependencies, on standard facts, and on the results of other works in "outside_refs"
+of "fact". The platform follows each of those: it becomes a cited result that people check against its source. Assume such a result says
+what the proof quotes, check that the proof uses it that way, and name it in "explanation": it is not a gap.
+If it uses a result of another work that is in neither list, report a gap that names it.
 Use "correct" only if you checked the entire proof and found no error or gap. Use "gap" if a step is unjustified or uses a result
-that is not among its dependencies. Use "incorrect" if a step or the statement is false, and give a counterexample if you can.
+that is neither a dependency nor in "outside_refs". Use "incorrect" if a step or the statement is false, and give a counterexample if you can.
 In "explanation", name the exact location of each issue. For "correct", say what you checked. Do not repair the proof.""",
     "lean": """TASK: formalize the fact in "fact" in task.json as one complete Lean 4 file using Mathlib, for Lean v4.36.0.
 State the theorem faithfully: do not weaken it, add hypotheses or change its meaning. If it has several parts, prove all of them.
@@ -4785,9 +4794,12 @@ class DanusRun:
         while time.time() < end and not self.wants_stop():
             time.sleep(min(1, max(0.05, end - time.time())))
 
-    def start(self, raw, background=True):
+    def start(self, raw, background=True, engine=None):
+        """`engine`: "danus" from the `danus run` command; otherwise the member's choice on the page, the native prover by default."""
         if self.alive():
             raise Stop("A proof search is already in progress.")
+        if (engine or proof_engine()) == "native":
+            return self.start_native(raw, background)
         if not DanusManager().state().get("ready"):
             raise Stop("Set up proving first.")
         api, _ = connect()
@@ -4857,13 +4869,225 @@ class DanusRun:
             if s.get("question_id"):
                 body.update(source_type="question", source_id=s["question_id"])
             task_id = api.post(f"/api/projects/{s['project_id']}/ai/tasks", body)["id"]
-        name = f"{platform.node() or 'computer'} (danus)"
+        name = f"{platform.node() or 'computer'} ({'prover' if s.get('prover') == 'native' else 'danus'})"
         task = api.post("/api/ai/tasks/claim", {"kinds": ["derive"], "client_name": name, "ai_model": s["model"], "project_id": s["project_id"], "task_id": task_id}).get("task")
         if not task:
             raise RuntimeError("This request has already been taken by another client.")
         return self.write(task_id=task["id"], lease=task["lease"], context=task["context"], prompt=task.get("prompt_text") or s.get("prompt") or "", source_type=task.get("source_type"), source_id=task.get("source_id"))
 
+    def start_native(self, raw, background=True):
+        """A run of the native prover (docs/PROVER.md): no Danus, no isolated machine. The agents are sessions of Claude or Codex on this
+        computer, with the platform's facts as their only tools."""
+        api, _ = connect()
+        run = clean_run(raw)
+        engine = danus_engine()
+        provider = "claude" if engine == "claude" else "codex"
+        if not shutil.which(provider):
+            raise Stop(f"Install {'Claude' if provider == 'claude' else 'ChatGPT (Codex)'} on the Accounts page first.")
+        if not tool_signed_in(provider) and not (provider == "claude" and claude_api_only()):
+            raise Stop(f"Sign in to {'Claude' if provider == 'claude' else 'ChatGPT'} on the Accounts page first.")
+        if not prover_accepted(provider):
+            if raw.get("accept") is not True:
+                raise Stop(f"Proving with {'Claude' if provider == 'claude' else 'ChatGPT'} directly on {here()} must be accepted.")
+            accept_prover(provider)
+        if provider == "claude":
+            model = str(raw.get("model") or load_prefs().get("danus_claude_model") or MODEL_AUTO["claude"]["derive"])
+            if not MODEL_NAME.fullmatch(model) or not model_fits("claude", model):
+                raise Stop("Choose a Claude model for this proof search.")
+            if not run["minutes"]:
+                raise Stop("Claude does not report its usage to the client, so a proof search with Claude needs a time limit.")
+        else:
+            model = str(raw.get("model") or load_prefs().get("danus_model") or codex_fallback(True))
+        run.update(engine=engine, prover="native")
+        problem = billing_problem(provider, load_limits())
+        if problem:
+            raise Stop(problem)
+        block = danus_block(run)
+        if block and run["on_limit"] == "stop":
+            raise Stop(f"The proof search cannot start now. {block[0]} Choose higher limits, or wait and continue after the reset.")
+        try:
+            self.flag.unlink()
+        except OSError:
+            pass
+        self.path.write_text(json.dumps({"status": "starting"}), encoding="utf-8")
+        self.write(status="starting", **run, model=model, started_at=time.time(), active_seconds=0, facts=[], stop_reason=None, error=None, lease=None, project_name=None,
+                   retry_at=None, launched=False, finishing_since=None, campaign_id=None, activity=[], agents={})
+        if background:
+            threading.Thread(target=self.execute, args=(api,), daemon=True).start()
+        else:
+            self.execute(api)
+
+    def step(self, kind, text, role):
+        """One line of what the run did, as the platform shows it (run-progress.js)."""
+        with self.lock:
+            self.write(activity=((self.read().get("activity") or []) + [{"kind": kind, "text": str(text)[:300], "role": role, "at": round(time.time())}])[-DANUS_STEPS:])
+
+    def agent(self, n, **kw):
+        with self.lock:
+            agents = self.read().get("agents") or {}
+            agents[str(n)] = {**agents.get(str(n), {}), **kw}
+            self.write(agents=agents)
+
+    def execute_native(self, api):
+        """The native prover's run: workers take rounds of the project's campaign until the time, a limit or a stop. Each round is a
+        session with the platform's facts as its tools; rounds in progress finish when the time is up (or stop at once when asked)."""
+        beat = threading.Event()
+        reason, final_status = "your request", "stopped"
+        procs = set()
+        state = {"stop": None, "time_up": False}
+        minute = int(os.environ.get("OQ_DANUS_MINUTE") or 60)
+        poll = float(os.environ.get("OQ_DANUS_POLL") or 20)
+
+        def ended():
+            return self.wants_stop() or state["stop"] is not None or state["time_up"]
+
+        threads = []
+        try:
+            s = self.task(api, self.read())
+            qid = danus_question(s)
+            c = api.post(f"/api/projects/{s['project_id']}/prover/campaigns", {"question_id": qid, "goal": s.get("prompt") or ""})
+            s = self.write(campaign_id=c["id"], project_name=f"campaign {c['id']}")
+            provider = "claude" if s["engine"] == "claude" else "codex"
+            others = [p for p in ("claude", "codex") if p != provider and shutil.which(p) and tool_signed_in(p)]
+            verifier = others[0] if others else provider
+            round_minutes = int(os.environ.get("OQ_PROVER_ROUND_MINUTES") or 30)
+            opts = types.SimpleNamespace(
+                provider=provider, model=s["model"], model_used=known_model(provider, s["model"]) or s["model"], verifier=verifier,
+                verifier_model=chosen_model(verifier, "review") if verifier != provider else s["model"], workers=s["workers"], lead=False, once=False,
+                round_seconds=max(1, min(round_minutes, s["minutes"] or round_minutes)) * minute, lead_seconds=60 * minute,
+                wait_poll=float(os.environ.get("OQ_PROVER_POLL") or 20), lead_beat=float(os.environ.get("OQ_PROVER_BEAT") or 900), verify_timeout=1800,
+                should_stop=ended, procs=procs, on_fact=lambda fid: self.write(facts=sorted(set((self.read().get("facts") or []) + [int(fid)]))))
+            if not opts.model_used or opts.model_used in MODEL_ALIASES:
+                # Facts record the exact model: one tiny request tells which model the alias stands for today.
+                with ai_folder("oq-probe-") as tmp:
+                    _, used, _ = run_ai(provider, "Answer with the word ok.", strict({"ok": {"type": "string"}}), pathlib.Path(os.path.realpath(tmp)), s["model"], False, 300)
+                remember_alias(s["model"], used)
+                opts.model_used = used or s["model"]
+            if opts.model_used != s["model"]:
+                s = self.write(model=opts.model_used)
+            say(f"Campaign {c['id']}: {opts.workers} agent(s) on {provider} ({opts.model}), verified on {verifier} ({opts.verifier_model or 'default model'}).")
+
+            def worker(n):
+                while not ended():
+                    block = danus_block(self.read())
+                    if block:
+                        self.agent(n, state="idle")
+                        if self.read().get("on_limit") == "stop":
+                            state["stop"] = state["stop"] or block[0]
+                            return
+                        time.sleep(min(60, poll))
+                        continue
+                    try:
+                        got = api.post(f"/api/prover/campaigns/{c['id']}/rounds", {"engine": provider, "ai_model": opts.model_used, "client_name": f"{platform.node() or 'computer'} (prover)", "offer_lead": False})
+                    except ApiError as e:
+                        state["stop"] = state["stop"] or f"the platform refused a round: {e}"
+                        return
+                    r, camp = got["round"], got["campaign"]
+                    role = "lead" if r["kind"] == "lead" else f"agent {n}"
+                    what = "the lead's plan" if r["kind"] == "lead" else f"lane {r['lane'] + 1}" + (f": {r['lane_task']['title']}" if r.get("lane_task") else "")
+                    self.agent(n, state="running", round=(self.read().get("agents") or {}).get(str(n), {}).get("round", 0) + 1, error=None)
+                    self.step("text", f"Round {r['id']}: {what}", role)
+                    try:
+                        seconds, said = prover_round(api, camp, r, opts)
+                        api.post(f"/api/prover/rounds/{r['id']}/finish", {"seconds": seconds, "summary": said})
+                        self.step("done", f"Round {r['id']} done in {seconds // 60} min. {said}", role)
+                        self.agent(n, state="idle")
+                    except LimitReached as e:
+                        Ledger().block(str(e), e.until or time.time() + 1800, provider)
+                        self.safe_round_end(api, r, str(e))
+                        self.agent(n, state="idle")
+                    except Exception as e:  # noqa: BLE001 - a failed round is recorded, and the agent goes on
+                        self.safe_round_end(api, r, f"{type(e).__name__}: {e}")
+                        self.step("error", f"Round {r['id']} failed: {str(e)[:250]}", role)
+                        self.agent(n, state="error", error=str(e)[:300])
+                        if not ended():
+                            time.sleep(min(60, poll))
+
+            def heartbeat():
+                while not beat.wait(20):
+                    if self.read().get("status") in self.ACTIVE:
+                        self.write()
+
+            threading.Thread(target=heartbeat, daemon=True).start()
+            self.write(status="running", launched=True)
+            for i in range(s["workers"]):
+                t = threading.Thread(target=worker, args=(i + 1,), daemon=True)
+                t.start()
+                threads.append(t)
+                time.sleep(float(os.environ.get("OQ_PROVER_STAGGER") or 2))  # the first one takes the lead round
+            last = time.time()
+            failures = 0
+            while any(t.is_alive() for t in threads):
+                self.pause(poll)
+                s = self.read()
+                if self.wants_stop():
+                    reason = "your request"
+                    for p in list(procs):
+                        kill_tree(p)  # Stop now: the rounds in progress stop too
+                    break
+                block = danus_block(s)
+                now = time.time()
+                if block:
+                    if s.get("status") != "waiting":
+                        self.step("text", f"Waiting: {block[0]}", "run")
+                    s = self.write(status="waiting", wait_reason=block[0], retry_at=block[1])
+                else:
+                    s = self.write(status="finishing" if state["time_up"] else "running", wait_reason=None, retry_at=None,
+                                   active_seconds=round(s.get("active_seconds", 0) + now - last, 1))
+                last = now
+                if s.get("minutes") and s.get("active_seconds", 0) >= s["minutes"] * minute and not state["time_up"]:
+                    state["time_up"] = True
+                    reason = f"the time limit of {s['minutes']} minutes"
+                    if s.get("finish_round", True):
+                        self.write(status="finishing", finishing_since=s.get("active_seconds", 0))
+                        say(f"{time.strftime('%H:%M:%S')}  Time is up: each agent finishes the round it is in.")
+                    else:
+                        for p in list(procs):
+                            kill_tree(p)
+                agents = list((self.read().get("agents") or {}).values())
+                failures = failures + 1 if agents and len(agents) == s["workers"] and all(a.get("state") == "error" for a in agents) else 0
+                if failures >= 3:
+                    raise RuntimeError(f"Every agent stopped on errors: {agents[0].get('error') or 'an error'}")
+                if not self.keep_lease(api, s, prover_progress(s)):
+                    reason, final_status = "a cancellation on the platform", "cancelled"
+                    state["stop"] = reason
+                    for p in list(procs):
+                        kill_tree(p)
+                    break
+            if state["stop"] and final_status != "cancelled":
+                reason = state["stop"]
+        except Stop as e:
+            reason, final_status = str(e), "failed"
+        except (RuntimeError, ApiError, OSError, ValueError, KeyError, TypeError) as e:
+            reason, final_status = str(e)[:500], "failed"
+        finally:
+            state["stop"] = state["stop"] or reason
+            self.write(status="stopping")
+            for p in list(procs):
+                kill_tree(p)
+            for t in threads:
+                t.join(30)
+            try:
+                if final_status != "cancelled" and self.read().get("lease"):
+                    self.keep_lease(api, self.read(), prover_progress({**self.read(), "status": final_status, "stop_reason": reason}))
+                self.finish(api, reason, final_status)
+            except (ApiError, OSError) as e:
+                self.write(status="failed", stop_reason=str(e)[:300], finished_at=time.time())
+            beat.set()
+            try:
+                self.flag.unlink()
+            except OSError:
+                pass
+
+    def safe_round_end(self, api, r, error):
+        try:
+            api.post(f"/api/prover/rounds/{r['id']}/finish", {"error": error[:900] or "failed"})
+        except ApiError:
+            pass
+
     def execute(self, api):
+        if self.read().get("prover") == "native":
+            return self.execute_native(api)
         beat = threading.Event()
 
         def alive():
@@ -5448,6 +5672,30 @@ def danus_progress(run, statuses):
             "steps": (run.get("activity") or [])[-DANUS_STEPS:], "at": round(time.time())}
 
 
+def prover_progress(run):
+    """Where a run of the native prover stands, in the form of danus_progress: each agent with its round, its facts, its latest steps."""
+    claude = run.get("engine") == "claude"
+    agents = [{"name": f"Agent {n}", "state": str(a.get("state") or "")[:20], "round": int(a.get("round") or 0), "error": str(a.get("error") or "")[:300] or None}
+              for n, a in sorted((run.get("agents") or {}).items(), key=lambda x: int(x[0]))]
+    return {"state": run.get("status"), "reason": run.get("wait_reason") or run.get("stop_reason"), "retry_at": run.get("retry_at"),
+            "active_seconds": round(float(run.get("active_seconds") or 0)), "facts": len(run.get("facts") or []), "engine": run.get("engine"), "prover": "native",
+            "campaign_id": run.get("campaign_id"), "billing": ("api" if claude_api_now() else "subscription") if claude else None, "agents": agents[:8],
+            "steps": (run.get("activity") or [])[-DANUS_STEPS:], "at": round(time.time())}
+
+
+def proof_engine():
+    """The proof search the Prove new facts page runs: the native prover (docs/PROVER.md), or Danus when the member chose it."""
+    return "danus" if load_prefs().get("proof_engine") == "danus" else "native"
+
+
+def prover_accepted(provider):
+    return bool((load_prefs().get("prover_accepted") or {}).get(provider))
+
+
+def accept_prover(provider):
+    save_prefs(prover_accepted={**(load_prefs().get("prover_accepted") or {}), provider: round(time.time())})
+
+
 def danus_agents_failed(statuses):
     """The error that stopped every agent, from their .status.json files, or None while one of them can still work."""
     states = []
@@ -5854,6 +6102,8 @@ class ProverToolbox:
                                                                            "glossary": glossary or {}, "ai_model": self.opts.model_used,
                                                                            "verifier": {"model": model, "report": answer.get("report") or "", "seconds": seconds}})
         self.refresh(force=True)
+        if getattr(self.opts, "on_fact", None):
+            self.opts.on_fact(r["id"])
         return {"accepted": True, "fact_id": r["id"], "label": r["label"]}
 
     def tool_fact_verify(self, id):
@@ -6036,12 +6286,15 @@ def prover_round(api, campaign, round_, opts):
             env = {**safe_env(opts.provider, paid), "MCP_TOOL_TIMEOUT": "7200000", "MCP_TIMEOUT": "60000"}
             role = PROVER_LEAD_SESSION.format(minutes=round(limit / 60), lanes=max(2, opts.workers * 2), rules=PROVER_RULES, strategy=PROVER_STRATEGY) if session else PROVER_WORKER.format(rules=PROVER_RULES)
             prompt = f"{SAFETY}\n\n{role}\n\nRead PROBLEM.md in the current folder to begin."
+            if opts.provider == "codex" and (os.name == "nt" or "codex" in INLINE_INPUT):
+                # Codex's Windows sandbox could not read its own folder (7 December 2026): the problem comes in the prompt.
+                prompt = f"{SAFETY}\n\n{role}\n\nThe problem, as PROBLEM.md would give it:\n\n{(workdir / 'PROBLEM.md').read_text(encoding='utf-8')}"
             said, active = "", 0.0
             while True:
                 left = box.deadline - time.time()
                 began = time.time()
                 try:
-                    p = run_tree(cmd, input=prompt, text=True, encoding="utf-8", errors="replace", cwd=str(workdir), env=env, timeout=max(30, left))
+                    p = run_tree(cmd, input=prompt, text=True, encoding="utf-8", errors="replace", cwd=str(workdir), env=env, timeout=max(30, left), procs=getattr(opts, "procs", None))
                     out = p.stdout
                     active += time.time() - began
                     Ledger().add(seconds=time.time() - began, tokens=count_tokens(opts.provider, out))
@@ -6414,7 +6667,7 @@ class Service:
         procedures = [{**x, "on": procedure_on(limits, x["id"]), "default_on": x["id"] in PROCEDURES_ON} for x in new_procedures(cfg.get("url"))] if cfg.get("url") else []
         return {"procedures": procedures, "lean": lean_public(), "models": models_public(), "backup": backup_public(projects), "update": read_update(), "danus_run": DanusRun().public(), "version": VERSION, "connected": bool(cfg.get("key")) and not error, "url": cfg.get("url", ""), "error": error, "projects": projects, "tools": tools, "provider": provider,
                 "running": self.running(), "stopping": self.running() and self.stop_flag.is_set(), "allowed": allowed, "reason": reason, "retry_at": retry, "limits": limits, "day": day, "windows": windows, "claude_api": claude_api_public(limits), "debug": debug_public(),
-                "current": dict(NOW) if NOW and self.running() else None, "recent": list(RECENT)[-12:][::-1], "log": list(self.log)[-60:], "jobs": self.jobs, "danus": {**dm.state(), "engine": danus_engine(), "claude_accepted": danus_claude_accepted(), "claude_ready": danus_claude_ready(), "claude_token": read_claude_token() is not None, "api_only": claude_api_only(limits), "mode": danus_mode(), "can_native": native_possible(), "here": here(), "isolated_installed": sys.platform == "darwin" and danus_mode() == "native" and LimaVm().exists(), "unavailable": dm.unavailable_reason()}}
+                "current": dict(NOW) if NOW and self.running() else None, "recent": list(RECENT)[-12:][::-1], "log": list(self.log)[-60:], "jobs": self.jobs, "danus": {**dm.state(), "engine": danus_engine(), "prover": proof_engine(), "prover_accepted": load_prefs().get("prover_accepted") or {}, "claude_accepted": danus_claude_accepted(), "claude_ready": danus_claude_ready(), "claude_token": read_claude_token() is not None, "api_only": claude_api_only(limits), "mode": danus_mode(), "can_native": native_possible(), "here": here(), "isolated_installed": sys.platform == "darwin" and danus_mode() == "native" and LimaVm().exists(), "unavailable": dm.unavailable_reason()}}
 
 
 def load_prefs():
@@ -6599,6 +6852,18 @@ def make_handler(service, token, port):
                     return {"ok": True, "restarting": True, "version": version, "reopen": is_packaged() and not read_update()["restarts"]}
             elif path == "/api/update/auto":
                 save_prefs(auto_update=b.get("on") is True)
+            elif path == "/api/prover/choice":
+                # The proof search of the Prove new facts page, and its AI. The native prover needs no installation.
+                if DanusRun().alive():
+                    raise Stop("Stop the proof search first.")
+                if b.get("proof_engine") is not None:
+                    if b["proof_engine"] not in ("native", "danus"):
+                        raise Stop("Choose the platform's prover or Danus.")
+                    save_prefs(proof_engine=b["proof_engine"])
+                if b.get("engine") is not None:
+                    if b["engine"] not in ("chatgpt", "claude"):
+                        raise Stop("Choose ChatGPT or Claude.")
+                    DanusManager().save(engine=b["engine"], error=None, login=None)
             elif path == "/api/danus/run":
                 service.danus.start(b)
             elif path == "/api/danus/stop":
@@ -6843,7 +7108,7 @@ def cmd_danus_managed(a):
                 raw[key] = value
         print("The proof search is starting. Press Ctrl+C to stop it.", flush=True)
         try:
-            run.start(raw, background=False)
+            run.start(raw, background=False, engine="danus")
         except KeyboardInterrupt:
             run.flag.write_text("stop", encoding="utf-8")
         final = run.public()
@@ -7968,7 +8233,7 @@ button.btn,a.btn{display:inline-flex;align-items:center;justify-content:center;g
 .ai-status{padding:6px 18px}.ai-status .row{justify-content:flex-start;flex-wrap:wrap;gap:4px 10px;padding:9px 0}.ai-status .dot{width:9px;height:9px}.ai-status .on .dot{background:var(--good)}.ai-status .hold .dot{background:var(--warn)}.ai-status .row small{display:inline}.ai-status .grow{flex:1}.ai-status .row>span:last-child{color:var(--muted)}
 .pill{flex:none;padding:2px 9px;border-radius:99px;background:var(--soft);color:var(--accent);font-size:12px;font-weight:700;white-space:nowrap}.pill.good{background:var(--goodbg);color:var(--good)}.pill.warn{background:var(--warnbg);color:var(--warn)}.pill.bad{background:var(--badbg);color:var(--bad)}.pill.muted{background:var(--panel2);color:var(--muted)}
 .log{max-height:280px;overflow:auto;font:12px/1.65 ui-monospace,Menlo,monospace;white-space:pre-wrap;overflow-wrap:anywhere;padding:10px 12px;border-radius:9px;background:var(--panel2)}.log span{color:var(--muted);margin-right:8px}.empty{color:var(--muted);padding:6px 0}
-label.f{display:grid;gap:4px;margin-bottom:12px;font-weight:650;font-size:13px}label.f small{font-weight:400;color:var(--muted)}input[type=text],input[type=password],input[type=number]{width:100%;padding:8px 10px;border:1px solid var(--line);border-radius:9px;background:var(--panel);color:var(--text);font:inherit}select{width:100%;padding:8px 30px 8px 10px;border:1px solid var(--line);border-radius:9px;background:var(--panel) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23667085' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E") no-repeat right 10px center/12px 12px;color:var(--text);font:inherit;-webkit-appearance:none;appearance:none;text-overflow:ellipsis;cursor:pointer}input[type=range]{width:100%;accent-color:var(--accent)}
+label.f{display:grid;gap:4px;margin-bottom:12px;font-weight:650;font-size:13px}label.f small{font-weight:400;color:var(--muted)}input[type=text],input[type=password],input[type=number]{width:100%;padding:8px 10px;border:1px solid var(--line);border-radius:9px;background:var(--panel);color:var(--text);font:inherit}select{width:100%;padding:8px 30px 8px 10px;border:1px solid var(--line);border-radius:9px;background:var(--panel) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23667085' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E") no-repeat right 10px center/12px 12px;color:var(--text);font:inherit;-webkit-appearance:none;appearance:none;text-overflow:ellipsis;cursor:pointer}input[type=range]{width:100%;margin-left:0;margin-right:0;accent-color:var(--accent)}
 .check{display:flex;gap:8px;align-items:center;padding:4px 0;font-weight:500}.check.proc{align-items:flex-start}.check.proc input{margin-top:3px}.check.proc small{display:block;color:var(--muted);font-weight:400;font-size:12px}
 .ver{margin-top:auto;display:grid;gap:2px;padding:12px 10px 2px;border-top:1px solid #ffffff1f;color:#c9cbf2}.ver small{font-size:11.5px}.ver button{all:unset;cursor:pointer;margin-top:3px;font-size:11.5px;font-weight:700;color:#fff;text-decoration:underline}.ver a{margin-top:3px;font-size:11.5px;color:#c9cbf2}.ver button:focus-visible{outline:2px solid #fff;outline-offset:2px}
 .update{display:flex;align-items:center;justify-content:space-between;gap:12px;background:var(--soft);border-color:transparent}.update div{display:grid;min-width:0}.update span{color:var(--muted);font-size:13px}
@@ -8117,7 +8382,13 @@ if(v!=='subscription'){const key=a.key&&!AKR?`<div class=row><div><b>API key sav
 h+=`<div class=api-box><div class=row><div><b>This month: ${money(a.spent)}${a.cap?' of '+money(a.cap):''}</b><small>${e(apiWhy(a,v))}</small></div>${apiNow(a)}</div>${key}<label class=f>Monthly cap, in dollars<small>Measured on this computer from the cost Claude reports. At the cap, the key is no longer used until the 1st${v==='api'?' and Claude waits':v==='api_then'?' and Claude works on your plan':''}. 0 means no cap.</small><span class=cap-row><input id=acap type=number min=0 max=100000 step=10 value="${a.cap}"><button class=btn data-a=apicapsave>Save the cap</button></span></label></div>`}
 return h+'</fieldset>'};
 const claudeConnect=d=>{if(d.engine!=='claude'||d.mode==='native')return'';if(d.api_only&&!d.claude_token&&!CTR)return`<div class=inst-part><b>Claude signs in with your API key in the isolated machine</b><small class=block>You chose your API key for all Claude work on the Accounts page, so no subscription token is needed. The key is put in the machine while a proof search runs, and removed after.</small><div class=actions><button class=btn data-go=account>Change on Accounts</button><button class=btn data-a=claudetokenreplace title="Lets Claude use your subscription in the isolated machine if you switch back to it on the Accounts page">Add a subscription token</button></div></div>`;if(d.claude_token&&!CTR)return`<div class=inst-part><b>Claude is connected to the isolated machine</b><small class=block>With the token you created. It is kept on this computer and copied into the machine when a proof search starts; only Claude reads it.</small><div class=actions><button class=btn data-a=claudetokenreplace>Replace the token</button><button class="btn danger" data-a=claudetokenremove>Remove it</button></div></div>`;return`<div class=note><b>Connect Claude to the isolated machine</b><br>The machine cannot use the sign-in of this computer, so Claude signs in there with a token you create once.<ol><li><button class=btn data-a=claudetokenterm>Open a terminal with claude setup-token</button> Sign in in your browser: the terminal then shows a token that starts with <code>sk-ant-</code>.</li><li><label class=f>Paste the token<input id=ctok type=password autocomplete=off spellcheck=false placeholder="sk-ant-…"></label>${CTE?`<div class=err id=cterr role=alert>${e(CTE)}</div>`:''}<button class="btn primary" data-a=claudetoken>Save the token</button></li></ol><small>It stays on this computer and in the isolated machine, and only Claude reads it: the agents cannot. Remove it here at any time.</small></div>`};
-const danus=()=>{const d=S.danus,j=S.jobs.danus?.running,r=S.danus_run||{};return`<h1>Prove new facts</h1><p class=sub>A team of AI agents searches for new proofs, using the open-source system Danus. It is the heaviest use of your subscription, so it runs only when you press Start.</p>${d.error?`<div class=err>${e(d.error)}</div>`:''}${d.login?`<section class=panel><div class=note><b>Sign in to ChatGPT to start proving</b><br>Open <a href="${e(d.login.url)}" target=_blank rel="noopener noreferrer">${e(d.login.url)}</a> and enter:<div class=code>${e(d.login.code)}</div></div></section>`:''}${d.ready?runStatus(r)+(r.active?'':runForm())+`<section class=panel><div class="row inst-head"><div><b>Installed</b><small>${d.engine==='claude'?(d.mode==='native'?'Runs on Claude, directly on '+here()+', with no shell.':'Runs on Claude in an isolated '+e(d.backend||'machine')+', with no shell.'):d.mode==='native'?'Runs directly on '+here()+', inside the Codex sandbox.':'Runs in an isolated '+e(d.backend||'machine')+'.'}</small></div><div class=actions>${d.can_native?`<button class=btn data-a=danusmode ${j||r.active?'disabled':''}>${d.mode==='native'?'Use an isolated machine':'Run directly on '+here()}</button>`:''}<button class="btn danger" data-a=danusremove ${j||r.active?'disabled':''}>Remove the prover</button></div></div><div class=inst-part>${engineChoice(d)}</div>${claudeConnect(d)}${d.isolated_installed?`<div class=row><div><b>Isolated machine</b><small>Still on ${here()}, and can use about 8 GB.</small></div><button class="btn danger" data-a=danusremoveiso ${j||r.active?'disabled':''}>Remove it</button></div>`:''}</section>`:`<section class=panel>${d.unavailable?`<div class=note>${e(d.unavailable)}</div>${engineChoice(d)}`:j?`<div class=row><div><b>${e(d.step||'Installing')}</b><small>You can keep using your computer.</small></div><span class=pill>In progress</span></div>`:`<p>The first installation takes several minutes.</p>${engineChoice(d)}${modeChoice(d)}${claudeConnect(d)}<button class="btn primary" data-a=danus>Set up proving</button>`}</section>`}`};
+// The platform's prover (docs/PROVER.md) is the default: no installation, the same on macOS, Windows and Linux. Danus stays available.
+const proverTool=d=>d.engine==='claude'?'claude':'codex';
+const proverProblem=d=>{const t=S.tools?.[proverTool(d)]||{},n=d.engine==='claude'?'Claude':'ChatGPT';return!t.installed?`${n} is not installed on ${here()}. Install it on the Accounts page, or choose the other AI below.`:!t.signed_in?`Sign in to ${n} on the Accounts page first.`:''};
+const PROVER_WARNING=d=>d.engine==='claude'?CLAUDE_WARNING():'Prove with ChatGPT, directly on '+here()+'?\n\nThe agents run in the Codex read-only sandbox: they have no shell, write nothing and have no network of their own, and they reach the project only through the prover\'s tools. But they CAN READ the files of your account, and what they read can be sent to ChatGPT as part of their work. They can search the web. This uses your ChatGPT subscription.';
+const proverPanel=(d,r)=>{const off=r.active?'disabled':'',nat=d.prover!=='danus';return`<section class=panel><h2>How proofs are searched</h2><div class=mode-pick role=radiogroup aria-label="Proof search"><label class=check><input type=radio name=pengine data-pchoice=native ${nat?'checked':''} ${off}> <span><b>The platform's prover</b> (recommended). Agents on ${here()} work from the project's own facts and notes, and a separate session checks each proof before it is added. Nothing to install.</span></label><label class=check><input type=radio name=pengine data-pchoice=danus ${nat?'':'checked'} ${off}> <span><b>Danus</b>, the original open-source system. It needs an installation (about 1 GB, 8 GB in an isolated machine) and its facts are merged into the project after each round.</span></label></div>${nat?`<div class=mode-pick role=radiogroup aria-label="AI of the agents"><b>AI of the agents</b><label class=check><input type=radio name=pai data-pai=chatgpt ${d.engine!=='claude'?'checked':''} ${off}> <span><b>ChatGPT</b>. Reports its usage: the run stops at the session and weekly percentages you set.</span></label><label class=check><input type=radio name=pai data-pai=claude ${d.engine==='claude'?'checked':''} ${off}> <span><b>Claude</b>. ${d.api_only?'Uses your Claude API key, as chosen on the Accounts page.':'Uses your Claude plan, which does not report how much of it remains: a run needs a time limit.'}</span></label><small class=block>When both are signed in, the other AI checks each proof.</small></div>`:''}${r.active?'<small class=block>Stop the proof search to change these.</small>':''}</section>`};
+const danus=()=>{const d=S.danus,r=S.danus_run||{};if(d.prover==='danus')return danusPage()+proverPanel(d,r);const pb=proverProblem(d);return`<h1>Prove new facts</h1><p class=sub>A team of AI agents searches for new proofs of the project's questions, building on its facts. Each proof is checked by a separate session before it is added, and people review it like any other. It is the heaviest use of your subscription, so it runs only when you press Start.</p>${pb&&!r.active?`<div class=note role=status>${e(pb)} <button class=btn data-go=account>Open Accounts</button></div>`:''}${runStatus(r)}${r.active||pb?'':runForm()}${proverPanel(d,r)}`};
+const danusPage=()=>{const d=S.danus,j=S.jobs.danus?.running,r=S.danus_run||{};return`<h1>Prove new facts</h1><p class=sub>A team of AI agents searches for new proofs, using the open-source system Danus. It is the heaviest use of your subscription, so it runs only when you press Start.</p>${d.error?`<div class=err>${e(d.error)}</div>`:''}${d.login?`<section class=panel><div class=note><b>Sign in to ChatGPT to start proving</b><br>Open <a href="${e(d.login.url)}" target=_blank rel="noopener noreferrer">${e(d.login.url)}</a> and enter:<div class=code>${e(d.login.code)}</div></div></section>`:''}${d.ready?runStatus(r)+(r.active?'':runForm())+`<section class=panel><div class="row inst-head"><div><b>Installed</b><small>${d.engine==='claude'?(d.mode==='native'?'Runs on Claude, directly on '+here()+', with no shell.':'Runs on Claude in an isolated '+e(d.backend||'machine')+', with no shell.'):d.mode==='native'?'Runs directly on '+here()+', inside the Codex sandbox.':'Runs in an isolated '+e(d.backend||'machine')+'.'}</small></div><div class=actions>${d.can_native?`<button class=btn data-a=danusmode ${j||r.active?'disabled':''}>${d.mode==='native'?'Use an isolated machine':'Run directly on '+here()}</button>`:''}<button class="btn danger" data-a=danusremove ${j||r.active?'disabled':''}>Remove the prover</button></div></div><div class=inst-part>${engineChoice(d)}</div>${claudeConnect(d)}${d.isolated_installed?`<div class=row><div><b>Isolated machine</b><small>Still on ${here()}, and can use about 8 GB.</small></div><button class="btn danger" data-a=danusremoveiso ${j||r.active?'disabled':''}>Remove it</button></div>`:''}</section>`:`<section class=panel>${d.unavailable?`<div class=note>${e(d.unavailable)}</div>${engineChoice(d)}`:j?`<div class=row><div><b>${e(d.step||'Installing')}</b><small>You can keep using your computer.</small></div><span class=pill>In progress</span></div>`:`<p>The first installation takes several minutes.</p>${engineChoice(d)}${modeChoice(d)}${claudeConnect(d)}<button class="btn primary" data-a=danus>Set up proving</button>`}</section>`}`};
 const size=n=>n>=1048576?(n/1048576).toFixed(1)+' MB':n?Math.max(1,Math.round(n/1024))+' KB':'0 KB';
 const longDate=t=>t?new Date(t*1000).toLocaleDateString([],{day:'numeric',month:'short',year:'numeric'}):'';
 const backup=()=>{const b=S.backup,s=b.settings,j=S.jobs.backup;BD=BD||{...s};const busy=j?.running||b.current;const fails=b.projects.filter(p=>p.error).length;const next=b.projects.map(p=>p.next_at).filter(Boolean).sort((x,y)=>x-y)[0];
@@ -8126,13 +8397,13 @@ const backup=()=>{const b=S.backup,s=b.settings,j=S.jobs.backup;BD=BD||{...s};co
 // The page is drawn again every few seconds: a section the user opened stays open (each details element with data-keep is remembered).
 const OPEN=new Set();document.addEventListener('toggle',ev=>{const d=ev.target;if(d?.dataset?.keep){if(d.open)OPEN.add(d.dataset.keep);else OPEN.delete(d.dataset.keep)}},true);
 const render=()=>{if(pressing)return;const a=document.activeElement;if(a&&['INPUT','SELECT','TEXTAREA'].includes(a.tagName)&&view!=='home')return;for(const b of document.querySelectorAll('nav button')){b.classList.toggle('on',b.dataset.v===view);b.setAttribute('aria-current',b.dataset.v===view?'page':'false')}document.getElementById('ver').innerHTML=versionBox();const nd=document.getElementById('navdot');if(nd){nd.className=S.running&&S.allowed&&!S.stopping?'on':S.running?'hold':'';nd.title=S.running?(S.allowed?'Working':'On hold'):'Not running'}const m=document.getElementById('m');const sc=m.querySelector('.log')?.scrollTop;m.innerHTML=topbar()+(msg?`<div class=err role=alert>${e(msg)}</div>`:'')+{home,work,limits,danus,backup,account}[view]();if(sc)m.querySelector('.log').scrollTop=sc};
-document.addEventListener('click',ev=>{pressing=false;const b=ev.target.closest('button');if(!b)return;if(b.dataset.v||b.dataset.go){if(['work','limits'].includes(view)&&dirty()&&!confirm('Discard your unsaved changes?'))return;view=b.dataset.v||b.dataset.go;history.replaceState(null,'','#'+view);msg='';draft={...S.limits};MD=null;MO={};BD=null;return render()}if(b.dataset.pswitch){const q=S.projects.find(p=>p.id===+b.dataset.pswitch);return call('/api/project/pause',{project_id:q.id,paused:!q.paused})}if(b.dataset.tool)return call('/api/tool/'+b.dataset.tool,{tool:b.dataset.n});if(b.dataset.use)return call('/api/limits',{}).then(()=>call('/api/start',{provider:b.dataset.use}));const x=b.dataset.a;if(x==='start')call('/api/start',{provider:S.provider});if(x==='stop'){S.stopping=true;render();call('/api/stop')}if(x==='disconnect'&&confirm('Disconnect this computer?'))call('/api/disconnect');if(x==='connect'&&!connecting){CF={url:document.getElementById('url').value,key:document.getElementById('key').value};connecting=true;connectErr='';render();call('/api/connect',CF).then(()=>{connecting=false;if(msg){connectErr=msg;msg=''}else{CF={};connectErr=''}render();document.getElementById('cerr')?.scrollIntoView({block:'center'})})}if(x==='save')saveAll();if(x==='discard'){draft={...S.limits};MD=null;MO={};render()}if(x==='updatecheck'){checking=true;render();call('/api/update/check').finally(()=>{checking=false;render()})}if(x==='updateapply'&&confirm('Install version '+S.update.latest+' now?\n\n'+updateEffect(S.update)+(S.update.mode==='engine'?' Your settings, accounts and projects are kept.':''))){updating=true;render();call('/api/update/apply').finally(()=>{if(msg){updating=false;render()}else setTimeout(()=>{updating=false;load()},6000)})}if(x==='updateauto')call('/api/update/auto',{on:!S.update.auto});if(x==='backupnow')call('/api/backup/run');if(x==='backupopen')call('/api/backup/open');if(x==='backupsave'){document.activeElement?.blur();call('/api/backup/settings',BD).then(()=>{if(!msg){BD=null;render()}})}if(x==='danus'){if(S.danus.engine==='claude'&&!S.danus.claude_ready){if(S.danus.mode!=='native'){msg='Connect Claude to the isolated machine first: create a token and paste it above.';return render()}if(!confirm(CLAUDE_WARNING()))return;call('/api/danus/engine',{engine:'claude',accept:true}).then(()=>{if(!msg)call('/api/danus/setup')})}else call('/api/danus/setup')}if(x==='debugtoggle'){const on=!S.debug?.on;if(on&&!confirm('Record everything for an audit?\n\n'+DEBUG_TEXT))return;call('/api/debug',{on})}if(x==='debugsend')call('/api/debug',{send:true});if(x==='apikeysave'){const i=document.getElementById('akey'),v=i?.value||'';if(i)i.value='';call('/api/claude-api-key',{key:v}).then(()=>{AKE=msg;msg='';if(!AKE)AKR=0;render();document.getElementById('akerr')?.scrollIntoView({block:'center'})})}if(x==='apikeyreplace'){AKR=1;AKE='';render()}if(x==='apikeycancel'){AKR=0;AKE='';render()}if(x==='apikeyremove'&&confirm('Remove the Claude API key from this computer? Claude then works only with your subscription, unless a key is set in this program\'s environment. Your choice of billing is kept.'))call('/api/claude-api-key',{remove:true});if(x==='apicapsave'){const c=document.getElementById('acap');call('/api/limits',{claude_api_cap_usd:c?+c.value:0}).then(()=>{if(!msg)draft={...S.limits}})}if(x==='claudetokenterm')call('/api/danus/claude-setup-token');if(x==='claudetoken'){const i=document.getElementById('ctok'),v=i?.value||'';if(i)i.value='';call('/api/danus/claude-token',{token:v}).then(()=>{CTE=msg;msg='';if(!CTE)CTR=0;render();document.getElementById('cterr')?.scrollIntoView({block:'center'})})}if(x==='claudetokenreplace'){CTR=1;render()}if(x==='claudetokenremove'&&confirm('Remove the Claude token from this computer? Proof searches with Claude in the isolated machine cannot start until you connect Claude again.'))call('/api/danus/claude-token',{remove:true});if(x==='danusmode'){const m=S.danus.mode==='native'?'isolated':'native';if(m==='isolated'||confirm(NATIVE_WARNING()))call('/api/danus/mode',{mode:m,accept:m==='native'})}if(x==='danusremoveiso'&&confirm('Remove the isolated machine and free its disk space?'))call('/api/danus/remove',{mode:'isolated'});if(x==='danusstop'&&confirm('Stop the proof search now? Its facts so far are kept.'))call('/api/danus/stop');if(x==='danusrun'){document.activeElement?.blur();const g=R.goal||'',b={project_id:R.project_id,prompt:R.prompt,minutes:R.minutes,stop_session:R.stop_session,stop_weekly:R.stop_weekly,on_limit:R.on_limit,workers:R.workers,finish_round:!!R.finish_round,task_id:g[0]==='t'?+g.slice(1):null,question_id:g[0]==='q'?+g.slice(1):null};if(R.on_limit==='resume'&&!R.minutes&&!confirm('This run continues after every reset until you stop it. Start it?'))return;call('/api/danus/run',b).then(()=>{if(!msg)O={}})}if(x==='danusremove'&&confirm('Remove the prover and its isolated machine?'))call('/api/danus/remove');if(x==='useadvice'){const a=danusAdvice(O[R.project_id]||{},R.goal,S.danus.engine);R.workers=a.workers;R.minutes=a.minutes;render()}});
+document.addEventListener('click',ev=>{pressing=false;const b=ev.target.closest('button');if(!b)return;if(b.dataset.v||b.dataset.go){if(['work','limits'].includes(view)&&dirty()&&!confirm('Discard your unsaved changes?'))return;view=b.dataset.v||b.dataset.go;history.replaceState(null,'','#'+view);msg='';draft={...S.limits};MD=null;MO={};BD=null;return render()}if(b.dataset.pswitch){const q=S.projects.find(p=>p.id===+b.dataset.pswitch);return call('/api/project/pause',{project_id:q.id,paused:!q.paused})}if(b.dataset.tool)return call('/api/tool/'+b.dataset.tool,{tool:b.dataset.n});if(b.dataset.use)return call('/api/limits',{}).then(()=>call('/api/start',{provider:b.dataset.use}));const x=b.dataset.a;if(x==='start')call('/api/start',{provider:S.provider});if(x==='stop'){S.stopping=true;render();call('/api/stop')}if(x==='disconnect'&&confirm('Disconnect this computer?'))call('/api/disconnect');if(x==='connect'&&!connecting){CF={url:document.getElementById('url').value,key:document.getElementById('key').value};connecting=true;connectErr='';render();call('/api/connect',CF).then(()=>{connecting=false;if(msg){connectErr=msg;msg=''}else{CF={};connectErr=''}render();document.getElementById('cerr')?.scrollIntoView({block:'center'})})}if(x==='save')saveAll();if(x==='discard'){draft={...S.limits};MD=null;MO={};render()}if(x==='updatecheck'){checking=true;render();call('/api/update/check').finally(()=>{checking=false;render()})}if(x==='updateapply'&&confirm('Install version '+S.update.latest+' now?\n\n'+updateEffect(S.update)+(S.update.mode==='engine'?' Your settings, accounts and projects are kept.':''))){updating=true;render();call('/api/update/apply').finally(()=>{if(msg){updating=false;render()}else setTimeout(()=>{updating=false;load()},6000)})}if(x==='updateauto')call('/api/update/auto',{on:!S.update.auto});if(x==='backupnow')call('/api/backup/run');if(x==='backupopen')call('/api/backup/open');if(x==='backupsave'){document.activeElement?.blur();call('/api/backup/settings',BD).then(()=>{if(!msg){BD=null;render()}})}if(x==='danus'){if(S.danus.engine==='claude'&&!S.danus.claude_ready){if(S.danus.mode!=='native'){msg='Connect Claude to the isolated machine first: create a token and paste it above.';return render()}if(!confirm(CLAUDE_WARNING()))return;call('/api/danus/engine',{engine:'claude',accept:true}).then(()=>{if(!msg)call('/api/danus/setup')})}else call('/api/danus/setup')}if(x==='debugtoggle'){const on=!S.debug?.on;if(on&&!confirm('Record everything for an audit?\n\n'+DEBUG_TEXT))return;call('/api/debug',{on})}if(x==='debugsend')call('/api/debug',{send:true});if(x==='apikeysave'){const i=document.getElementById('akey'),v=i?.value||'';if(i)i.value='';call('/api/claude-api-key',{key:v}).then(()=>{AKE=msg;msg='';if(!AKE)AKR=0;render();document.getElementById('akerr')?.scrollIntoView({block:'center'})})}if(x==='apikeyreplace'){AKR=1;AKE='';render()}if(x==='apikeycancel'){AKR=0;AKE='';render()}if(x==='apikeyremove'&&confirm('Remove the Claude API key from this computer? Claude then works only with your subscription, unless a key is set in this program\'s environment. Your choice of billing is kept.'))call('/api/claude-api-key',{remove:true});if(x==='apicapsave'){const c=document.getElementById('acap');call('/api/limits',{claude_api_cap_usd:c?+c.value:0}).then(()=>{if(!msg)draft={...S.limits}})}if(x==='claudetokenterm')call('/api/danus/claude-setup-token');if(x==='claudetoken'){const i=document.getElementById('ctok'),v=i?.value||'';if(i)i.value='';call('/api/danus/claude-token',{token:v}).then(()=>{CTE=msg;msg='';if(!CTE)CTR=0;render();document.getElementById('cterr')?.scrollIntoView({block:'center'})})}if(x==='claudetokenreplace'){CTR=1;render()}if(x==='claudetokenremove'&&confirm('Remove the Claude token from this computer? Proof searches with Claude in the isolated machine cannot start until you connect Claude again.'))call('/api/danus/claude-token',{remove:true});if(x==='danusmode'){const m=S.danus.mode==='native'?'isolated':'native';if(m==='isolated'||confirm(NATIVE_WARNING()))call('/api/danus/mode',{mode:m,accept:m==='native'})}if(x==='danusremoveiso'&&confirm('Remove the isolated machine and free its disk space?'))call('/api/danus/remove',{mode:'isolated'});if(x==='danusstop'&&confirm('Stop the proof search now? Its facts so far are kept.'))call('/api/danus/stop');if(x==='danusrun'){document.activeElement?.blur();const g=R.goal||'',b={project_id:R.project_id,prompt:R.prompt,minutes:R.minutes,stop_session:R.stop_session,stop_weekly:R.stop_weekly,on_limit:R.on_limit,workers:R.workers,finish_round:!!R.finish_round,task_id:g[0]==='t'?+g.slice(1):null,question_id:g[0]==='q'?+g.slice(1):null};if(R.on_limit==='resume'&&!R.minutes&&!confirm('This run continues after every reset until you stop it. Start it?'))return;if(S.danus.prover!=='danus'&&!(S.danus.prover_accepted||{})[proverTool(S.danus)]){if(!confirm(PROVER_WARNING(S.danus)))return;b.accept=true}call('/api/danus/run',b).then(()=>{if(!msg)O={}})}if(x==='danusremove'&&confirm('Remove the prover and its isolated machine?'))call('/api/danus/remove');if(x==='useadvice'){const a=danusAdvice(O[R.project_id]||{},R.goal,S.danus.engine);R.workers=a.workers;R.minutes=a.minutes;render()}});
 document.addEventListener('pointerdown',()=>{pressing=true});for(const n of ['pointerup','pointercancel'])document.addEventListener(n,()=>setTimeout(()=>{pressing=false},0));document.addEventListener('input',ev=>{const t=ev.target;if(t.dataset.c){CF[t.dataset.c]=t.value;connectErr=''}if(t.dataset.b&&BD){const k=t.dataset.b;BD[k]=k==='enabled'?t.checked:k==='folder'?t.value:+t.value;if(t.type==='checkbox'||t.tagName==='SELECT')t.blur()}if(t.dataset.l){draft[t.dataset.l]=t.type==='text'?t.value:+t.value;if(t.type==='range'){t.closest('label').firstChild.textContent=t.closest('label').firstChild.textContent.replace(/\d+%/,t.value+'%')}refreshBar()}if(t.dataset.k){draft.kinds=[...document.querySelectorAll('[data-k]')].filter(x=>x.checked).map(x=>x.dataset.k);t.blur();render()}if('danus'in t.dataset)draft.danus_enabled=t.checked;if(t.dataset.r&&R){const k=t.dataset.r;R[k]=k==='finish_round'?(t.checked?1:0):['goal','prompt','on_limit'].includes(k)?t.value:+t.value;if(['workers','minutes','on_limit','finish_round','stop_session','stop_weekly'].includes(k)&&R.preset!=='custom'){R.preset='custom';OPEN.add('danus-advanced');document.querySelectorAll('[data-rp]').forEach(x=>{x.checked=false;x.closest('.preset')?.classList.remove('on')})}if(k==='goal'&&R.preset!=='custom'){applyChoice(R.preset);t.blur();render()}if(k==='project_id'){R.goal='';t.blur();options();render()}const set=(i,v)=>{const x=document.getElementById(i);if(x)x.textContent=v};if(k==='workers')set('rw',t.value);if(k==='stop_session')set('rs',t.value);if(k==='stop_weekly')set('rk',t.value);const n=document.getElementById('runsum');if(n)n.innerHTML=runSummary(R.minutes?fmtMin(R.minutes):'no time limit');const ad=document.getElementById('adv');if(ad)ad.innerHTML=adviceBox()}});
 document.addEventListener('change',ev=>{const t=ev.target,d=t.dataset||{};if(d.rp&&R){applyChoice(d.rp);t.blur();render();return}if(d.pk){draft.procedures={...(draft.procedures||{}),[d.pk]:t.checked};t.blur();render()}if('autop'in d){draft.auto_procedures=t.checked;t.blur();render()}
  if(d.preset&&d.preset!=='custom'){Object.assign(draft,PRESETS[d.preset][2]);t.blur();render()}if(d.preset==='custom'){t.blur();document.querySelector('[data-l=tasks_per_day]')?.focus()}
  if('hall'in d){draft.hours=t.checked?'':'9-18';t.blur();render()}if(d.h!==undefined){const v=[...document.querySelectorAll('[data-h]')].map(x=>x.value);draft.hours=v[0]===v[1]?'':v.join('-');t.blur();render()}
  if(d.l&&t.type==='number'){t.blur();render()}});
-async function saveAll(){document.activeElement?.blur();const{paused,...rest}=draft;await call('/api/limits',rest);if(msg)return;if(MD&&Object.keys(MD).length){const p=modelTool(),{danus,...edits}=MD;await call('/api/models',{provider:p,choices:{...(S.models.choices[p]||{}),...edits},...(danus===undefined?{}:{danus})});if(msg)return}draft={...S.limits};MD=null;MO={};render()}document.addEventListener('click',ev=>{if(ev.target.closest('button')?.dataset.a==='leansetup'&&confirm('Download Lean and Mathlib? This uses about '+(S.lean?.min_free_gb||10)+' GB of disk space.'))call('/api/lean/setup')});document.addEventListener('click',ev=>{const x=ev.target.closest('button')?.dataset.mp;if(x){if(MD&&Object.keys(MD).length&&!confirm('Discard the model changes not saved yet?'))return;MP=x;MD=null;MO={};render()}});document.addEventListener('input',ev=>{const k=ev.target.dataset?.md;if(k)MD={...(MD||{}),[k]:ev.target.value}});document.addEventListener('change',ev=>{const ms=ev.target.dataset?.msel;if(ms){const val=ev.target.value;ev.target.blur();if(val==='__other'){MO={...MO,[ms]:1};MD={...(MD||{}),[ms]:''}}else MD={...(MD||{}),[ms]:val};return render()}const en=ev.target.dataset?.dengine;if(en){ev.target.blur();const here=en==='claude'&&S.danus.mode==='native'&&!S.danus.native_accepted_at;if(here&&!confirm(CLAUDE_WARNING()))return load();return call('/api/danus/engine',{engine:en,accept:here})}const dm=ev.target.dataset?.dmode;if(dm){ev.target.blur();if(dm==='native'&&!confirm(S.danus.engine==='claude'?CLAUDE_WARNING():NATIVE_WARNING()))return load();return call('/api/danus/mode',{mode:dm,accept:dm==='native'})}const b=ev.target.dataset?.billing;if(!b)return;ev.target.blur();const[bt,bv]=b.split(':'),bn=bt==='claude'?'Claude':'ChatGPT';if(bv==='api'&&!confirm(bt==='claude'?'Use only your Claude API key? Anthropic charges each use to the key, up to your monthly cap. Claude never uses your subscription: while the key cannot be used, it waits. ChatGPT keeps its own choice.':`Allow a paid ${bn} API key? The AI provider will charge each use of ${bn} to that key. The other AI keeps its own choice.`))return load();if(bv==='api_then'&&!confirm('Use your Claude API key first? Anthropic charges each use to the key, up to your monthly cap. While the key cannot be used, Claude works on your subscription.'))return load();if(bv==='hold'&&!confirm('Use your Claude API key while your subscription is on hold? Anthropic charges each use to the key, up to your monthly cap. Claude returns to the subscription at each reset.'))return load();call('/api/limits',{ai_billing:{[bt]:bv}}).then(()=>{if(!msg)draft={...S.limits}})});
+async function saveAll(){document.activeElement?.blur();const{paused,...rest}=draft;await call('/api/limits',rest);if(msg)return;if(MD&&Object.keys(MD).length){const p=modelTool(),{danus,...edits}=MD;await call('/api/models',{provider:p,choices:{...(S.models.choices[p]||{}),...edits},...(danus===undefined?{}:{danus})});if(msg)return}draft={...S.limits};MD=null;MO={};render()}document.addEventListener('click',ev=>{if(ev.target.closest('button')?.dataset.a==='leansetup'&&confirm('Download Lean and Mathlib? This uses about '+(S.lean?.min_free_gb||10)+' GB of disk space.'))call('/api/lean/setup')});document.addEventListener('click',ev=>{const x=ev.target.closest('button')?.dataset.mp;if(x){if(MD&&Object.keys(MD).length&&!confirm('Discard the model changes not saved yet?'))return;MP=x;MD=null;MO={};render()}});document.addEventListener('input',ev=>{const k=ev.target.dataset?.md;if(k)MD={...(MD||{}),[k]:ev.target.value}});document.addEventListener('change',ev=>{const ms=ev.target.dataset?.msel;if(ms){const val=ev.target.value;ev.target.blur();if(val==='__other'){MO={...MO,[ms]:1};MD={...(MD||{}),[ms]:''}}else MD={...(MD||{}),[ms]:val};return render()}const pc=ev.target.dataset?.pchoice;if(pc){ev.target.blur();return call('/api/prover/choice',{proof_engine:pc})}const pa=ev.target.dataset?.pai;if(pa){ev.target.blur();return call('/api/prover/choice',{engine:pa})}const en=ev.target.dataset?.dengine;if(en){ev.target.blur();const here=en==='claude'&&S.danus.mode==='native'&&!S.danus.native_accepted_at;if(here&&!confirm(CLAUDE_WARNING()))return load();return call('/api/danus/engine',{engine:en,accept:here})}const dm=ev.target.dataset?.dmode;if(dm){ev.target.blur();if(dm==='native'&&!confirm(S.danus.engine==='claude'?CLAUDE_WARNING():NATIVE_WARNING()))return load();return call('/api/danus/mode',{mode:dm,accept:dm==='native'})}const b=ev.target.dataset?.billing;if(!b)return;ev.target.blur();const[bt,bv]=b.split(':'),bn=bt==='claude'?'Claude':'ChatGPT';if(bv==='api'&&!confirm(bt==='claude'?'Use only your Claude API key? Anthropic charges each use to the key, up to your monthly cap. Claude never uses your subscription: while the key cannot be used, it waits. ChatGPT keeps its own choice.':`Allow a paid ${bn} API key? The AI provider will charge each use of ${bn} to that key. The other AI keeps its own choice.`))return load();if(bv==='api_then'&&!confirm('Use your Claude API key first? Anthropic charges each use to the key, up to your monthly cap. While the key cannot be used, Claude works on your subscription.'))return load();if(bv==='hold'&&!confirm('Use your Claude API key while your subscription is on hold? Anthropic charges each use to the key, up to your monthly cap. Claude returns to the subscription at each reset.'))return load();call('/api/limits',{ai_billing:{[bt]:bv}}).then(()=>{if(!msg)draft={...S.limits}})});
 load();setInterval(()=>{if(!document.hidden)load()},3000);
 </script></body></html>
 '''

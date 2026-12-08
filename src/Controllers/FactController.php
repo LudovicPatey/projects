@@ -1148,6 +1148,19 @@ final class FactController
         Response::json(['new_facts' => $ids] + self::present(Access::fact($fid)), 201);
     }
 
+    /** A member says an accepted proposal states the fact as it is: its proof joins the fact as another proof, and the statement stays. */
+    public static function correctionAsProof(Request $r): never
+    {
+        if (Auth::isAi()) throw new HttpError(403, 'Only a person decides that a proposal states the fact as it is.');
+        $fid = (int)Db::value("SELECT fact_id FROM proof_repairs WHERE id = ? AND kind = 'statement'", [$r->int('cid')]);
+        if (!$fid) throw new HttpError(404, 'No such correction.');
+        Access::fact($fid);
+        $i = $r->input('proposal');
+        if (!is_int($i)) throw new HttpError(422, 'Say which proposal: its index.');
+        \App\StatementFix::asProof($r->int('cid'), $i, Auth::id());
+        Response::json(self::present(Access::fact($fid)));
+    }
+
     /** A member undoes an applied correction: the new facts are retracted and the old one comes back. */
     public static function undoCorrection(Request $r): never
     {

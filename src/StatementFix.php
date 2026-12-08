@@ -237,7 +237,11 @@ final class StatementFix
                 $i = $a['proposal'] === null ? null : (int)$a['proposal'];
                 if ($i !== null && !isset($p['proposals'][$i])) continue;
                 $verdicts[] = ['proposal' => $i, 'verdict' => (string)$a['verdict'], 'text' => $text];
-                if ($i !== null) { $p['proposals'][$i]['verdict'] = (string)$a['verdict']; $p['proposals'][$i]['check'] = $text; $p['proposals'][$i]['checked_by'] = $model; }
+                if ($i !== null) {
+                    $p['proposals'][$i]['verdict'] = (string)$a['verdict']; $p['proposals'][$i]['check'] = $text; $p['proposals'][$i]['checked_by'] = $model;
+                    // The checker's reading: the same result as the fact, reworded or made precise (fact 1183, 8 December 2026).
+                    $p['proposals'][$i]['same_as_fact'] = ($a['same_as_fact'] ?? false) === true;
+                }
             }
             if (!$verdicts) continue;
             $steps = json_decode((string)$r['steps_json'], true) ?: [];
@@ -264,7 +268,7 @@ final class StatementFix
         return ['summary' => count($facts) . ' correction' . (count($facts) === 1 ? '' : 's') . ' checked' . ($said ? ' (' . implode(', ', $said) . ')' : '') . '.', 'fact_ids' => $facts];
     }
 
-    /** Two statements that say the same thing, written the same way up to spaces, dollars and a final period. */
+    /** Two statements written the same way up to spaces, dollars and a final period. A reworded one is recognised by the checker instead. */
     public static function sameStatement(string $a, string $b): bool
     {
         $n = fn($t) => rtrim(mb_strtolower((string)preg_replace('/[\s$]+/u', '', Sanitizer::toText($t))), '.');
@@ -272,15 +276,17 @@ final class StatementFix
     }
 
     /**
-     * Accepted proposals identical to the fact's statement become other proofs of the fact, with the check as their review; they are
-     * marked "as_proof" in $p. @return int how many
+     * Accepted proposals that state the fact as it is become other proofs of the fact, with the check as their review; they are marked
+     * "as_proof" in $p. The same statement is one written the same way, or one the checker read as the same result ("same_as_fact"), or,
+     * with $only, the proposal a member said states the fact. @return int how many
      */
-    private static function sameAsProofs(array $r, array &$p, ?string $checker, int $by): int
+    private static function sameAsProofs(array $r, array &$p, ?string $checker, int $by, ?int $only = null): int
     {
         $statement = (string)Db::value('SELECT statement_html FROM fact_revisions WHERE fact_id = ? AND revision_no = ?', [$r['fact_id'], $r['revision_no']]);
         $n = 0;
         foreach ($p['proposals'] as $i => $x) {
-            if (!empty($x['as_proof']) || ($x['verdict'] ?? '') !== 'correct' || !self::sameStatement((string)$x['statement'], $statement)) continue;
+            if (!empty($x['as_proof']) || ($x['verdict'] ?? '') !== 'correct') continue;
+            if ($only !== null ? $i !== $only : !(self::sameStatement((string)$x['statement'], $statement) || !empty($x['same_as_fact']))) continue;
             $now = Db::now();
             $html = Sanitizer::clean(Sanitizer::textToHtml((string)$x['proof'], (int)$r['project_id']))['html'];
             $proof = Db::insert('fact_proofs', ['fact_id' => $r['fact_id'], 'revision_no' => $r['revision_no'], 'author_id' => (int)($p['user'] ?? $by), 'author_kind' => 'agent',
@@ -292,6 +298,29 @@ final class StatementFix
             $n++;
         }
         return $n;
+    }
+
+    /**
+     * A member says an accepted proposal states the fact as it stands, reworded: its proof is added to the fact as another proof, with the
+     * check as its review, and the statement stays. The other accepted proposals still wait for a decision.
+     */
+    public static function asProof(int $id, int $index, int $by): void
+    {
+        $r = Db::one("SELECT * FROM proof_repairs WHERE id = ? AND kind = 'statement'", [$id]);
+        if (!$r) throw new HttpError(404, 'No such correction.');
+        Access::member((int)$r['project_id']);
+        if ($r['state'] !== 'decide') throw new HttpError(422, 'This correction is not waiting for a decision.');
+        $p = json_decode((string)$r['proposal_json'], true) ?: ['proposals' => []];
+        if (($p['mode'] ?? null) === 'variant' || !empty($p['beside'])) throw new HttpError(422, 'A variant is added beside the fact, not as a proof of it.');
+        $x = $p['proposals'][$index] ?? null;
+        if (!$x || ($x['verdict'] ?? '') !== 'correct' || !empty($x['as_proof'])) throw new HttpError(422, 'Choose a proposal both AIs accepted.');
+        self::sameAsProofs($r, $p, null, (int)($p['user'] ?? $by), $index);
+        $who = (string)Db::value('SELECT name FROM users WHERE id = ?', [$by]);
+        $left = array_filter($p['proposals'], fn($y) => ($y['verdict'] ?? '') === 'correct' && empty($y['as_proof']));
+        $steps = json_decode((string)$r['steps_json'], true) ?: [];
+        $steps[] = ['step' => 'note', 'person' => $who, 'outcome' => 'same_statement', 'text' => 'Proposal ' . ($index + 1) . ' states this fact as it is: its proof is added to the fact as another proof, with the check as its review. The statement stays.', 'at' => Db::now()];
+        Db::update('proof_repairs', ['state' => $left ? 'decide' : 'kept', 'proposal_json' => json_encode($p), 'steps_json' => json_encode($steps), 'updated_at' => Db::now()], 'id = :id', ['id' => $id]);
+        Activity::touch((int)$r['project_id'], 'fact', (int)$r['fact_id'], 'correction', $id);
     }
 
     /** Corrections waiting for a member whose accepted proposal only restates the fact: converted once, as a check now would. Idempotent. */

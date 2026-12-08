@@ -161,6 +161,7 @@ $routes = [
     ['POST',   '/api/facts/{id}/correction',              [FactController::class, 'askCorrection']],
     ['POST',   '/api/corrections/{cid}/apply',            [FactController::class, 'applyCorrection']],
     ['POST',   '/api/corrections/{cid}/undo',             [FactController::class, 'undoCorrection']],
+    ['POST',   '/api/corrections/{cid}/as-proof',         [FactController::class, 'correctionAsProof']],
     ['POST',   '/api/facts/{id}/topics',                  [ConsolidationController::class, 'setTopics']],
     ['POST',   '/api/facts/{id}/reading/dismiss',         [DashboardController::class, 'dismissReading']],
     ['GET',    '/api/projects/{id}/consolidation',        [ConsolidationController::class, 'list']],

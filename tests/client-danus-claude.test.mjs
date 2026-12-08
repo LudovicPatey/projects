@@ -206,7 +206,7 @@ assert ev[-1]["model"] == "claude-fable-5-2" and ev[-1]["role"] == "verifier" an
 
 test('a Claude run needs a time limit, a sign-in, and a Claude model', () => {
   python(fresh(), `
-m, vm = installed(); m.save(ready=True)
+m, vm = installed(); m.save(ready=True); oq.save_prefs(proof_engine="danus")
 oq.save_config({"url": "http://127.0.0.1:9", "key": "ouk_test"})
 oq.tool_signed_in = lambda name: True; oq.billing_problem = lambda *a: None; oq.danus_block = lambda run: None
 run = oq.DanusRun(); run.execute = lambda api: None

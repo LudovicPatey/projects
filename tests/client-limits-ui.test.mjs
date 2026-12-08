@@ -98,7 +98,7 @@ test('a panel that is also a row keeps the padding of a panel at its sides', () 
 // Regression (3 December 2026, screenshot of a member): on Prove new facts, the "Installed" panel put the engine choice inside its
 // first row, so its two buttons stood in a column beside the choice, at different widths, and at 800 px they ran over the text.
 test('the Installed panel keeps its buttons in its header row, whole, and the engine choice below it', () => {
-  const danus = source.match(/^const danus=.*$/m)[0];
+  const danus = source.match(/^const danusPage=.*$/m)[0];
   const head = danus.match(/<div class="row inst-head">([\s\S]*?)<\/div><div class=inst-part>/);
   assert.ok(head, 'a header row, then a part for the engine choice');
   assert.ok(!head[1].includes('engineChoice('), 'the engine choice is not in the header row');
