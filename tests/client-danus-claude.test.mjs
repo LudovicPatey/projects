@@ -147,8 +147,6 @@ run.collect(Vm()); assert run.read()["model"] == "claude-fable-5-2"
 `);
   const src = fs.readFileSync(CLIENT, 'utf8');
   assert.match(src, /if getattr\(vm, "native", False\):\n\s+vm\.stop\(\)\n\s+else:\n\s+dm\.sh\(vm, f"cd \{DANUS_HOME\} && bash scripts\/services\.sh down all"/, 'stopping the isolated machine would stop the machine');
-  assert.match(src, /const claudeConnect=d=>/); assert.match(src, /data-a=claudetokenterm/); assert.match(src, /type=password/);
-  assert.match(src, /if\(S\.danus\.mode!=='native'\)\{msg='Connect Claude to the isolated machine first/, 'set up asks for the token first');
 });
 
 test('switching the engine changes only its own settings', () => {
@@ -210,11 +208,12 @@ m, vm = installed(); m.save(ready=True); oq.save_prefs(proof_engine="danus")
 oq.save_config({"url": "http://127.0.0.1:9", "key": "ouk_test"})
 oq.tool_signed_in = lambda name: True; oq.billing_problem = lambda *a: None; oq.danus_block = lambda run: None
 run = oq.DanusRun(); run.execute = lambda api: None
-refused(run.start, {"project_id": 1, "minutes": 0})
-refused(run.start, {"project_id": 1, "minutes": 10, "model": "gpt-5.6-sol"})
-oq.tool_signed_in = lambda name: False; refused(run.start, {"project_id": 1, "minutes": 10})
+start = lambda raw, background=True: run.start(raw, background, engine="danus")  # Danus stays in the command line only
+refused(start, {"project_id": 1, "minutes": 0})
+refused(start, {"project_id": 1, "minutes": 10, "model": "gpt-5.6-sol"})
+oq.tool_signed_in = lambda name: False; refused(start, {"project_id": 1, "minutes": 10})
 oq.tool_signed_in = lambda name: True
-run.start({"project_id": 1, "minutes": 10}, background=False)
+start({"project_id": 1, "minutes": 10}, background=False)
 s = run.read(); assert s["engine"] == "claude" and s["model"] == "opus"
 `);
 });

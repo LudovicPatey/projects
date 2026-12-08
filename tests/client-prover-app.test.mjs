@@ -28,6 +28,8 @@ prompt = sys.stdin.read() if "-p" in a else ""
 def out(structured=None, result=""):
     print(json.dumps({"is_error": False, "result": result, "structured_output": structured, "modelUsage": {"claude-opus-5-5": {"inputTokens": 5, "outputTokens": 5}}}))
 if "--mcp-config" in a:
+    with open(os.environ["HOME"] + "/worker_lanes", "a") as f:
+        f.write(("lane" if "Build one." in prompt + (open("PROBLEM.md").read() if os.path.exists("PROBLEM.md") else "") else "none") + "\\n")
     if os.path.exists(os.environ["HOME"] + "/slow"):
         open(os.environ["HOME"] + "/worker.pid", "w").write(str(os.getpid()))
         time.sleep(120)
@@ -47,6 +49,8 @@ if "--mcp-config" in a:
     p.stdin.close(); p.wait()
     out(result="Found a lemma.")
 elif "lanes" in prompt:
+    if os.path.exists(os.environ["HOME"] + "/slowlead"):
+        time.sleep(3)
     out({"summary": "Start.", "elaboration": "Nothing yet.", "guidance": "Try ultrafilters.", "lanes": [{"title": "Ultrafilters", "task": "Build one."}], "routes": [], "stop": False})
 elif "claim.json" in prompt:
     out({"verdict": "correct", "report": "Checked.", "repair_hints": ""})
@@ -121,6 +125,12 @@ test('Stop now stops the round in progress too', async () => {
   assert.equal(s.status, 'stopped'); assert.equal(s.stop_reason, 'your request');
   assert.throws(() => process.kill(worker, 0), 'the AI of the round was stopped');
   fs.rmSync(path.join(tmp, 'slow'));
+  // Regression (Windows, 8 December 2026): Stop now killed the AI, and the round was then shown as failed with an error.
+  assert.ok(!s.activity.some((x) => x.kind === 'error'), `no error after Stop now: ${JSON.stringify(s.activity.filter((x) => x.kind === 'error'))}`);
+  assert.ok(s.activity.some((x) => /stopped, as asked/.test(x.text)), 'the round says it was stopped');
+  assert.ok(Object.values(s.agents || {}).every((a) => a.state !== 'error'), 'no agent in error');
+  const c = (await app.call(key, 'GET', `/api/prover/campaigns/${s.campaign_id}`)).data;
+  assert.ok(!(c.recent_rounds || []).some((x) => x.status === 'failed'), `no round recorded as failed: ${JSON.stringify(c.recent_rounds)}`);
 });
 
 test('a run from the app shows once on its question, as the native prover', () => {
@@ -129,4 +139,26 @@ test('a run from the app shows once on its question, as the native prover', () =
     { kind: 'prover', campaign_id: 3, status: 'running', client: 'mac (prover)' },
   ]);
   assert.equal(rows.length, 1); assert.match(rows[0].text, /native prover/);
+});
+
+// Regression (live, 8 December 2026, first run from the app): the second agent started two seconds after the lead, before the lead's
+// first plan, so it had no lane, and proved the same results as the first lane. And a worker that ended its round with a JSON object
+// had it shown as the round's summary, a raw ```json block.
+test('the other agents wait for the lead\'s first plan, and a round summary written as JSON is read', async () => {
+  const pid2 = (await app.call(ann, 'POST', '/api/projects', { title: 'First plan', question_html: '<p>Q</p>' })).data.id;
+  await app.call(key, 'POST', `/api/projects/${pid2}/facts/batch`, { format: 'native', ai_model: 'gpt-5.6-sol', facts: [
+    { ref: 'checked', title: 'checked', kind: 'lemma', labels: ['conclusion'], method: 'deduced', statement_text: 'The checked lemma holds.', proof_text: 'Proof.' }] });
+  fs.writeFileSync(path.join(tmp, 'slowlead'), ''); fs.rmSync(path.join(tmp, 'worker_lanes'), { force: true });
+  const r = python(`oq.DanusRun().start(json.loads(${JSON.stringify(JSON.stringify({ ...RUN, project_id: pid2, workers: 2, minutes: 6, accept: true }))}), background=False)
+print(json.dumps(oq.DanusRun().public()["activity"]))
+print(json.dumps([oq.round_summary('\`\`\`json\\n{"summary": "Lane 1 settled.", "facts": [3]}\\n\`\`\`'), oq.round_summary('{"summary": "Plain."}'), oq.round_summary("Found a lemma.")]))`, { OQ_PROVER_POLL: '0.3' });
+  fs.rmSync(path.join(tmp, 'slowlead'));
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const [steps, summaries] = r.stdout.trim().split('\n').slice(-2).map((l) => JSON.parse(l));
+  const rounds = steps.filter((x) => x.kind === 'text' && /^Round \d+: lane/.test(x.text));
+  assert.ok(rounds.length >= 2, JSON.stringify(steps));
+  assert.ok(rounds.every((x) => /lane 1: Ultrafilters/.test(x.text)), `every agent's round has the lead's lane: ${JSON.stringify(rounds)}`);
+  const lanes = fs.readFileSync(path.join(tmp, 'worker_lanes'), 'utf8').trim().split('\n');
+  assert.ok(lanes.length >= 2 && lanes.every((x) => x === 'lane'), `no agent works without the lead's lane: ${lanes}`);
+  assert.deepEqual(summaries, ['Lane 1 settled.', 'Plain.', 'Found a lemma.']);
 });

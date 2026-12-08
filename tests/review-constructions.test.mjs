@@ -62,5 +62,5 @@ test('the referee checks the use of an outside reference instead of counting it 
   assert.match(prompt, /it is not a gap/);
   assert.match(prompt, /in neither list, report a gap/);
   assert.match(prompt, /comes with its "proof"/);
-  assert.ok(fs.readFileSync('client/oq.py', 'utf8').includes('VERSION = "1.26.16"'), 'a new client carries the new instructions');
+  assert.ok(/VERSION = "1\.26\.(1[6-9]|[2-9]\d)"/.test(fs.readFileSync('client/oq.py', 'utf8')), 'a new client carries the new instructions');
 });

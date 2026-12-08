@@ -1,4 +1,5 @@
 // The AI work queue: labels and rules of the interface, without dependency, so that they can be unit tested.
+import { limitPointer } from './client-limit.js';
 
 export const AI_KINDS = {
   extract: { label: 'Extract facts', short: 'Extraction', icon: 'files', hint: 'Read a file, the PDF of a reference or a conversation, and add the results it states, with exact quotations.', needs: 'document' },
@@ -249,7 +250,9 @@ export function holdUntil(until, now = Date.now()) {
 export function clientStatus(c, now = Date.now()) {
   const hold = (h) => {
     const until = holdUntil(h.until, now);
-    return { tone: 'warn', label: 'On hold', text: 'On hold', since: null, hint: `On hold${until ? ' ' + until : ''}. It resumes on its own.` };
+    // A limit its owner set in the client says where to change it; the AI subscription's own limit only resets (8 December 2026).
+    const where = limitPointer(h.reason);
+    return { tone: 'warn', label: 'On hold', text: 'On hold', since: null, hint: `On hold${until ? ' ' + until : ''}. It resumes on its own.${where ? ' ' + where : ''}` };
   };
   if (c.working?.waiting) {
     return hold(c.working.waiting);

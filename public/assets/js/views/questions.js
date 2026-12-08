@@ -6,7 +6,7 @@ import { timeAgo, fullDate } from '../util.js';
 import { StackBar } from '../dashboard.js';
 import { STATUS } from '../factgraph.js';
 import { FACT_GROUPS, ORIGINS, factLinkCounts, factLinkRows, isFound } from '../question-facts.js';
-import { ANSWER_KIND, ANSWER_STATE, FACT_SUPPORT, PRIORITY, QUESTION_STATUS, STRATEGY_STATUS, aiWorkRows, answerActions, buildTree, isClosed, progress, sortStrategies, unreadOf, validParents, visibleRows } from '../questions-model.js';
+import { ANSWER_KIND, ANSWER_STATE, FACT_SUPPORT, PRIORITY, QUESTION_STATUS, STRATEGY_ORIGINS, STRATEGY_STATUS, aiWorkRows, answerActions, buildTree, isAiStrategy, isClosed, progress, sortStrategies, strategyCounts, strategyRows, unreadOf, validParents, visibleRows } from '../questions-model.js';
 import { RunProgress } from '../run-progress.js';
 
 const LINK_ICONS = { fact: 'graph', document: 'files', bib: 'book' };
@@ -95,6 +95,7 @@ export const QuestionsView = {
       questions: [], loaded: false, search: '', fStatus: 'all', collapsed: [],
       question: null, error: null, activeThread: null, viewedRevision: null, showHistory: true,
       qForm: null, sForm: null, linkForm: null, answerForm: null, noteForm: null, busy: false, showClosed: false, commentsOn: 'strategy', backlinks: [], sBacklinks: [],
+      sOrigin: 'all', sOnly: '', sQuery: '', sShown: 8,
     };
   },
   computed: {
@@ -114,6 +115,13 @@ export const QuestionsView = {
     settled() { return this.node ? progress(this.node) : { done: 0, total: 0 }; },
     strategyBacklinks() { return this.strategy ? this.sBacklinks : []; },
     strategies() { return sortStrategies(this.question?.strategies || []); },
+    // A question worked on by provers gathers many strategies: past a few, the list is searchable, by origin and status, a page at a time.
+    sTools() { return this.strategies.length > 4; },
+    sCounts() { return strategyCounts(this.strategies, this.sOrigin); },
+    sOrigins() { return Object.entries(STRATEGY_ORIGINS).map(([k, label]) => ({ k, label, n: this.sCounts[k] })); },
+    sRows() { return this.sTools ? strategyRows(this.strategies, { origin: this.sOrigin, status: this.sOnly, query: this.sQuery, keep: this.strategyId }) : this.strategies; },
+    sPage() { return this.sTools ? this.sRows.filter((s, i) => i < this.sShown || s.id === this.strategyId) : this.sRows; },
+    sFiltered() { return this.sOrigin !== 'all' || !!this.sOnly || !!this.sQuery.trim(); },
     aiWork() { return aiWorkRows(this.question?.ai_work, this.question?.strategies); },
     searchPosts() { return this.aiWork.some((w) => /strategy.*appears below after its first/.test(w.text)); },
     strategyId() { return this.query?.strategy ? +this.query.strategy : null; },
@@ -250,11 +258,17 @@ export const QuestionsView = {
               <run-progress v-if="w.progress" :progress="w.progress" :status="w.status"/></div></li>
         </ul>
         <p v-if="!strategies.length" class="muted small">{{ searchPosts ? 'No strategy yet: the proof search above posts its own after its first round. You can describe an approach of yours too; its history is kept as it evolves.' : 'No strategy yet. Describe an approach, even a tentative one: its history is kept as it evolves.' }}</p>
-        <article v-for="s in strategies" :key="s.id" class="q-strategy" :class="{on: s.id === strategyId}">
+        <div v-if="sTools" class="qf-tools">
+          <div class="seg small" role="group" aria-label="Who wrote them"><button v-for="o in sOrigins" :key="o.k" :class="{on: sOrigin === o.k}" :aria-pressed="sOrigin === o.k" :disabled="!o.n && o.k !== 'all'" :title="o.k === 'ai' ? 'Strategies an AI wrote: a proof search posts its own, and follows the team’s without changing them.' : o.k === 'members' ? 'Strategies the members wrote.' : 'Every strategy of the question.'" @click="sOrigin = o.k; sShown = 8">{{ o.label }} <b class="seg-n plain">{{ o.n }}</b></button></div>
+          <input v-model="sQuery" type="search" class="qf-search" placeholder="Search title or description…" aria-label="Search the strategies" @input="sShown = 8">
+          <select v-model="sOnly" class="sm" aria-label="Status" @change="sShown = 8"><option value="">Any status</option><option v-for="(x, k) in sStatus" :key="k" :value="k" :disabled="!sCounts.status[k]">{{ x.label }} ({{ sCounts.status[k] || 0 }})</option></select>
+        </div>
+        <p v-if="sTools && !sPage.length" class="muted small">No strategy matches. <button class="link-btn" @click="sOrigin = 'all'; sOnly = ''; sQuery = ''">Show them all</button></p>
+        <article v-for="s in sPage" :key="s.id" class="q-strategy" :class="{on: s.id === strategyId}">
           <a class="q-s-head" :href="strategyHref(s)" :aria-expanded="s.id === strategyId">
             <state-tag icon :status="s.status" :map="sStatus"/><b><math-text :text="s.title"/></b>
             <b v-if="unread.strategy?.[s.id]" class="ios-badge">{{ unread.strategy[s.id] }}</b>
-            <small :title="'Version ' + s.current_revision + ', updated ' + timeAgo(s.updated_at)"><template v-if="s.followed_by?.length"><span :title="followedTitle(s)"><icon name="bot" :size="11"/> {{ s.followed_by.length }}</span> · </template><template v-if="s.comment_count"><icon name="comment" :size="11"/> {{ s.comment_count }} · </template>{{ timeAgo(s.updated_at) }}</small><span class="q-chev" aria-hidden="true">›</span>
+            <small :title="'Version ' + s.current_revision + ', updated ' + timeAgo(s.updated_at)"><span :title="isAiStrategy(s) ? 'Written by an AI (' + s.revisions[s.revisions.length - 1].ai_model + ')' : 'Written by ' + s.author"><icon :name="isAiStrategy(s) ? 'bot' : 'user'" :size="11"/></span> · <template v-if="s.followed_by?.length"><span :title="followedTitle(s)"><icon name="bot" :size="11"/> {{ s.followed_by.length }}</span> · </template><template v-if="s.comment_count"><icon name="comment" :size="11"/> {{ s.comment_count }} · </template>{{ timeAgo(s.updated_at) }}</small><span class="q-chev" aria-hidden="true">›</span>
           </a>
           <div v-if="s.id === strategyId" class="q-s-body">
             <div class="q-controls">
@@ -287,6 +301,10 @@ export const QuestionsView = {
             </ol>
           </div>
         </article>
+        <div v-if="sTools && (sRows.length > sPage.length || sFiltered)" class="qf-more muted small">
+          <span>{{ Math.min(sPage.length, sRows.length) }} of {{ sRows.length }}<template v-if="sFiltered"> matching, {{ strategies.length }} in all</template></span>
+          <button v-if="sRows.length > sPage.length" class="btn xs" @click="sShown += 20">Show {{ Math.min(20, sRows.length - sPage.length) }} more</button>
+        </div>
       </section>
 
       <section v-if="backlinks.length" class="q-section">
@@ -349,7 +367,7 @@ export const QuestionsView = {
   </modal>
   </div>`,
   methods: {
-    link, timeAgo, fullDate, isClosed, unreadOf,
+    link, timeAgo, fullDate, isClosed, unreadOf, isAiStrategy,
     progressOf(n) { return progress(n); },
     strategyHref(s) { return s.id === this.strategyId ? link('questions', this.id) : link('questions', this.id, { strategy: s.id }); },
     routeLabel(r) { return { primary: 'its main route', secondary: 'a secondary route', untried: 'a route not tried yet', parked: 'a route set aside', dead: 'a route given up' }[r] || r; },

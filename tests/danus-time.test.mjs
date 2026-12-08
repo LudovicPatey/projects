@@ -56,12 +56,13 @@ const advice = new Function(`${ui.match(/^const fmtMin=.*$/m)[0]}\n${between('co
 test('the suggestion follows the goal: one question, a question that splits, a request, the whole project', () => {
   const o = { questions: [{ id: 3, open_subs: 0 }, { id: 4, open_subs: 2 }, { id: 5, open_subs: 6 }], open_questions: 7 };
   const a = (goal, engine = 'claude') => { const x = advice.danusAdvice(o, goal, engine); return [x.workers, x.minutes]; };
-  assert.deepEqual(a('q3'), [1, 180], 'one deep question: one agent, longer');
-  assert.deepEqual(a('q3', 'chatgpt'), [1, 150]);
-  assert.deepEqual(a('q4'), [2, 120], 'two open sub-questions: two agents');
-  assert.deepEqual(a('q5'), [3, 120], 'at most three on one question');
-  assert.deepEqual(a('t9'), [1, 120], 'a request');
-  assert.deepEqual(a(''), [4, 120], 'the whole project, at most four');
+  // From client 1.26.17 runs are longer (8 December 2026): new results take several rounds of 20 to 30 minutes each.
+  assert.deepEqual(a('q3'), [1, 360], 'one deep question: one agent, longer');
+  assert.deepEqual(a('q3', 'chatgpt'), [1, 360]);
+  assert.deepEqual(a('q4'), [2, 240], 'two open sub-questions: two agents');
+  assert.deepEqual(a('q5'), [3, 240], 'at most three on one question');
+  assert.deepEqual(a('t9'), [1, 180], 'a request');
+  assert.deepEqual(a(''), [4, 240], 'the whole project, at most four');
   assert.deepEqual(advice.danusAdvice({ open_questions: 1 }, '', 'claude').workers, 2);
   assert.match(advice.danusAdvice(o, 'q4', 'claude').why, /Say which in Instructions/);
 });
@@ -96,12 +97,12 @@ ${between('const danusAdvice=', 'const adviceBox=')}
 return { choices: () => runChoices(O[1]), apply: (id) => { applyChoice(id); return { ...R }; }, set: (k, v) => { R[k] = v; } };`)(
     { danus: { engine: 'claude' } }, { 1: { questions: [{ id: 3, open_subs: 0 }], open_questions: 5 } });
   assert.deepEqual(env.choices().map((c) => c[0]), ['suggested', 'short', 'long', 'team']);
-  assert.match(env.choices()[0][2], /^1 agent, 3 h 00\./);
+  assert.match(env.choices()[0][2], /^1 agent, 6 h 00\./);
   const r = env.apply('team');
-  assert.deepEqual([r.preset, r.workers, r.minutes, r.on_limit], ['team', 3, 120, 'resume']);
+  assert.deepEqual([r.preset, r.workers, r.minutes, r.on_limit], ['team', 3, 240, 'resume']);
   assert.equal(env.apply('short').on_limit, 'stop', 'a short try ends at a usage limit');
   env.set('goal', ''); // the whole project: the suggestion follows the goal
-  assert.deepEqual([env.apply('suggested').workers, env.apply('suggested').minutes], [4, 120]);
+  assert.deepEqual([env.apply('suggested').workers, env.apply('suggested').minutes], [4, 240]);
 });
 
 // A run that waits for a usage limit says when it continues, that it does so by itself, and that nothing is lost.

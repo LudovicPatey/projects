@@ -160,6 +160,34 @@ export function sortStrategies(list) {
   return [...list].sort((a, b) => (rank[a.status] ?? 9) - (rank[b.status] ?? 9) || String(b.updated_at).localeCompare(String(a.updated_at)) || a.id - b.id);
 }
 
+/** Who wrote a strategy: an AI (its first version records a model: a proof search posts its own) or a member. */
+export const STRATEGY_ORIGINS = { all: 'All', members: 'Members', ai: 'AI' };
+
+export function isAiStrategy(s) {
+  const first = (s.revisions || [])[(s.revisions || []).length - 1];
+  return !!first?.ai_model;
+}
+
+/** The counts the strategy list shows: by origin, and by status within the origin chosen. */
+export function strategyCounts(list, origin = 'all') {
+  const out = { all: list.length, members: 0, ai: 0, status: {} };
+  for (const s of list) {
+    out[isAiStrategy(s) ? 'ai' : 'members']++;
+    if (origin === 'all' || (origin === 'ai') === isAiStrategy(s)) out.status[s.status] = (out.status[s.status] || 0) + 1;
+  }
+  return out;
+}
+
+/**
+ * The strategies a question's list shows, in their usual order: those of the members or of the AI, of a status, matching words of
+ * their title or description. The strategy open on the page (`keep`) always stays, so that a filter never hides what is being read.
+ */
+export function strategyRows(list, { origin = 'all', status = '', query = '', keep = null } = {}) {
+  const words = String(query || '').toLowerCase().split(/\s+/).filter(Boolean);
+  return sortStrategies(list).filter((s) => s.id === keep || ((origin === 'all' || (origin === 'ai') === isAiStrategy(s)) && (!status || s.status === status)
+    && words.every((w) => `${s.title || ''} ${s.body_text || ''}`.toLowerCase().includes(w))));
+}
+
 const AI_WORK_NAME = { prover: 'Native prover', derive: 'Proof search', ask: 'Question to an AI', review: 'Proof review', lean: 'Lean formalization', latex: 'LaTeX export' };
 
 /**

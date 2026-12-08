@@ -129,7 +129,7 @@ g.close()
   assert.ok(claude.includes('mcp__prover')); assert.ok(!claude.join(' ').includes('Bash'));
   const cfg = JSON.parse(claude[claude.indexOf('--mcp-config') + 1]).mcpServers.prover;
   assert.ok(cfg.args.includes('prover-tools')); assert.ok(!JSON.stringify(cfg).includes(key.token), 'the platform key is not given to the AI tool');
-  assert.ok(codex.includes('read-only')); assert.match(codex.join(' '), /mcp_servers\.prover=\{command=.*tool_timeout_sec=7200\}/);
+  assert.ok(codex.includes('read-only')); assert.match(codex.join(' '), /mcp_servers\.prover=\{command=.*tool_timeout_sec=7200,default_tools_approval_mode="approve"\}/);
   assert.deepEqual(calls, [403, { result: { called: 'fact_read', args: { id: 3 } } }]);
 });
 

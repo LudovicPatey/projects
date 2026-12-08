@@ -58,7 +58,7 @@ import webbrowser
 import zipfile
 import zlib
 
-VERSION = "1.26.16"
+VERSION = "1.26.17"
 # The oldest desktop app this engine runs in. Raise it, with the app's version, only when the app itself must change (main.js,
 # engine.js, or a module the packaged build lacks): its users then get the full installer instead of an engine update.
 MIN_SHELL_VERSION = "1.26.0"
@@ -667,6 +667,19 @@ def codex_models(wait=False):
     return CODEX_MODELS["rows"]
 
 
+# The models a proof search uses when the member chose none: the strongest of each AI. Proving new results is the hardest work the
+# client does. With ChatGPT, the first of these that the account offers, or else its default model ("gpt-6.2-astra is not supported
+# when using Codex with a ChatGPT account" on some accounts, December 2026).
+PROVER_MODELS = {"claude": ("fable",), "codex": ("gpt-6.2-astra", "gpt-6.1-astra", "gpt-6-astra")}
+
+
+def prover_default_model(provider, wait=False):
+    if provider == "claude":
+        return PROVER_MODELS["claude"][0]
+    offered = {x["id"] for x in codex_models(wait)}
+    return next((m for m in PROVER_MODELS["codex"] if m in offered), None) or codex_fallback(wait)
+
+
 def codex_fallback(wait=False):
     return codex_default_model() or next((x["id"] for x in codex_models(wait) if x["default"]), None) or "gpt-5.6-sol"
 
@@ -681,7 +694,8 @@ def models_public():
     return {"choices": prefs, "auto": auto, "codex_auto": codex_auto, "procedures": [{"id": x["id"], "label": x["label"]} for x in extra], "suggest": {"claude": [{"id": "auto", "label": "Automatic"}, {"id": "fable", "label": "Fable (latest)"}, {"id": "opus", "label": "Opus (latest)"}, {"id": "sonnet", "label": "Sonnet (latest)"}, {"id": "haiku", "label": "Haiku (latest)"}],
                         "codex": [{"id": "auto", "label": "Automatic"}, *[{"id": x["id"], "label": x["label"]} for x in codex_models()]]},
             "danus": load_prefs().get("danus_claude_model" if claude else "danus_model") or "",
-            "danus_default": MODEL_AUTO["claude"]["derive"] if claude else codex_fallback(), "danus_tool": "claude" if claude else "codex"}
+            "danus_default": (prover_default_model("claude" if claude else "codex") if proof_engine() == "native" else MODEL_AUTO["claude"]["derive"] if claude else codex_fallback()),
+            "danus_tool": "claude" if claude else "codex"}
 
 
 # ----- independent review and Lean -----
@@ -2355,7 +2369,7 @@ def work_once(api, opts, name, stop=None):
     beat = Heartbeat(api, task)
     beat.start()
     url = f"/api/ai/tasks/{task['id']}"
-    per_task = argparse.Namespace(**{**vars(opts), "timeout": min(opts.timeout, limits["task_minutes"] * 60)})
+    per_task = argparse.Namespace(**{**vars(opts), "timeout": min(opts.timeout, limits["task_minutes"] * 60) if limits["task_minutes"] else opts.timeout})
     try:
         result = process(api, task, per_task)
         if not result.pop("answered", False):  # a procedure's answer has already been sent
@@ -2848,7 +2862,7 @@ def in_hours(spec, hour):
 def clean_limits(raw):
     out = dict(DEFAULT_LIMITS)
     ranges = {"max_session_percent": (1, 100), "max_weekly_percent": (1, 100), "tasks_per_day": (0, 1000), "minutes_per_day": (0, 1440),
-              "tokens_per_day": (0, 10 ** 10), "task_minutes": (1, 720), "danus_workers": (1, 7), "danus_minutes": (5, 1440)}
+              "tokens_per_day": (0, 10 ** 10), "task_minutes": (0, 720), "danus_workers": (1, 7), "danus_minutes": (5, 1440)}
     for k, (low, high) in ranges.items():
         if k in raw:
             try:
@@ -4891,13 +4905,13 @@ class DanusRun:
                 raise Stop(f"Proving with {'Claude' if provider == 'claude' else 'ChatGPT'} directly on {here()} must be accepted.")
             accept_prover(provider)
         if provider == "claude":
-            model = str(raw.get("model") or load_prefs().get("danus_claude_model") or MODEL_AUTO["claude"]["derive"])
+            model = str(raw.get("model") or load_prefs().get("danus_claude_model") or prover_default_model("claude"))
             if not MODEL_NAME.fullmatch(model) or not model_fits("claude", model):
                 raise Stop("Choose a Claude model for this proof search.")
             if not run["minutes"]:
                 raise Stop("Claude does not report its usage to the client, so a proof search with Claude needs a time limit.")
         else:
-            model = str(raw.get("model") or load_prefs().get("danus_model") or codex_fallback(True))
+            model = str(raw.get("model") or load_prefs().get("danus_model") or prover_default_model("codex", True))
         run.update(engine=engine, prover="native")
         problem = billing_problem(provider, load_limits())
         if problem:
@@ -4953,7 +4967,7 @@ class DanusRun:
             round_minutes = int(os.environ.get("OQ_PROVER_ROUND_MINUTES") or 30)
             opts = types.SimpleNamespace(
                 provider=provider, model=s["model"], model_used=known_model(provider, s["model"]) or s["model"], verifier=verifier,
-                verifier_model=chosen_model(verifier, "review") if verifier != provider else s["model"], workers=s["workers"], lead=False, once=False,
+                verifier_model=(chosen_model(verifier, "review") or prover_default_model(verifier, True)) if verifier != provider else s["model"], workers=s["workers"], lead=False, once=False,
                 round_seconds=max(1, min(round_minutes, s["minutes"] or round_minutes)) * minute, lead_seconds=60 * minute,
                 wait_poll=float(os.environ.get("OQ_PROVER_POLL") or 20), lead_beat=float(os.environ.get("OQ_PROVER_BEAT") or 900), verify_timeout=1800,
                 should_stop=ended, procs=procs, on_fact=lambda fid: self.write(facts=sorted(set((self.read().get("facts") or []) + [int(fid)]))))
@@ -4997,6 +5011,16 @@ class DanusRun:
                         self.safe_round_end(api, r, str(e))
                         self.agent(n, state="idle")
                     except Exception as e:  # noqa: BLE001 - a failed round is recorded, and the agent goes on
+                        if self.wants_stop() or (state["time_up"] and not self.read().get("finish_round", True)):
+                            # Stopped on purpose: the AI's process was killed, which is not a failure (8 December 2026, Windows: Stop
+                            # now showed each round in progress as "failed: codex stopped with an error").
+                            try:
+                                api.post(f"/api/prover/rounds/{r['id']}/finish", {"seconds": 0, "summary": "Stopped before its end, as asked; its facts and notes are kept."})
+                            except ApiError:
+                                pass
+                            self.step("text", f"Round {r['id']} stopped, as asked. Its facts and notes are kept.", role)
+                            self.agent(n, state="idle")
+                            return
                         self.safe_round_end(api, r, f"{type(e).__name__}: {e}")
                         self.step("error", f"Round {r['id']} failed: {str(e)[:250]}", role)
                         self.agent(n, state="error", error=str(e)[:300])
@@ -5015,6 +5039,8 @@ class DanusRun:
                 t.start()
                 threads.append(t)
                 time.sleep(float(os.environ.get("OQ_PROVER_STAGGER") or 2))  # the first one takes the lead round
+                if i == 0 and s["workers"] > 1:
+                    prover_first_plan(api, c, ended, opts.lead_seconds)
             last = time.time()
             failures = 0
             while any(t.is_alive() for t in threads):
@@ -5684,8 +5710,9 @@ def prover_progress(run):
 
 
 def proof_engine():
-    """The proof search the Prove new facts page runs: the native prover (docs/PROVER.md), or Danus when the member chose it."""
-    return "danus" if load_prefs().get("proof_engine") == "danus" else "native"
+    """The proof search the Prove new facts page runs: the native prover (docs/PROVER.md). Danus is no longer offered in the app
+    (8 December 2026): a choice of Danus saved by an earlier client is ignored, and Danus stays in the command line (`oq.py danus`)."""
+    return "native"
 
 
 def prover_accepted(provider):
@@ -5722,7 +5749,9 @@ def danus_rounds_running(statuses):
 
 def danus_block(run):
     """(reason, retry_at, reading_failed) when Danus must not run now. The stricter of the run's and the general limits applies."""
-    limits = {**load_limits(), "tasks_per_day": 0}
+    # A proof search is started by hand with its own running time: the daily caps of background work (tasks, computing minutes,
+    # tokens) do not cut it short. With the Balanced caps (120 minutes, 2 million tokens) two agents stopped within the hour.
+    limits = {**load_limits(), "tasks_per_day": 0, "minutes_per_day": 0, "tokens_per_day": 0}
     now = time.time()
     claude = run.get("engine") == "claude"  # no percentage to read: the caps and Claude's own limit messages apply
     windows = None if claude else UsageReader.read("codex", max_age=20)
@@ -6222,7 +6251,9 @@ def worker_command(provider, gateway, workdir, model, web, role="worker"):
         out = ["claude", "-p", "--output-format", "json", "--mcp-config", json.dumps(config), "--strict-mcp-config", "--tools", tools,
                "--allowedTools", "mcp__prover", *(["WebSearch"] if web else []), "--permission-mode", "dontAsk"]
     else:
-        server = "{command=" + json.dumps(cmd[0]) + ",args=" + json.dumps(cmd[1:]) + ",tool_timeout_sec=7200}"
+        # Codex asks before each call of an MCP tool, and `codex exec` can ask nobody: "MCP tool call requires approval, but approval
+        # policy is never". On 8 December 2026 nine ChatGPT rounds on Windows ended in 30 seconds each without reaching one tool.
+        server = "{command=" + json.dumps(cmd[0]) + ",args=" + json.dumps(cmd[1:]) + ",tool_timeout_sec=7200,default_tools_approval_mode=\"approve\"}"
         out = ["codex"] + (["--search"] if web else []) + ["exec", "--sandbox", "read-only", "--skip-git-repo-check", "--ephemeral", "--json",
                                                            "-c", f"mcp_servers.prover={server}", "-C", str(workdir)]
     if model:
@@ -6308,9 +6339,13 @@ def prover_round(api, campaign, round_, opts):
                         check_service_text(why, opts.provider, opts.model)
                         raise RuntimeError(f"{opts.provider} stopped with an error: {why.strip()[-300:]}")
                     try:
-                        said = str(json.loads(out).get("result") or "") if opts.provider == "claude" else out.strip().splitlines()[-1]
+                        said = round_summary(str(json.loads(out).get("result") or "") if opts.provider == "claude" else codex_said(out))
                     except (ValueError, IndexError):
                         said = ""
+                    if opts.provider == "codex":
+                        refused = codex_tools_refused(out)
+                        if refused:
+                            raise RuntimeError(f"codex could not use the prover's tools: {refused[:300]}")
                 except subprocess.TimeoutExpired:
                     active += time.time() - began
                     Ledger().add(seconds=time.time() - began)
@@ -6323,6 +6358,69 @@ def prover_round(api, campaign, round_, opts):
         finally:
             gate.close()
         return round(active if session else time.time() - started), said[:1000]
+
+
+def prover_first_plan(api, campaign, stopping, limit):
+    """A new campaign has no plan yet: the other workers wait for the lead's first one, at most `limit` seconds. On 8 December 2026
+    a second worker started two seconds after the lead, with no lane, and proved the same results as the first lane did."""
+    if campaign.get("guidance"):
+        return
+    end = time.time() + limit
+    while time.time() < end and not stopping():
+        try:
+            c = api.get(f"/api/prover/campaigns/{campaign['id']}")
+            if c.get("guidance") or c.get("status") != "active":
+                return
+        except ApiError:
+            pass
+        time.sleep(float(os.environ.get("OQ_PROVER_POLL") or 20))
+
+
+def codex_said(out):
+    """The last message of a `codex exec --json` session: its final "agent_message" item, not the "turn.completed" event that ends the
+    stream, which the platform showed as nine rounds' summaries on 8 December 2026."""
+    said = ""
+    for line in (out or "").splitlines():
+        try:
+            item = json.loads(line).get("item") or {}
+        except (ValueError, AttributeError):
+            continue
+        if item.get("type") == "agent_message" and item.get("text"):
+            said = item["text"]
+    return said
+
+
+def codex_tools_refused(out):
+    """Why Codex could not call the prover's tools, when every call it tried failed: such a round did no work, and saying so is
+    better than ending it quietly in thirty seconds."""
+    calls, error = 0, None
+    for line in (out or "").splitlines():
+        try:
+            m = json.loads(line)
+        except ValueError:
+            continue
+        item = m.get("item") or {} if isinstance(m, dict) else {}
+        if m.get("type") == "item.completed" and item.get("type") == "mcp_tool_call":
+            calls += 1
+            if item.get("status") != "failed":
+                return None
+            error = error or str((item.get("error") or {}).get("message") or "the call failed")
+    return error if calls else None
+
+
+def round_summary(text):
+    """What a worker says at the end of its round, as the round's summary. A worker that ends with a JSON object (in a code fence or
+    not) gives its "summary": on 8 December 2026 the platform showed a round's summary as a raw ```json block."""
+    t = (text or "").strip()
+    m = re.fullmatch(r"```(?:json)?\s*(\{.*\})\s*```", t, re.S) or re.fullmatch(r"(\{.*\})", t, re.S)
+    if m:
+        try:
+            x = json.loads(m.group(1))
+            if isinstance(x, dict) and isinstance(x.get("summary"), str) and x["summary"].strip():
+                return x["summary"].strip()
+        except ValueError:
+            pass
+    return t
 
 
 def prover_wake(api, box, opts):
@@ -6419,7 +6517,7 @@ def cmd_prove(a):
                   + (f"\n      {c['guidance']['summary'][:300]}" if c.get("guidance") else ""))
         return 0
     a.provider = detect_provider(a.provider)
-    a.model = a.model or chosen_model(a.provider, "derive")
+    a.model = a.model or chosen_model(a.provider, "derive") or prover_default_model(a.provider, True)
     a.model_used = known_model(a.provider, a.model)
     if not a.model_used or a.model_used in MODEL_ALIASES:
         # Facts record the exact model: one tiny request tells which model the alias stands for today.
@@ -6430,7 +6528,7 @@ def cmd_prove(a):
     others = [p for p in ("claude", "codex") if p != a.provider and shutil.which(p) and tool_signed_in(p)]
     # Another engine checks the work when there is one: its acceptance then counts as an independent check.
     a.verifier = a.verifier or (others[0] if others else a.provider)
-    a.verifier_model = a.verifier_model or (chosen_model(a.verifier, "review") if a.verifier != a.provider else a.model)
+    a.verifier_model = a.verifier_model or ((chosen_model(a.verifier, "review") or prover_default_model(a.verifier, True)) if a.verifier != a.provider else a.model)
     a.round_seconds = max(5, a.round_minutes) * 60
     a.lead_seconds = float(os.environ.get("OQ_PROVER_LEAD_SECONDS") or max(10, a.lead_minutes) * 60)
     a.wait_poll = float(os.environ.get("OQ_PROVER_POLL") or 20)
@@ -6450,9 +6548,11 @@ def cmd_prove(a):
     say(f"Campaign {c['id']}: {a.workers} worker(s) on {a.provider} ({a.model or 'default model'}), verified on {a.verifier} ({a.verifier_model or 'default model'}). "
         f"Stop with: python3 oq.py prove stop")
     threads = [threading.Thread(target=run.worker, args=(i + 1, c["id"]), daemon=True) for i in range(a.workers)]
-    for t in threads:
+    for i, t in enumerate(threads):
         t.start()
-        time.sleep(2)  # the first one takes the lead round
+        time.sleep(float(os.environ.get("OQ_PROVER_STAGGER") or 2))  # the first one takes the lead round
+        if i == 0 and a.workers > 1:
+            prover_first_plan(api, c, run.stopping, a.lead_seconds)
     try:
         for t in threads:
             while t.is_alive():
@@ -6856,10 +6956,6 @@ def make_handler(service, token, port):
                 # The proof search of the Prove new facts page, and its AI. The native prover needs no installation.
                 if DanusRun().alive():
                     raise Stop("Stop the proof search first.")
-                if b.get("proof_engine") is not None:
-                    if b["proof_engine"] not in ("native", "danus"):
-                        raise Stop("Choose the platform's prover or Danus.")
-                    save_prefs(proof_engine=b["proof_engine"])
                 if b.get("engine") is not None:
                     if b["engine"] not in ("chatgpt", "claude"):
                         raise Stop("Choose ChatGPT or Claude.")
@@ -7072,7 +7168,7 @@ def cmd_limits(a):
         print(f"Claude API: {key}, ${c['spent']:.2f} spent this month, {cap}, {'used now' if c['active'] else 'not used now'}{held}")
     print(f"Stop at: {limits['max_session_percent']}% of the session limit, {limits['max_weekly_percent']}% of the weekly limit (ChatGPT only)")
     print(f"Today: {day['tasks']}/{limits['tasks_per_day'] or 'no limit'} tasks, {round(day['seconds'] / 60)}/{limits['minutes_per_day'] or 'no limit'} min, {day['tokens']}/{limits['tokens_per_day'] or 'no limit'} tokens")
-    print(f"Per task: {limits['task_minutes']} min. Hours: {limits['hours'] or 'all day'}. Work: {', '.join(limits['kinds']) or 'none'}")
+    print(f"Per task: {str(limits['task_minutes']) + ' min' if limits['task_minutes'] else 'no limit'}. Hours: {limits['hours'] or 'all day'}. Work: {', '.join(limits['kinds']) or 'none'}")
     for provider in ("codex",):
         for w in (UsageReader.read(provider) or []):
             print(f"{provider} {w['name']} usage: {w['used']}%")
@@ -8263,7 +8359,7 @@ const meter=(l,v,max,txt,cap)=>{const p=max?Math.min(100,100*v/max):0;return`<di
 const hero=()=>{if(!S.connected)return`<section class="panel hero hold"><span class=dot></span><div><b>Connect your account</b><span>Three short steps, no command needed.</span></div><button class="btn primary" data-go=account>Set up</button></section>`;
  if(S.running&&S.stopping)return`<section class="panel hero hold" aria-live=polite><span class=dot></span><div><b>Stopping</b><span>The task under way finishes first, so that its work is not lost. The client takes no new task, and stops as soon as it is done.</span></div><button class=btn disabled title="Stop was pressed: the client stops after the task under way">Stopping…</button></section>`;
  if(S.running&&S.allowed){const c=S.current,pj=c&&(S.projects||[]).find(p=>p.id===c.project_id),mins=c?Math.max(1,Math.round((Date.now()/1000-c.started)/60)):0;return`<section class="panel hero on" aria-live=polite><span class=dot></span><div><b>Working for your projects</b><span>Using ${e(toolName(S.provider))}. ${c?'Your limits are checked before each task.':'Between tasks: it checks the queue every minute, within your limits.'}</span>${c?`<div class=now><small>Now</small><b title="${e(c.kind+(c.subject?': '+c.subject:''))}">${e(c.kind)}${c.subject?': '+e(c.subject):''}</b><span>${pj?e(pj.title)+' · ':''}for ${mins} min${c.model?' · '+e(c.model):''}</span></div>`:''}</div><button class=btn data-a=stop>Stop</button></section>`}
- if(S.running)return`<section class="panel hero hold"><span class=dot></span><div><b>On hold</b><span>${e(S.reason)}${S.retry_at?' Resumes around '+e(when(S.retry_at))+'.':''}</span></div><button class=btn data-a=stop>Stop</button></section>`;
+ if(S.running)return`<section class="panel hero hold"><span class=dot></span><div><b>On hold</b><span>${e(S.reason)}${S.retry_at?' Resumes around '+e(when(S.retry_at))+'.':''}</span></div>${limitLink(S.reason)}<button class=btn data-a=stop>Stop</button></section>`;
  return`<section class="panel hero"><span class=dot></span><div><b>Not running</b><span>Your AI account is not being used.</span></div><button class="btn primary" data-a=start ${S.provider?'':'disabled'}>Start</button></section>`};
 const toolName=t=>t==='claude'?'Claude':t==='codex'?'ChatGPT':'AI';
 // One figure of today: its value, what it is out of, a bar when there is a cap, and the cap the user set as a mark.
@@ -8321,7 +8417,7 @@ const limits=()=>{const cur=preset(draft),codex=S.tools?.codex?.signed_in||S.pro
  return`<h1>Limits</h1><p class=sub>How much of your AI subscription this computer may use, for all your active projects together. Limits are checked before each task. At a limit, work pauses until the reset or the next day.</p>
 <section class=panel><h2>Level</h2><div class=presets role=radiogroup aria-label="Level">${[...Object.entries(PRESETS),['custom',['Custom','Your own values, below.']]].map(([k,[l,d]])=>`<label class="preset ${cur===k?'on':''}"><input type=radio name=preset data-preset=${k} ${cur===k?'checked':''}><b>${l}</b><small>${d}</small></label>`).join('')}</div></section>
 <div class=grid><section class=panel><h2>Your subscription</h2>${codex?`<label class=f>Stop at this share of the ChatGPT session limit: ${draft.max_session_percent}%<small>ChatGPT reports its use; the share counts all your use, not only this computer.</small><input type=range min=5 max=100 step=5 data-l=max_session_percent value="${draft.max_session_percent}"></label><label class=f>Stop at this share of the weekly limit: ${draft.max_weekly_percent}%<input type=range min=5 max=100 step=5 data-l=max_weekly_percent value="${draft.max_weekly_percent}"></label>`:''}${S.provider==='claude'||!codex?`<div class=note>Claude does not report how much of your plan is used. The daily limits apply, and work stops when Claude reports a limit.</div>`:''}</section>
-<section class=panel><h2>Each day</h2>${num('tasks_per_day','Tasks','0 means no cap.',0,1000)}${num('minutes_per_day','Computing minutes','0 means no cap.',0,1440)}${num('task_minutes','Longest task, in minutes','A longer task is stopped, and tried again later.',1,720)}<details class=adv data-keep=limits-advanced ${OPEN.has('limits-advanced')?'open':''}><summary>Advanced</summary>${num('tokens_per_day','Tokens','Counted from what the AI tool reports. 0 means no cap.',0,10000000000)}</details></section></div>
+<section class=panel><h2>Each day</h2><p class=hint>For the tasks this computer takes from the platform. A proof search started on <b>Prove new facts</b> is not cut by these caps or by the longest task: it has its own running time, and stops at your usage limits.</p>${num('tasks_per_day','Tasks','0 means no cap.',0,1000)}${num('minutes_per_day','Computing minutes','0 means no cap.',0,1440)}${num('task_minutes','Longest task, in minutes','A longer task is stopped, and tried again later. 0 means no limit.',0,720)}<details class=adv data-keep=limits-advanced ${OPEN.has('limits-advanced')?'open':''}><summary>Advanced</summary>${num('tokens_per_day','Tokens','Counted from what the AI tool reports. 0 means no cap.',0,10000000000)}</details></section></div>
 <section class=panel><h2>Working hours</h2><label class=check>${sw('data-hall',!draft.hours,'All day')} <span><b>All day</b></span></label>${draft.hours?`<div class=hours><label class=f>From<select data-h=0>${hourOpts(h1)}</select></label><label class=f>Until<select data-h=1>${hourOpts(h2)}</select></label></div><p class=hint>Overnight works too, for example from 22:00 until 07:00.</p>`:''}</section>${saveBar()}`};
 const setupBox=()=>{const n=(draft||S.limits).kinds.length,l=preset(S.limits);return`<section class=panel><h2>This computer</h2><div class=row><div><b>Work</b><small>${n} kind${n===1?'':'s'} of work turned on</small></div><button class=btn data-go=work>Change</button></div><div class=row><div><b>Limits</b><small>${l==='custom'?'Custom':PRESETS[l][0]} · ${capText(S.limits.tasks_per_day)} tasks and ${S.limits.minutes_per_day?S.limits.minutes_per_day+' minutes':'no time cap'} a day${S.limits.hours?' · '+e(S.limits.hours.replace('-',':00 to '))+':00':''}</small></div><button class=btn data-go=limits>Change</button></div></section>`};
 const toolError=(n,x)=>{const j=(x.installed?S.jobs['login-'+n]:S.jobs['install-'+n])||{};return j.running||!j.error?'':`<div class=err role=alert>${e(j.error)}</div>`};
@@ -8336,15 +8432,19 @@ const updatesPanel=()=>{const u=S.update||{},engine=!!u.shell;const state=u.avai
 const fmtMin=m=>{m=Math.round(m);return m>=60?`${Math.floor(m/60)} h ${String(m%60).padStart(2,'0')}`:`${m} min`};
 const runLabels={starting:['Starting','warn'],running:['Running','good'],finishing:['Finishing the round','good'],waiting:['Waiting for the reset','warn'],stopping:['Stopping','warn'],stopped:['Finished',''],failed:['Failed','bad'],cancelled:['Cancelled',''],interrupted:['Interrupted','warn']};
 // A run that waits for a usage limit to reset continues by itself: say when, that nothing is lost, and what the person need not do.
+// A hold that comes from a limit set here says where to change it: the AI's own limit only resets (8 December 2026). The same patterns
+// as public/assets/js/client-limit.js on the platform.
+const limitPlace=r=>{r=String(r||'');return/^Outside your working hours|^Daily (?:task|time|token) limit reached|usage is at \d+%, and your limit is \d+%/.test(r)?'limits':/reached your cap of \$/.test(r)?'accounts':/\(stop set at \d+%\)/.test(r)?'run':/^Paused by you|paused on this computer/.test(r)?'paused':null};
+const limitLink=r=>{const p=limitPlace(r);return p==='limits'?'<button class="btn sm" data-go=limits title="Opens the Limits page, where the daily caps, the working hours and the share of your subscription this computer may use are set.">Change the limit</button>':p==='accounts'?'<button class="btn sm" data-go=account title="Opens the Accounts page, where the monthly cap of your Claude API key is set.">Change the cap</button>':''};
 const waitText=r=>{const left=r.retry_at?Math.max(0,r.retry_at-Date.now()/1000):0;return`${e(r.wait_reason||'Your usage limit is reached.')} It continues by itself${r.retry_at?`, in about ${fmtMin(left/60)}`:' once the limit resets'}: keep this app open and this computer awake. Nothing found so far is lost, and the waiting time does not count in the ${r.minutes?fmtMin(r.minutes)+' of ':''}running time.`};
-const runStatus=r=>{if(!r.status||r.status==='idle')return'';const l=runLabels[r.status]||[r.status,''];const active=r.active;let h=`<section class="panel hero ${r.status==='running'?'on':active?'hold':''}"><span class=dot></span><div><b>${r.status==='waiting'?(r.retry_at?`Proof search paused until ${e(when(r.retry_at))}`:'Proof search paused until the limit resets'):`Proof search: ${e(l[0])}`}</b><span>${r.status==='waiting'?waitText(r):r.status==='finishing'?'The time is up: each agent finishes the round it is in, so that its work is not lost, then stops (at most 60 more minutes).':active?'Your limits are checked continuously.':r.stop_reason?(r.status==='failed'?'Stopped: '+e(r.stop_reason):'Stopped at '+e(r.stop_reason)+'.'):''}</span></div>${active?`<button class="btn danger" data-a=danusstop ${r.status==='stopping'?'disabled':''}>${r.status==='stopping'?'Stopping…':'Stop now'}</button>`:''}</section>`;
+const runStatus=r=>{if(!r.status||r.status==='idle')return'';const l=runLabels[r.status]||[r.status,''];const active=r.active;let h=`<section class="panel hero ${r.status==='running'?'on':active?'hold':''}"><span class=dot></span><div><b>${r.status==='waiting'?(r.retry_at?`Proof search paused until ${e(when(r.retry_at))}`:'Proof search paused until the limit resets'):`Proof search: ${e(l[0])}`}</b><span>${r.status==='waiting'?waitText(r)+(limitPlace(r.wait_reason)==='run'?' This is the stop chosen for this run: a new run can use a higher one.':''):r.status==='finishing'?'The time is up: each agent finishes the round it is in, so that its work is not lost, then stops (at most 60 more minutes).':active?'Your limits are checked continuously.':r.stop_reason?(r.status==='failed'?'Stopped: '+e(r.stop_reason):'Stopped at '+e(r.stop_reason)+'.'):''}</span></div>${r.status==='waiting'?limitLink(r.wait_reason):''}${active?`<button class="btn danger" data-a=danusstop ${r.status==='stopping'?'disabled':''}>${r.status==='stopping'?'Stopping…':'Stop now'}</button>`:''}</section>`;
  if(active){const sec=r.active_seconds||0;h+='<section class=panel><h2>This run</h2>'+(r.minutes?meter('Running time',sec/60,r.minutes,`${fmtMin(sec/60)} of ${fmtMin(r.minutes)}`):meter('Running time',0,0,`${fmtMin(sec/60)}, no time limit`));for(const w of S.windows||[]){const cap=w.name==='weekly'?Math.min(r.stop_weekly,S.limits.max_weekly_percent):Math.min(r.stop_session,S.limits.max_session_percent);h+=meter(`${w.name==='weekly'?'Weekly':'Session'} usage`,w.used,100,`${w.used}%, stops at ${cap}%`+(w.resets_at?' · resets '+when(w.resets_at):''),cap)}h+=`<div class=row><div><b>New facts</b><small>${r.on_limit==='resume'?'Continues automatically after each reset':'Ends at the first limit'}</small></div><span class="pill good">${r.fact_count}</span></div></section>`}
  else if(r.status&&r.status!=='idle')h+=`<section class=panel><div class=row><div><b>Last run</b><small>${fmtMin((r.active_seconds||0)/60)} of computing</small></div><span class="pill good">${r.fact_count} new fact(s)</span></div></section>`;return h};
 // Ready-made settings for a run, the suggestion for the goal first; the detailed fields are under Advanced, where a change makes it "Custom".
 const runChoices=o=>{const a=danusAdvice(o,R.goal,S.danus.engine);return[['suggested','Suggested',`${a.workers} agent${a.workers===1?'':'s'}, ${fmtMin(a.minutes)}. ${a.why}`,{workers:a.workers,minutes:a.minutes,on_limit:'resume',finish_round:1}],
  ['short','Short try','1 agent, 1 h. A first look; it ends at a usage limit.',{workers:1,minutes:60,on_limit:'stop',finish_round:1}],
- ['long','Long run','1 agent, 4 h. Waits through usage limits and continues by itself.',{workers:1,minutes:240,on_limit:'resume',finish_round:1}],
- ['team','Team','3 agents, 2 h. Give each a different angle in Instructions.',{workers:3,minutes:120,on_limit:'resume',finish_round:1}]]};
+ ['long','Long run','1 agent, 8 h. Waits through usage limits and continues by itself.',{workers:1,minutes:480,on_limit:'resume',finish_round:1}],
+ ['team','Team','3 agents, 4 h. Give each a different angle in Instructions.',{workers:3,minutes:240,on_limit:'resume',finish_round:1}]]};
 const applyChoice=id=>{const c=runChoices(O[R.project_id]||{}).find(x=>x[0]===id);R.preset=id;if(c)Object.assign(R,c[3])};
 const runForm=()=>{const l=S.limits;if(!R||!S.projects.some(p=>p.id===R.project_id&&!p.paused)){R={project_id:(S.projects.find(p=>!p.paused)||{}).id||0,goal:'',prompt:R?.prompt||'',minutes:120,stop_session:Math.min(40,l.max_session_percent),stop_weekly:Math.min(50,l.max_weekly_percent),on_limit:'resume',workers:l.danus_workers,finish_round:1,preset:'suggested'};applyChoice('suggested')}
   // The questions of the project are loaded whenever they are missing: after a run starts (O is emptied), or after a load that failed.
@@ -8353,24 +8453,23 @@ const runForm=()=>{const l=S.limits;if(!R||!S.projects.some(p=>p.id===R.project_
  const o=O[R.project_id]||{questions:[],requests:[]};const time=R.minutes?fmtMin(R.minutes):'no time limit';const ch=runChoices(o);
  return`<section class="panel run-form"><h2>New proof search</h2><div class=grid><div><label class=f>Project<select data-r=project_id>${S.projects.map(p=>`<option value=${p.id} ${p.id===R.project_id?'selected':''} ${p.paused?'disabled':''}>${e(p.title)}${p.paused?' (paused)':''}</option>`).join('')}</select></label><label class=f>Goal<select data-r=goal><option value="">The whole project</option>${o.requests.length?`<optgroup label="Waiting requests">${o.requests.map(x=>`<option value="t${x.id}" ${R.goal==='t'+x.id?'selected':''}>${e(x.label)}</option>`).join('')}</optgroup>`:''}${o.questions.length?`<optgroup label="Questions">${o.questions.map(x=>`<option value="q${x.id}" ${R.goal==='q'+x.id?'selected':''}>${e(x.title)}</option>`).join('')}</optgroup>`:''}</select></label></div><div><label class=f>Instructions (optional)<textarea data-r=prompt rows=4 maxlength=4000 placeholder="For example: focus on the case k = 3">${e(R.prompt)}</textarea></label></div></div>
 <h3>How long, and with how many agents</h3><div class="presets run-presets" role=radiogroup aria-label="Settings of the run">${ch.map(([id,label,desc])=>`<label class="preset ${R.preset===id?'on':''}"><input type=radio name=rpreset data-rp=${id} ${R.preset===id?'checked':''}><b>${label}</b><small>${e(desc)}</small></label>`).join('')}</div>
-<details class=adv data-keep=danus-advanced ${OPEN.has('danus-advanced')?'open':''}><summary>Advanced: agents, time and limits${R.preset==='custom'?' (custom)':''}</summary><div class=grid><div><label class=f><span>Parallel agents: <span id=rw>${R.workers}</span></span><small>More agents use your subscription faster.</small><input type=range min=1 max=7 data-r=workers value="${R.workers}"></label><label class=f>Running time (minutes)<small>Time spent waiting does not count.${S.danus.engine==='claude'?' Required with Claude.':' 0 means no time limit.'}</small><input type=number min=${S.danus.engine==='claude'?1:0} max=43200 step=15 data-r=minutes value="${R.minutes}"></label><label class=check title="A round stopped in the middle is lost: nothing of it is kept for a later run."><input type=checkbox data-r=finish_round ${R.finish_round?'checked':''}> <span><b>Let each agent finish its round</b> when the time is up, at most 60 more minutes. Otherwise all stop at once.</span></label></div><div>${S.danus.engine==='claude'?`<div class=note>Claude does not report its usage percentage. The run stops at this time, at your daily caps, or when Claude reports a limit.</div>`:`<label class=f><span>Session usage reaches <span id=rs>${R.stop_session}</span>%</span><small>Your general limit is ${l.max_session_percent}%.</small><input type=range min=5 max=${l.max_session_percent} step=5 data-r=stop_session value="${R.stop_session}"></label><label class=f><span>Weekly usage reaches <span id=rk>${R.stop_weekly}</span>%</span><small>Your general limit is ${l.max_weekly_percent}%.</small><input type=range min=5 max=${l.max_weekly_percent} step=5 data-r=stop_weekly value="${R.stop_weekly}"></label>`}<h3>When a usage limit is reached</h3><label class=check><input type=radio name=onlimit data-r=on_limit value=stop ${R.on_limit==='stop'?'checked':''}> <span><b>End the run</b></span></label><label class=check><input type=radio name=onlimit data-r=on_limit value=resume ${R.on_limit==='resume'?'checked':''}> <span><b>Wait, and continue after the reset</b></span></label></div></div></details>
+<details class=adv data-keep=danus-advanced ${OPEN.has('danus-advanced')?'open':''}><summary>Advanced: agents, time and limits${R.preset==='custom'?' (custom)':''}</summary><div class=grid><div><label class=f><span>Parallel agents: <span id=rw>${R.workers}</span></span><small>More agents use your subscription faster.</small><input type=range min=1 max=7 data-r=workers value="${R.workers}"></label><label class=f>Running time (minutes)<small>Time spent waiting does not count.${S.danus.engine==='claude'?' Required with Claude.':' 0 means no time limit.'}</small><input type=number min=${S.danus.engine==='claude'?1:0} max=43200 step=15 data-r=minutes value="${R.minutes}"></label><label class=check title="A round stopped in the middle is lost: nothing of it is kept for a later run."><input type=checkbox data-r=finish_round ${R.finish_round?'checked':''}> <span><b>Let each agent finish its round</b> when the time is up, at most 60 more minutes. Otherwise all stop at once.</span></label></div><div>${S.danus.engine==='claude'?`<div class=note>Claude does not report its usage percentage. The run stops at this time, or when Claude reports a limit. Your daily caps of the Limits page do not apply to it.</div>`:`<label class=f><span>Session usage reaches <span id=rs>${R.stop_session}</span>%</span><small>Your general limit is ${l.max_session_percent}%.</small><input type=range min=5 max=${l.max_session_percent} step=5 data-r=stop_session value="${R.stop_session}"></label><label class=f><span>Weekly usage reaches <span id=rk>${R.stop_weekly}</span>%</span><small>Your general limit is ${l.max_weekly_percent}%.</small><input type=range min=5 max=${l.max_weekly_percent} step=5 data-r=stop_weekly value="${R.stop_weekly}"></label>`}<h3>When a usage limit is reached</h3><label class=check><input type=radio name=onlimit data-r=on_limit value=stop ${R.on_limit==='stop'?'checked':''}> <span><b>End the run</b></span></label><label class=check><input type=radio name=onlimit data-r=on_limit value=resume ${R.on_limit==='resume'?'checked':''}> <span><b>Wait, and continue after the reset</b></span></label></div></div></details>
 <div id=adv>${adviceBox()}</div><div class=note id=runsum>${runSummary(time)}</div><button class="btn primary run-btn" data-a=danusrun>▶ Start proving</button></section>`};
 // What to choose for a goal: one question is deepened by few agents for longer; a question with open sub-questions or a whole project
 // shares out. Each agent first spends a round reading the project (often 20-30 minutes with Claude): a short run stops there.
 const danusAdvice=(o,goal,engine)=>{const q=goal&&goal[0]==='q'?(o.questions||[]).find(x=>'q'+x.id===goal):null,subs=q?q.open_subs||0:0,claude=engine==='claude';
- if(goal&&goal[0]==='t')return{workers:1,minutes:claude?120:90,why:'A request asks for one result: one agent that goes deep is enough.'};
- if(q&&subs>=2)return{workers:Math.min(subs,3),minutes:120,why:`This question has ${subs} open sub-questions: each agent can take one. Say which in Instructions, or they may start on the same one.`};
- if(q)return{workers:1,minutes:claude?180:150,why:'One question: one agent that keeps going builds on its own notes, where several would each spend their first round reading the same things.'};
- const n=o.open_questions||0;return{workers:Math.max(2,Math.min(4,n)),minutes:120,why:n?`The whole project has ${n} open question${n===1?'':'s'}: agents spread over them, each working through several rounds.`:'The whole project: a few agents explore different directions.'}};
+ if(goal&&goal[0]==='t')return{workers:1,minutes:180,why:'A request asks for one result: one agent that goes deep is enough.'};
+ if(q&&subs>=2)return{workers:Math.min(subs,3),minutes:240,why:`This question has ${subs} open sub-questions: each agent can take one. Say which in Instructions, or they may start on the same one.`};
+ if(q)return{workers:1,minutes:360,why:'One question: one agent that keeps going builds on its own notes, where several would each spend their first round reading the same things.'};
+ const n=o.open_questions||0;return{workers:Math.max(2,Math.min(4,n)),minutes:240,why:n?`The whole project has ${n} open question${n===1?'':'s'}: agents spread over them, each working through several rounds.`:'The whole project: a few agents explore different directions.'}};
 const danusWarnings=(r,a,engine)=>{const w=[];if(r.minutes&&r.minutes<60)w.push(`${fmtMin(r.minutes)} is about one round of reading for an agent${engine==='claude'?' with Claude':''}: facts usually come after it.`);
  if(r.minutes&&r.workers>1&&r.minutes/r.workers<30)w.push('Many agents for a short time: most of the run goes to each agent reading the project.');
  if(r.workers>a.workers+1&&!String(r.prompt||'').trim())w.push(`More agents than this goal can share out: give each a different angle in Instructions, or use ${a.workers}.`);return w};
 const adviceBox=()=>{const a=danusAdvice(O[R.project_id]||{},R.goal,S.danus.engine),w=danusWarnings(R,a,S.danus.engine);
  return w.length?`<div class="note advice"><ul class=warns>${w.map(x=>`<li>${e(x)}</li>`).join('')}</ul></div>`:''};
-const runSummary=t=>`Runs for <b>${t}</b>${R.minutes&&R.finish_round?', then lets each agent finish its round':''}, and stops ${S.danus.engine==='claude'?'at your daily caps or when Claude reports a limit':`at <b>${R.stop_session}%</b> of the session or <b>${R.stop_weekly}%</b> of the week`}. ${R.on_limit==='resume'?(R.minutes?'It waits for each reset, then continues until the time is used.':'<b>It continues after every reset until you stop it.</b>'):'It ends at the first limit.'}`;
+const runSummary=t=>`Runs for <b>${t}</b>${R.minutes&&R.finish_round?', then lets each agent finish its round':''}, and stops ${S.danus.engine==='claude'?'when Claude reports a limit':`at <b>${R.stop_session}%</b> of the session or <b>${R.stop_weekly}%</b> of the week`}. ${R.on_limit==='resume'?(R.minutes?'It waits for each reset, then continues until the time is used.':'<b>It continues after every reset until you stop it.</b>'):'It ends at the first limit.'}`;
 const options=async()=>{const id=R?.project_id;if(!id||O[id]||OP[id])return;OP[id]=1;try{const r=await fetch('/api/danus/options',{method:'POST',headers:{'Content-Type':'application/json','X-OQ-Token':T},body:JSON.stringify({project_id:id})});if(r.ok){O[id]=await r.json();if(R&&R.preset&&R.preset!=='custom')applyChoice(R.preset);if(view==='danus'){const a=document.activeElement;if(a?.dataset?.r!=='goal')render()}}}catch{}finally{delete OP[id]}};
-const here=()=>S.danus?.here||'this computer';const CLAUDE_WARNING=()=>'Prove with Claude, directly on '+here()+'?\n\nThe agents have no shell. They can read only their folder, their project and their instructions, and write only in their folder. They can search the web, and what they read is sent to Claude. This uses your Claude subscription, and Claude does not report how much of it remains.';const engineChoice=d=>`<div class=mode-pick role=radiogroup aria-label="AI engine"><b>AI engine</b><label class=check><input type=radio name=dengine data-dengine=chatgpt ${d.engine!=='claude'?'checked':''} ${S.danus_run?.active?'disabled':''}> <span><b>ChatGPT</b>. Reports its usage.</span></label><label class=check><input type=radio name=dengine data-dengine=claude ${d.engine==='claude'?'checked':''} ${S.danus_run?.active?'disabled':''}> <span><b>Claude</b> (experimental). ${d.api_only?'Uses your Claude API key, as chosen on the Accounts page: no subscription needed.':'Uses your Claude plan. In the isolated machine, it needs a token you create once.'}</span></label></div>`;const NATIVE_WARNING=()=>'Run proof searches directly on '+here()+'?\n\nThe AI agents stay inside the Codex sandbox: they can write only in their folder and temporary folders, and have no direct network access. But they CAN READ the files of your account, and what they read can be sent to ChatGPT as part of their work. An isolated machine prevents this. Choose this only if you trust the problems and sources you give them.';
-const modeChoice=d=>d.can_native?`<div class=mode-pick role=radiogroup aria-label="Where proving runs"><label class=check><input type=radio name=dmode data-dmode=isolated ${d.mode!=='native'?'checked':''}> <span><b>Isolated machine</b> (recommended). The agents cannot see your files. Can use about 8 GB of disk.${d.engine==='claude'?' Claude signs in there with a token you create once.':''}</span></label><label class=check><input type=radio name=dmode data-dmode=native ${d.mode==='native'?'checked':''}> <span><b>Directly on ${here()}</b>. About 1 GB. ${d.engine==='claude'?'The agents have no shell, and read only their folder and project; Claude uses the sign-in of '+here()+'.':'The agents can write only in their folder and temporary folders, but <b>can read your files</b>.'}</span></label></div>`:'<p>The agents run in a separate machine that cannot see your files. It can use about 8 GB of disk.</p>';
+const here=()=>S.danus?.here||'this computer';const CLAUDE_WARNING=()=>'Prove with Claude, directly on '+here()+'?\n\nThe agents have no shell. They can read only their folder, their project and their instructions, and write only in their folder. They can search the web, and what they read is sent to Claude. This uses your Claude subscription, and Claude does not report how much of it remains.'
 const money=x=>'$'+(+x||0).toFixed(2);
 const apiNow=a=>a.active?'<span class="pill good">Used now</span>':'<span class=pill>Not used now</span>';
 const apiWhy=(a,v,m=v==='api_then'?' Claude works on your plan meanwhile.':v==='api'?' Claude waits.':'')=>a.held_reason?(a.held_until-Date.now()/1000>7*86400?`Held until you save another key: ${e(a.held_reason)}`:`Held until ${e(when(a.held_until))}: ${e(a.held_reason)}`)+m:a.capped?`This month's cap is reached: the key is used again from the 1st.`+m:!a.key&&!a.env_key?(v==='api'?'No key is saved: Claude waits until you save one below. With this choice it never uses your subscription.':v==='api_then'?'No key is saved: Claude works on your plan until you save one below.':'No key is saved: until you save one below, Claude works on your subscription, and waits at its limits.'):v==='hold'?(a.active?`Your subscription is on hold${S.day?.holds?.claude?' until '+e(when(S.day.holds.claude.until)):''}: Claude works with the key until the reset.`:'Claude uses your subscription; the key takes over when the subscription is on hold, until its reset.'):'Every Claude call goes through the key.';
@@ -8381,14 +8480,13 @@ let h=`<fieldset class=billing><legend>Claude</legend><div class=bill-q><span cl
 if(v!=='subscription'){const key=a.key&&!AKR?`<div class=row><div><b>API key saved</b><small>On this computer only, readable by your account alone. Claude gets it; the platform and the agents never do.</small></div><div class=actions><button class=btn data-a=apikeyreplace>Replace</button><button class="btn danger" data-a=apikeyremove>Remove</button></div></div>`:`<label class=f>Claude API key<small>Create it on platform.claude.com, under API keys.${a.env_key&&!a.key?' Until you save one, the key in this program\'s environment (ANTHROPIC_API_KEY) is used.':''}</small><input id=akey type=password autocomplete=off spellcheck=false placeholder="sk-ant-…"></label>${AKE?`<div class=err id=akerr role=alert>${e(AKE)}</div>`:''}<div class=actions><button class="btn primary" data-a=apikeysave>Save the key</button>${AKR?'<button class=btn data-a=apikeycancel>Cancel</button>':''}</div>`;
 h+=`<div class=api-box><div class=row><div><b>This month: ${money(a.spent)}${a.cap?' of '+money(a.cap):''}</b><small>${e(apiWhy(a,v))}</small></div>${apiNow(a)}</div>${key}<label class=f>Monthly cap, in dollars<small>Measured on this computer from the cost Claude reports. At the cap, the key is no longer used until the 1st${v==='api'?' and Claude waits':v==='api_then'?' and Claude works on your plan':''}. 0 means no cap.</small><span class=cap-row><input id=acap type=number min=0 max=100000 step=10 value="${a.cap}"><button class=btn data-a=apicapsave>Save the cap</button></span></label></div>`}
 return h+'</fieldset>'};
-const claudeConnect=d=>{if(d.engine!=='claude'||d.mode==='native')return'';if(d.api_only&&!d.claude_token&&!CTR)return`<div class=inst-part><b>Claude signs in with your API key in the isolated machine</b><small class=block>You chose your API key for all Claude work on the Accounts page, so no subscription token is needed. The key is put in the machine while a proof search runs, and removed after.</small><div class=actions><button class=btn data-go=account>Change on Accounts</button><button class=btn data-a=claudetokenreplace title="Lets Claude use your subscription in the isolated machine if you switch back to it on the Accounts page">Add a subscription token</button></div></div>`;if(d.claude_token&&!CTR)return`<div class=inst-part><b>Claude is connected to the isolated machine</b><small class=block>With the token you created. It is kept on this computer and copied into the machine when a proof search starts; only Claude reads it.</small><div class=actions><button class=btn data-a=claudetokenreplace>Replace the token</button><button class="btn danger" data-a=claudetokenremove>Remove it</button></div></div>`;return`<div class=note><b>Connect Claude to the isolated machine</b><br>The machine cannot use the sign-in of this computer, so Claude signs in there with a token you create once.<ol><li><button class=btn data-a=claudetokenterm>Open a terminal with claude setup-token</button> Sign in in your browser: the terminal then shows a token that starts with <code>sk-ant-</code>.</li><li><label class=f>Paste the token<input id=ctok type=password autocomplete=off spellcheck=false placeholder="sk-ant-…"></label>${CTE?`<div class=err id=cterr role=alert>${e(CTE)}</div>`:''}<button class="btn primary" data-a=claudetoken>Save the token</button></li></ol><small>It stays on this computer and in the isolated machine, and only Claude reads it: the agents cannot. Remove it here at any time.</small></div>`};
-// The platform's prover (docs/PROVER.md) is the default: no installation, the same on macOS, Windows and Linux. Danus stays available.
+// The platform's prover (docs/PROVER.md): no installation, the same on macOS, Windows and Linux. Danus is no longer offered in the app
+// (8 December 2026); its commands stay in the command line.
 const proverTool=d=>d.engine==='claude'?'claude':'codex';
 const proverProblem=d=>{const t=S.tools?.[proverTool(d)]||{},n=d.engine==='claude'?'Claude':'ChatGPT';return!t.installed?`${n} is not installed on ${here()}. Install it on the Accounts page, or choose the other AI below.`:!t.signed_in?`Sign in to ${n} on the Accounts page first.`:''};
 const PROVER_WARNING=d=>d.engine==='claude'?CLAUDE_WARNING():'Prove with ChatGPT, directly on '+here()+'?\n\nThe agents run in the Codex read-only sandbox: they have no shell, write nothing and have no network of their own, and they reach the project only through the prover\'s tools. But they CAN READ the files of your account, and what they read can be sent to ChatGPT as part of their work. They can search the web. This uses your ChatGPT subscription.';
-const proverPanel=(d,r)=>{const off=r.active?'disabled':'',nat=d.prover!=='danus';return`<section class=panel><h2>How proofs are searched</h2><div class=mode-pick role=radiogroup aria-label="Proof search"><label class=check><input type=radio name=pengine data-pchoice=native ${nat?'checked':''} ${off}> <span><b>The platform's prover</b> (recommended). Agents on ${here()} work from the project's own facts and notes, and a separate session checks each proof before it is added. Nothing to install.</span></label><label class=check><input type=radio name=pengine data-pchoice=danus ${nat?'':'checked'} ${off}> <span><b>Danus</b>, the original open-source system. It needs an installation (about 1 GB, 8 GB in an isolated machine) and its facts are merged into the project after each round.</span></label></div>${nat?`<div class=mode-pick role=radiogroup aria-label="AI of the agents"><b>AI of the agents</b><label class=check><input type=radio name=pai data-pai=chatgpt ${d.engine!=='claude'?'checked':''} ${off}> <span><b>ChatGPT</b>. Reports its usage: the run stops at the session and weekly percentages you set.</span></label><label class=check><input type=radio name=pai data-pai=claude ${d.engine==='claude'?'checked':''} ${off}> <span><b>Claude</b>. ${d.api_only?'Uses your Claude API key, as chosen on the Accounts page.':'Uses your Claude plan, which does not report how much of it remains: a run needs a time limit.'}</span></label><small class=block>When both are signed in, the other AI checks each proof.</small></div>`:''}${r.active?'<small class=block>Stop the proof search to change these.</small>':''}</section>`};
-const danus=()=>{const d=S.danus,r=S.danus_run||{};if(d.prover==='danus')return danusPage()+proverPanel(d,r);const pb=proverProblem(d);return`<h1>Prove new facts</h1><p class=sub>A team of AI agents searches for new proofs of the project's questions, building on its facts. Each proof is checked by a separate session before it is added, and people review it like any other. It is the heaviest use of your subscription, so it runs only when you press Start.</p>${pb&&!r.active?`<div class=note role=status>${e(pb)} <button class=btn data-go=account>Open Accounts</button></div>`:''}${runStatus(r)}${r.active||pb?'':runForm()}${proverPanel(d,r)}`};
-const danusPage=()=>{const d=S.danus,j=S.jobs.danus?.running,r=S.danus_run||{};return`<h1>Prove new facts</h1><p class=sub>A team of AI agents searches for new proofs, using the open-source system Danus. It is the heaviest use of your subscription, so it runs only when you press Start.</p>${d.error?`<div class=err>${e(d.error)}</div>`:''}${d.login?`<section class=panel><div class=note><b>Sign in to ChatGPT to start proving</b><br>Open <a href="${e(d.login.url)}" target=_blank rel="noopener noreferrer">${e(d.login.url)}</a> and enter:<div class=code>${e(d.login.code)}</div></div></section>`:''}${d.ready?runStatus(r)+(r.active?'':runForm())+`<section class=panel><div class="row inst-head"><div><b>Installed</b><small>${d.engine==='claude'?(d.mode==='native'?'Runs on Claude, directly on '+here()+', with no shell.':'Runs on Claude in an isolated '+e(d.backend||'machine')+', with no shell.'):d.mode==='native'?'Runs directly on '+here()+', inside the Codex sandbox.':'Runs in an isolated '+e(d.backend||'machine')+'.'}</small></div><div class=actions>${d.can_native?`<button class=btn data-a=danusmode ${j||r.active?'disabled':''}>${d.mode==='native'?'Use an isolated machine':'Run directly on '+here()}</button>`:''}<button class="btn danger" data-a=danusremove ${j||r.active?'disabled':''}>Remove the prover</button></div></div><div class=inst-part>${engineChoice(d)}</div>${claudeConnect(d)}${d.isolated_installed?`<div class=row><div><b>Isolated machine</b><small>Still on ${here()}, and can use about 8 GB.</small></div><button class="btn danger" data-a=danusremoveiso ${j||r.active?'disabled':''}>Remove it</button></div>`:''}</section>`:`<section class=panel>${d.unavailable?`<div class=note>${e(d.unavailable)}</div>${engineChoice(d)}`:j?`<div class=row><div><b>${e(d.step||'Installing')}</b><small>You can keep using your computer.</small></div><span class=pill>In progress</span></div>`:`<p>The first installation takes several minutes.</p>${engineChoice(d)}${modeChoice(d)}${claudeConnect(d)}<button class="btn primary" data-a=danus>Set up proving</button>`}</section>`}`};
+const proverPanel=(d,r)=>{const off=r.active?'disabled':'';return`<section class=panel><h2>AI of the agents</h2><div class=mode-pick role=radiogroup aria-label="AI of the agents"><label class=check><input type=radio name=pai data-pai=chatgpt ${d.engine!=='claude'?'checked':''} ${off}> <span><b>ChatGPT</b>. Reports its usage: the run stops at the session and weekly percentages you set.</span></label><label class=check><input type=radio name=pai data-pai=claude ${d.engine==='claude'?'checked':''} ${off}> <span><b>Claude</b>. ${d.api_only?'Uses your Claude API key, as chosen on the Accounts page.':'Uses your Claude plan, which does not report how much of it remains: a run needs a time limit.'}</span></label><small class=block>Agents on ${here()} work from the project's own facts and notes, and a separate session checks each proof before it is added. When both AIs are signed in, the other one checks each proof.${r.active?' Stop the proof search to change the AI.':''}</small></div></section>`};
+const danus=()=>{const d=S.danus,r=S.danus_run||{};const pb=proverProblem(d);return`<h1>Prove new facts</h1><p class=sub>A team of AI agents searches for new proofs of the project's questions, building on its facts. Each proof is checked by a separate session before it is added, and people review it like any other. It is the heaviest use of your subscription, so it runs only when you press Start.</p>${pb&&!r.active?`<div class=note role=status>${e(pb)} <button class=btn data-go=account>Open Accounts</button></div>`:''}${runStatus(r)}${r.active||pb?'':runForm()}${proverPanel(d,r)}`};
 const size=n=>n>=1048576?(n/1048576).toFixed(1)+' MB':n?Math.max(1,Math.round(n/1024))+' KB':'0 KB';
 const longDate=t=>t?new Date(t*1000).toLocaleDateString([],{day:'numeric',month:'short',year:'numeric'}):'';
 const backup=()=>{const b=S.backup,s=b.settings,j=S.jobs.backup;BD=BD||{...s};const busy=j?.running||b.current;const fails=b.projects.filter(p=>p.error).length;const next=b.projects.map(p=>p.next_at).filter(Boolean).sort((x,y)=>x-y)[0];
@@ -8397,13 +8495,13 @@ const backup=()=>{const b=S.backup,s=b.settings,j=S.jobs.backup;BD=BD||{...s};co
 // The page is drawn again every few seconds: a section the user opened stays open (each details element with data-keep is remembered).
 const OPEN=new Set();document.addEventListener('toggle',ev=>{const d=ev.target;if(d?.dataset?.keep){if(d.open)OPEN.add(d.dataset.keep);else OPEN.delete(d.dataset.keep)}},true);
 const render=()=>{if(pressing)return;const a=document.activeElement;if(a&&['INPUT','SELECT','TEXTAREA'].includes(a.tagName)&&view!=='home')return;for(const b of document.querySelectorAll('nav button')){b.classList.toggle('on',b.dataset.v===view);b.setAttribute('aria-current',b.dataset.v===view?'page':'false')}document.getElementById('ver').innerHTML=versionBox();const nd=document.getElementById('navdot');if(nd){nd.className=S.running&&S.allowed&&!S.stopping?'on':S.running?'hold':'';nd.title=S.running?(S.allowed?'Working':'On hold'):'Not running'}const m=document.getElementById('m');const sc=m.querySelector('.log')?.scrollTop;m.innerHTML=topbar()+(msg?`<div class=err role=alert>${e(msg)}</div>`:'')+{home,work,limits,danus,backup,account}[view]();if(sc)m.querySelector('.log').scrollTop=sc};
-document.addEventListener('click',ev=>{pressing=false;const b=ev.target.closest('button');if(!b)return;if(b.dataset.v||b.dataset.go){if(['work','limits'].includes(view)&&dirty()&&!confirm('Discard your unsaved changes?'))return;view=b.dataset.v||b.dataset.go;history.replaceState(null,'','#'+view);msg='';draft={...S.limits};MD=null;MO={};BD=null;return render()}if(b.dataset.pswitch){const q=S.projects.find(p=>p.id===+b.dataset.pswitch);return call('/api/project/pause',{project_id:q.id,paused:!q.paused})}if(b.dataset.tool)return call('/api/tool/'+b.dataset.tool,{tool:b.dataset.n});if(b.dataset.use)return call('/api/limits',{}).then(()=>call('/api/start',{provider:b.dataset.use}));const x=b.dataset.a;if(x==='start')call('/api/start',{provider:S.provider});if(x==='stop'){S.stopping=true;render();call('/api/stop')}if(x==='disconnect'&&confirm('Disconnect this computer?'))call('/api/disconnect');if(x==='connect'&&!connecting){CF={url:document.getElementById('url').value,key:document.getElementById('key').value};connecting=true;connectErr='';render();call('/api/connect',CF).then(()=>{connecting=false;if(msg){connectErr=msg;msg=''}else{CF={};connectErr=''}render();document.getElementById('cerr')?.scrollIntoView({block:'center'})})}if(x==='save')saveAll();if(x==='discard'){draft={...S.limits};MD=null;MO={};render()}if(x==='updatecheck'){checking=true;render();call('/api/update/check').finally(()=>{checking=false;render()})}if(x==='updateapply'&&confirm('Install version '+S.update.latest+' now?\n\n'+updateEffect(S.update)+(S.update.mode==='engine'?' Your settings, accounts and projects are kept.':''))){updating=true;render();call('/api/update/apply').finally(()=>{if(msg){updating=false;render()}else setTimeout(()=>{updating=false;load()},6000)})}if(x==='updateauto')call('/api/update/auto',{on:!S.update.auto});if(x==='backupnow')call('/api/backup/run');if(x==='backupopen')call('/api/backup/open');if(x==='backupsave'){document.activeElement?.blur();call('/api/backup/settings',BD).then(()=>{if(!msg){BD=null;render()}})}if(x==='danus'){if(S.danus.engine==='claude'&&!S.danus.claude_ready){if(S.danus.mode!=='native'){msg='Connect Claude to the isolated machine first: create a token and paste it above.';return render()}if(!confirm(CLAUDE_WARNING()))return;call('/api/danus/engine',{engine:'claude',accept:true}).then(()=>{if(!msg)call('/api/danus/setup')})}else call('/api/danus/setup')}if(x==='debugtoggle'){const on=!S.debug?.on;if(on&&!confirm('Record everything for an audit?\n\n'+DEBUG_TEXT))return;call('/api/debug',{on})}if(x==='debugsend')call('/api/debug',{send:true});if(x==='apikeysave'){const i=document.getElementById('akey'),v=i?.value||'';if(i)i.value='';call('/api/claude-api-key',{key:v}).then(()=>{AKE=msg;msg='';if(!AKE)AKR=0;render();document.getElementById('akerr')?.scrollIntoView({block:'center'})})}if(x==='apikeyreplace'){AKR=1;AKE='';render()}if(x==='apikeycancel'){AKR=0;AKE='';render()}if(x==='apikeyremove'&&confirm('Remove the Claude API key from this computer? Claude then works only with your subscription, unless a key is set in this program\'s environment. Your choice of billing is kept.'))call('/api/claude-api-key',{remove:true});if(x==='apicapsave'){const c=document.getElementById('acap');call('/api/limits',{claude_api_cap_usd:c?+c.value:0}).then(()=>{if(!msg)draft={...S.limits}})}if(x==='claudetokenterm')call('/api/danus/claude-setup-token');if(x==='claudetoken'){const i=document.getElementById('ctok'),v=i?.value||'';if(i)i.value='';call('/api/danus/claude-token',{token:v}).then(()=>{CTE=msg;msg='';if(!CTE)CTR=0;render();document.getElementById('cterr')?.scrollIntoView({block:'center'})})}if(x==='claudetokenreplace'){CTR=1;render()}if(x==='claudetokenremove'&&confirm('Remove the Claude token from this computer? Proof searches with Claude in the isolated machine cannot start until you connect Claude again.'))call('/api/danus/claude-token',{remove:true});if(x==='danusmode'){const m=S.danus.mode==='native'?'isolated':'native';if(m==='isolated'||confirm(NATIVE_WARNING()))call('/api/danus/mode',{mode:m,accept:m==='native'})}if(x==='danusremoveiso'&&confirm('Remove the isolated machine and free its disk space?'))call('/api/danus/remove',{mode:'isolated'});if(x==='danusstop'&&confirm('Stop the proof search now? Its facts so far are kept.'))call('/api/danus/stop');if(x==='danusrun'){document.activeElement?.blur();const g=R.goal||'',b={project_id:R.project_id,prompt:R.prompt,minutes:R.minutes,stop_session:R.stop_session,stop_weekly:R.stop_weekly,on_limit:R.on_limit,workers:R.workers,finish_round:!!R.finish_round,task_id:g[0]==='t'?+g.slice(1):null,question_id:g[0]==='q'?+g.slice(1):null};if(R.on_limit==='resume'&&!R.minutes&&!confirm('This run continues after every reset until you stop it. Start it?'))return;if(S.danus.prover!=='danus'&&!(S.danus.prover_accepted||{})[proverTool(S.danus)]){if(!confirm(PROVER_WARNING(S.danus)))return;b.accept=true}call('/api/danus/run',b).then(()=>{if(!msg)O={}})}if(x==='danusremove'&&confirm('Remove the prover and its isolated machine?'))call('/api/danus/remove');if(x==='useadvice'){const a=danusAdvice(O[R.project_id]||{},R.goal,S.danus.engine);R.workers=a.workers;R.minutes=a.minutes;render()}});
+document.addEventListener('click',ev=>{pressing=false;const b=ev.target.closest('button');if(!b)return;if(b.dataset.v||b.dataset.go){if(['work','limits'].includes(view)&&dirty()&&!confirm('Discard your unsaved changes?'))return;view=b.dataset.v||b.dataset.go;history.replaceState(null,'','#'+view);msg='';draft={...S.limits};MD=null;MO={};BD=null;return render()}if(b.dataset.pswitch){const q=S.projects.find(p=>p.id===+b.dataset.pswitch);return call('/api/project/pause',{project_id:q.id,paused:!q.paused})}if(b.dataset.tool)return call('/api/tool/'+b.dataset.tool,{tool:b.dataset.n});if(b.dataset.use)return call('/api/limits',{}).then(()=>call('/api/start',{provider:b.dataset.use}));const x=b.dataset.a;if(x==='start')call('/api/start',{provider:S.provider});if(x==='stop'){S.stopping=true;render();call('/api/stop')}if(x==='disconnect'&&confirm('Disconnect this computer?'))call('/api/disconnect');if(x==='connect'&&!connecting){CF={url:document.getElementById('url').value,key:document.getElementById('key').value};connecting=true;connectErr='';render();call('/api/connect',CF).then(()=>{connecting=false;if(msg){connectErr=msg;msg=''}else{CF={};connectErr=''}render();document.getElementById('cerr')?.scrollIntoView({block:'center'})})}if(x==='save')saveAll();if(x==='discard'){draft={...S.limits};MD=null;MO={};render()}if(x==='updatecheck'){checking=true;render();call('/api/update/check').finally(()=>{checking=false;render()})}if(x==='updateapply'&&confirm('Install version '+S.update.latest+' now?\n\n'+updateEffect(S.update)+(S.update.mode==='engine'?' Your settings, accounts and projects are kept.':''))){updating=true;render();call('/api/update/apply').finally(()=>{if(msg){updating=false;render()}else setTimeout(()=>{updating=false;load()},6000)})}if(x==='updateauto')call('/api/update/auto',{on:!S.update.auto});if(x==='backupnow')call('/api/backup/run');if(x==='backupopen')call('/api/backup/open');if(x==='backupsave'){document.activeElement?.blur();call('/api/backup/settings',BD).then(()=>{if(!msg){BD=null;render()}})}if(x==='debugtoggle'){const on=!S.debug?.on;if(on&&!confirm('Record everything for an audit?\n\n'+DEBUG_TEXT))return;call('/api/debug',{on})}if(x==='debugsend')call('/api/debug',{send:true});if(x==='apikeysave'){const i=document.getElementById('akey'),v=i?.value||'';if(i)i.value='';call('/api/claude-api-key',{key:v}).then(()=>{AKE=msg;msg='';if(!AKE)AKR=0;render();document.getElementById('akerr')?.scrollIntoView({block:'center'})})}if(x==='apikeyreplace'){AKR=1;AKE='';render()}if(x==='apikeycancel'){AKR=0;AKE='';render()}if(x==='apikeyremove'&&confirm('Remove the Claude API key from this computer? Claude then works only with your subscription, unless a key is set in this program\'s environment. Your choice of billing is kept.'))call('/api/claude-api-key',{remove:true});if(x==='apicapsave'){const c=document.getElementById('acap');call('/api/limits',{claude_api_cap_usd:c?+c.value:0}).then(()=>{if(!msg)draft={...S.limits}})}if(x==='danusstop'&&confirm('Stop the proof search now? Its facts so far are kept.'))call('/api/danus/stop');if(x==='danusrun'){document.activeElement?.blur();const g=R.goal||'',b={project_id:R.project_id,prompt:R.prompt,minutes:R.minutes,stop_session:R.stop_session,stop_weekly:R.stop_weekly,on_limit:R.on_limit,workers:R.workers,finish_round:!!R.finish_round,task_id:g[0]==='t'?+g.slice(1):null,question_id:g[0]==='q'?+g.slice(1):null};if(R.on_limit==='resume'&&!R.minutes&&!confirm('This run continues after every reset until you stop it. Start it?'))return;if(S.danus.prover!=='danus'&&!(S.danus.prover_accepted||{})[proverTool(S.danus)]){if(!confirm(PROVER_WARNING(S.danus)))return;b.accept=true}call('/api/danus/run',b).then(()=>{if(!msg)O={}})}if(x==='useadvice'){const a=danusAdvice(O[R.project_id]||{},R.goal,S.danus.engine);R.workers=a.workers;R.minutes=a.minutes;render()}});
 document.addEventListener('pointerdown',()=>{pressing=true});for(const n of ['pointerup','pointercancel'])document.addEventListener(n,()=>setTimeout(()=>{pressing=false},0));document.addEventListener('input',ev=>{const t=ev.target;if(t.dataset.c){CF[t.dataset.c]=t.value;connectErr=''}if(t.dataset.b&&BD){const k=t.dataset.b;BD[k]=k==='enabled'?t.checked:k==='folder'?t.value:+t.value;if(t.type==='checkbox'||t.tagName==='SELECT')t.blur()}if(t.dataset.l){draft[t.dataset.l]=t.type==='text'?t.value:+t.value;if(t.type==='range'){t.closest('label').firstChild.textContent=t.closest('label').firstChild.textContent.replace(/\d+%/,t.value+'%')}refreshBar()}if(t.dataset.k){draft.kinds=[...document.querySelectorAll('[data-k]')].filter(x=>x.checked).map(x=>x.dataset.k);t.blur();render()}if('danus'in t.dataset)draft.danus_enabled=t.checked;if(t.dataset.r&&R){const k=t.dataset.r;R[k]=k==='finish_round'?(t.checked?1:0):['goal','prompt','on_limit'].includes(k)?t.value:+t.value;if(['workers','minutes','on_limit','finish_round','stop_session','stop_weekly'].includes(k)&&R.preset!=='custom'){R.preset='custom';OPEN.add('danus-advanced');document.querySelectorAll('[data-rp]').forEach(x=>{x.checked=false;x.closest('.preset')?.classList.remove('on')})}if(k==='goal'&&R.preset!=='custom'){applyChoice(R.preset);t.blur();render()}if(k==='project_id'){R.goal='';t.blur();options();render()}const set=(i,v)=>{const x=document.getElementById(i);if(x)x.textContent=v};if(k==='workers')set('rw',t.value);if(k==='stop_session')set('rs',t.value);if(k==='stop_weekly')set('rk',t.value);const n=document.getElementById('runsum');if(n)n.innerHTML=runSummary(R.minutes?fmtMin(R.minutes):'no time limit');const ad=document.getElementById('adv');if(ad)ad.innerHTML=adviceBox()}});
 document.addEventListener('change',ev=>{const t=ev.target,d=t.dataset||{};if(d.rp&&R){applyChoice(d.rp);t.blur();render();return}if(d.pk){draft.procedures={...(draft.procedures||{}),[d.pk]:t.checked};t.blur();render()}if('autop'in d){draft.auto_procedures=t.checked;t.blur();render()}
  if(d.preset&&d.preset!=='custom'){Object.assign(draft,PRESETS[d.preset][2]);t.blur();render()}if(d.preset==='custom'){t.blur();document.querySelector('[data-l=tasks_per_day]')?.focus()}
  if('hall'in d){draft.hours=t.checked?'':'9-18';t.blur();render()}if(d.h!==undefined){const v=[...document.querySelectorAll('[data-h]')].map(x=>x.value);draft.hours=v[0]===v[1]?'':v.join('-');t.blur();render()}
  if(d.l&&t.type==='number'){t.blur();render()}});
-async function saveAll(){document.activeElement?.blur();const{paused,...rest}=draft;await call('/api/limits',rest);if(msg)return;if(MD&&Object.keys(MD).length){const p=modelTool(),{danus,...edits}=MD;await call('/api/models',{provider:p,choices:{...(S.models.choices[p]||{}),...edits},...(danus===undefined?{}:{danus})});if(msg)return}draft={...S.limits};MD=null;MO={};render()}document.addEventListener('click',ev=>{if(ev.target.closest('button')?.dataset.a==='leansetup'&&confirm('Download Lean and Mathlib? This uses about '+(S.lean?.min_free_gb||10)+' GB of disk space.'))call('/api/lean/setup')});document.addEventListener('click',ev=>{const x=ev.target.closest('button')?.dataset.mp;if(x){if(MD&&Object.keys(MD).length&&!confirm('Discard the model changes not saved yet?'))return;MP=x;MD=null;MO={};render()}});document.addEventListener('input',ev=>{const k=ev.target.dataset?.md;if(k)MD={...(MD||{}),[k]:ev.target.value}});document.addEventListener('change',ev=>{const ms=ev.target.dataset?.msel;if(ms){const val=ev.target.value;ev.target.blur();if(val==='__other'){MO={...MO,[ms]:1};MD={...(MD||{}),[ms]:''}}else MD={...(MD||{}),[ms]:val};return render()}const pc=ev.target.dataset?.pchoice;if(pc){ev.target.blur();return call('/api/prover/choice',{proof_engine:pc})}const pa=ev.target.dataset?.pai;if(pa){ev.target.blur();return call('/api/prover/choice',{engine:pa})}const en=ev.target.dataset?.dengine;if(en){ev.target.blur();const here=en==='claude'&&S.danus.mode==='native'&&!S.danus.native_accepted_at;if(here&&!confirm(CLAUDE_WARNING()))return load();return call('/api/danus/engine',{engine:en,accept:here})}const dm=ev.target.dataset?.dmode;if(dm){ev.target.blur();if(dm==='native'&&!confirm(S.danus.engine==='claude'?CLAUDE_WARNING():NATIVE_WARNING()))return load();return call('/api/danus/mode',{mode:dm,accept:dm==='native'})}const b=ev.target.dataset?.billing;if(!b)return;ev.target.blur();const[bt,bv]=b.split(':'),bn=bt==='claude'?'Claude':'ChatGPT';if(bv==='api'&&!confirm(bt==='claude'?'Use only your Claude API key? Anthropic charges each use to the key, up to your monthly cap. Claude never uses your subscription: while the key cannot be used, it waits. ChatGPT keeps its own choice.':`Allow a paid ${bn} API key? The AI provider will charge each use of ${bn} to that key. The other AI keeps its own choice.`))return load();if(bv==='api_then'&&!confirm('Use your Claude API key first? Anthropic charges each use to the key, up to your monthly cap. While the key cannot be used, Claude works on your subscription.'))return load();if(bv==='hold'&&!confirm('Use your Claude API key while your subscription is on hold? Anthropic charges each use to the key, up to your monthly cap. Claude returns to the subscription at each reset.'))return load();call('/api/limits',{ai_billing:{[bt]:bv}}).then(()=>{if(!msg)draft={...S.limits}})});
+async function saveAll(){document.activeElement?.blur();const{paused,...rest}=draft;await call('/api/limits',rest);if(msg)return;if(MD&&Object.keys(MD).length){const p=modelTool(),{danus,...edits}=MD;await call('/api/models',{provider:p,choices:{...(S.models.choices[p]||{}),...edits},...(danus===undefined?{}:{danus})});if(msg)return}draft={...S.limits};MD=null;MO={};render()}document.addEventListener('click',ev=>{if(ev.target.closest('button')?.dataset.a==='leansetup'&&confirm('Download Lean and Mathlib? This uses about '+(S.lean?.min_free_gb||10)+' GB of disk space.'))call('/api/lean/setup')});document.addEventListener('click',ev=>{const x=ev.target.closest('button')?.dataset.mp;if(x){if(MD&&Object.keys(MD).length&&!confirm('Discard the model changes not saved yet?'))return;MP=x;MD=null;MO={};render()}});document.addEventListener('input',ev=>{const k=ev.target.dataset?.md;if(k)MD={...(MD||{}),[k]:ev.target.value}});document.addEventListener('change',ev=>{const ms=ev.target.dataset?.msel;if(ms){const val=ev.target.value;ev.target.blur();if(val==='__other'){MO={...MO,[ms]:1};MD={...(MD||{}),[ms]:''}}else MD={...(MD||{}),[ms]:val};return render()}const pa=ev.target.dataset?.pai;if(pa){ev.target.blur();return call('/api/prover/choice',{engine:pa})}const b=ev.target.dataset?.billing;if(!b)return;ev.target.blur();const[bt,bv]=b.split(':'),bn=bt==='claude'?'Claude':'ChatGPT';if(bv==='api'&&!confirm(bt==='claude'?'Use only your Claude API key? Anthropic charges each use to the key, up to your monthly cap. Claude never uses your subscription: while the key cannot be used, it waits. ChatGPT keeps its own choice.':`Allow a paid ${bn} API key? The AI provider will charge each use of ${bn} to that key. The other AI keeps its own choice.`))return load();if(bv==='api_then'&&!confirm('Use your Claude API key first? Anthropic charges each use to the key, up to your monthly cap. While the key cannot be used, Claude works on your subscription.'))return load();if(bv==='hold'&&!confirm('Use your Claude API key while your subscription is on hold? Anthropic charges each use to the key, up to your monthly cap. Claude returns to the subscription at each reset.'))return load();call('/api/limits',{ai_billing:{[bt]:bv}}).then(()=>{if(!msg)draft={...S.limits}})});
 load();setInterval(()=>{if(!document.hidden)load()},3000);
 </script></body></html>
 '''

@@ -107,12 +107,27 @@ platform's view of the run are the same:
 
 - it claims the `derive` request of its goal as `<computer> (prover)`, and sends with each heartbeat where it stands
   (`prover_progress`: its agents, their rounds, its facts, its latest steps); its facts are linked to its question when it stops;
-- it joins the campaign of the question (or of the project) and runs its agents as workers; the first takes the lead round;
+- it joins the campaign of the question (or of the project) and runs its agents as workers; the first takes the lead round, and on a campaign with no plan yet the others wait for that first plan (at most the lead's time limit) so that none works without a lane;
 - rounds last at most 30 minutes; at the time limit, the agents finish their round when the member chose so, otherwise they stop;
   **Stop now** stops the rounds in progress;
 - the member accepts once, for each AI, that its agents run on the computer: Claude's read only their folder, Codex's run in the
   read-only sandbox, which can read the account's files.
 - On Windows, a Codex worker gets its problem in the prompt, since Codex's sandbox there could not read its folder.
+- Models: the member's choice on the Work page, otherwise the strongest (`PROVER_MODELS`): Claude `fable`, resolved to the exact
+  model before the run; with ChatGPT `gpt-6.2-astra`, or the strongest Astra the account lists (some ChatGPT accounts refuse 6.2
+  Astra in Codex), else the account's default. The verifier uses the member's Independent review model, the strongest on Automatic.
+- Codex asks before every call of an MCP tool, and `codex exec` can ask nobody, so the prover's server is declared with
+  `default_tools_approval_mode="approve"`. Without it, on 8 December 2026, nine ChatGPT rounds ended in 30 seconds each, every call
+  refused; a round whose every tool call fails is now recorded as failed, with the reason. A Codex round's summary is its last
+  agent message.
+- Limits: the run's own running time, the session and weekly stops, working hours and the AI's own limit messages. The daily caps of
+  background work (tasks, computing minutes, tokens) and the longest task do not apply to a proof search.
+- **Stop now** records the rounds it interrupts as stopped, not failed.
+
+- From client 1.26.17 the app offers only this prover: the Danus choice, its installation and its isolated machine are no longer on
+  the page, a saved choice of Danus is ignored (`proof_engine()`), and Danus stays in the command line (`oq.py danus`).
+- A run on hold because of a limit set in the client (daily caps, working hours, the share of the subscription, the API key's
+  monthly cap, the run's own stop) says where to change it, in the app and on the platform (`public/assets/js/client-limit.js`).
 
 ## Phases
 

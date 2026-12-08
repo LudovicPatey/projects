@@ -269,11 +269,8 @@ test('the Accounts page offers the three choices for Claude, the key, the cap an
   assert.match(ui, /No key is saved: Claude waits until you save one below\. With this choice it never uses your subscription\./);
   // At 1024 and 800 px, Replace and Remove stood in a column beside the key's text: they stay on one line, and wrap on a phone.
   assert.match(ui, /\.api-box \.row \.actions\{flex-wrap:nowrap;flex-shrink:0;width:auto\}/);
-  // On Prove new facts, the token's and the API key's buttons stood in a column beside their text at 1024 px, and ran off the page
-  // at 800 px: each is a part of the Installed panel, its text on its own lines, its buttons in a row below.
-  for (const title of ['Claude is connected to the isolated machine', 'Claude signs in with your API key in the isolated machine']) {
-    assert.ok(ui.includes(`<div class=inst-part><b>${title}</b><small class=block>`), title);
-  }
+  // The app no longer offers Danus (8 December 2026): no Claude token for its isolated machine.
+  assert.ok(!ui.includes('Claude is connected to the isolated machine'));
 });
 
 test('"api" with a key needs no Claude subscription: no sign-in here, no token in the isolated machine', () => {
@@ -324,7 +321,6 @@ assert not oq.claude_api_key_path().exists()
   const src = fs.readFileSync(CLIENT, 'utf8');
   assert.match(src, /call\('\/api\/claude-api-key',\{key:v\}\)\.then\(\(\)=>\{AKE=msg;msg='';/, 'the error moves beside the field');
   assert.match(src, /placeholder="sk-ant-…"><\/label>\$\{AKE\?`<div class=err id=akerr role=alert>/, 'shown under the key field');
-  assert.match(src, /call\('\/api\/danus\/claude-token',\{token:v\}\)\.then\(\(\)=>\{CTE=msg;msg='';/, 'the same for the subscription token');
 });
 
 // Asked on 4 December 2026: every combination, the API key first and then the subscription included. "api_then" uses the key, and

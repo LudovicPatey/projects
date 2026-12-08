@@ -1,6 +1,7 @@
 // Where a long AI run stands, as its client sends it with each heartbeat (AiTaskController::progress): a proof search on a member's
 // computer can last hours, waiting for a usage limit or stopping on an error, and the platform showed nothing of it until its first
-// strategy (4 December 2026). Shown on the question it works on and on the AI page. No dependency but util.js: tests run it.
+// strategy (4 December 2026). Shown on the question it works on and on the AI page. No dependency but util.js and client-limit.js: tests run it.
+import { limitPointer } from './client-limit.js';
 import { parseDate } from './util.js';
 
 const STATE = {
@@ -37,7 +38,8 @@ export function runProgress(p, { status = 'running', now = Date.now() } = {}) {
   const silent = ACTIVE.includes(state) && status === 'running' && heard !== null && now - heard > SILENT_MINUTES * 60000;
   const minutes = Math.round((p.active_seconds || 0) / 60);
   const facts = p.facts || 0;
-  const reason = state === 'waiting' && p.reason && p.retry_at ? `${p.reason.replace(/\.?\s*$/, '.')} It resumes on its own at about ${clock(p.retry_at)}.` : (p.reason || '');
+  const where = state === 'waiting' ? limitPointer(p.reason) : '';
+  const reason = (state === 'waiting' && p.reason && p.retry_at ? `${p.reason.replace(/\.?\s*$/, '.')} It resumes on its own at about ${clock(p.retry_at)}.` : (p.reason || '')) + (where ? ' ' + where : '');
   const line = [
     `${facts === 0 ? 'No new fact' : facts === 1 ? 'One new fact' : `${facts} new facts`} so far`,
     `${minutes} min of work`,

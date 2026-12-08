@@ -90,18 +90,18 @@ test('the front page and dashboards present the client and the architecture', ()
   assert.ok(shell.includes('href="#/client"')); assert.ok(misc.includes('<client-card/>'));
 });
 
-test('the interface says Prove new facts, and explains Danus only where it helps', () => {
+test('the interface says Prove new facts, and no longer offers Danus', () => {
   const client = fs.readFileSync('client/oq.py', 'utf8'); const ui = client.split("UI_HTML = r'''")[1];
   assert.match(ui, /<button data-v="danus"><svg[^>]*aria-hidden="true">.*?<\/svg><span>Prove new facts<\/span><\/button>/);
   assert.ok(ui.includes('▶ Start proving'));
-  // The platform's prover is the default (8 December 2026): Danus is named where a member chooses it, and on its own page.
+  // The platform's prover is the only one the app offers (8 December 2026): its page does not name Danus, and the help article
+  // credits it with a link, and says it stays in the command line.
   const page = ui.match(/^const danus=.*$/m)[0];
-  assert.ok(!/Danus/.test(page.replace(/danusPage\(\)/g, '')), 'the default page does not name Danus');
-  assert.match(ui.match(/^const proverPanel=.*$/m)[0], /<b>Danus<\/b>, the original open-source system/);
-  assert.ok(ui.includes('using the open-source system Danus'), 'the Danus page says what it runs');
+  assert.ok(!/Danus/.test(page), 'the page does not name Danus');
+  assert.ok(!/Danus/.test(ui.match(/^const proverPanel=.*$/m)[0]));
   const article = ARTICLES.find((a) => a.slug === 'danus');
   assert.equal(article.title, 'Prove new facts');
-  assert.ok(JSON.stringify(article.blocks).includes('[Danus](https://github.com/frenzymath/Danus)')); assert.match(JSON.stringify(article.blocks), /runs \*\*the platform.s own prover\*\* by default/);
+  assert.ok(JSON.stringify(article.blocks).includes('[Danus](https://github.com/frenzymath/Danus)')); assert.match(JSON.stringify(article.blocks), /offers only this prover/);
   assert.ok(!fs.readFileSync('public/assets/js/ai-model.js', 'utf8').includes('Danus'));
 });
 
