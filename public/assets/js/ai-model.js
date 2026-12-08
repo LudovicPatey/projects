@@ -247,15 +247,26 @@ export function holdUntil(until, now = Date.now()) {
  * search waiting for its limit looked busy for hours (7 December 2026); its reason, with the usage, the limits its owner set and
  * what its other AI does meanwhile, said more than anyone needed (8 December). When it resumes is on hover.
  */
+// A client whose main AI is held keeps its other AI on the independent reviews and checks (client/oq.py, work_once), and says so in
+// its hold. The row showed "On hold" beside the model of the other AI's last task, as if that AI were held (8 December 2026).
+const PARTLY_HELD = /Meanwhile (Claude|ChatGPT) keeps doing the independent reviews and checks\./;
+
 export function clientStatus(c, now = Date.now()) {
-  const hold = (h) => {
+  const hold = (h, task = false) => {
     const until = holdUntil(h.until, now);
     // A limit its owner set in the client says where to change it; the AI subscription's own limit only resets (8 December 2026).
     const where = limitPointer(h.reason);
+    // A task that waits (a proof search) is on hold itself, whatever the other AI does.
+    const other = task ? null : PARTLY_HELD.exec(String(h.reason || ''))?.[1];
+    if (other) {
+      const held = other === 'Claude' ? 'ChatGPT' : 'Claude';
+      return { tone: 'warn', label: 'Partly on hold', text: `${held} on hold, ${other} keeps doing the reviews and checks`, since: null,
+        hint: `${held} is on hold${until ? ' ' + until : ''} and resumes on its own. Meanwhile ${other} does the independent reviews and checks: the model shown is the one of its last task.${where ? ' ' + where : ''}` };
+    }
     return { tone: 'warn', label: 'On hold', text: 'On hold', since: null, hint: `On hold${until ? ' ' + until : ''}. It resumes on its own.${where ? ' ' + where : ''}` };
   };
   if (c.working?.waiting) {
-    return hold(c.working.waiting);
+    return hold(c.working.waiting, true);
   }
   if (c.working) {
     const start = c.working.started_at ? Date.parse(c.working.started_at.replace(' ', 'T') + 'Z') : NaN;

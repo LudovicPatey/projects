@@ -396,13 +396,14 @@ final class ConsolidationController
             case 'cite':
                 // The outside reference becomes a dependency on the fact that states its result, created if needed.
                 $ref = (string)($data['ref'] ?? '');
+                $reused = false; // an identical cited result already in the project is used again (FactController::sameCited)
                 $cid = $other ? (int)self::live($pid, $other)['id']
-                    : FactController::createCited($pid, $f, $ref, (string)($data['title'] ?? ''), (string)($data['statement'] ?? ''), (string)($data['kind'] ?? 'theorem'), $s['ai_model'], $s['ai_generation_ms'] !== null ? (int)$s['ai_generation_ms'] / 1000 : null);
-                $undo = ['created' => $other ? null : $cid, 'dep_added' => self::addDependency($pid, $f, $cid) ? $cid : null, 'ref' => $ref,
+                    : FactController::createCited($pid, $f, $ref, (string)($data['title'] ?? ''), (string)($data['statement'] ?? ''), (string)($data['kind'] ?? 'theorem'), $s['ai_model'], $s['ai_generation_ms'] !== null ? (int)$s['ai_generation_ms'] / 1000 : null, $reused);
+                $undo = ['created' => $other || $reused ? null : $cid, 'dep_added' => self::addDependency($pid, $f, $cid) ? $cid : null, 'ref' => $ref,
                     'link_before' => Db::one('SELECT ref_key, cited_fact_id, created_by, created_at FROM fact_ref_links WHERE fact_id = ? AND ref_key = ?', [$fid, $ref])];
                 Db::run('DELETE FROM fact_ref_links WHERE fact_id = ? AND ref_key = ?', [$fid, $ref]);
                 Db::insert('fact_ref_links', ['fact_id' => $fid, 'ref_key' => $ref, 'cited_fact_id' => $cid, 'created_by' => $me, 'created_at' => Db::now()]);
-                $out = ['fact_id' => $fid, 'cited_fact_id' => $cid, 'created' => !$other];
+                $out = ['fact_id' => $fid, 'cited_fact_id' => $cid, 'created' => !$other && !$reused];
                 break;
             case 'kind':
                 $kind = (string)($data['kind'] ?? '');

@@ -135,3 +135,29 @@ test('a reviewer reads which dependencies are cited results, and assumes them', 
   assert.deepEqual(t.context.fact.outside_refs.map((x) => x.settled), [true]);
   await app.call(key, 'POST', `/api/ai/tasks/${t.id}/release`, { lease: t.lease });
 });
+
+// Regression (8 December 2026): two proofs citing the same theorem of Cholak, Jockusch and Slaman, each with a "cite" proposal of the
+// consolidation, were accepted in one second reading and wrote that theorem twice (facts 2029 and 2030). The second proposal now uses
+// the cited result the first one wrote, and undoing it leaves that fact to the first.
+test('two proofs citing the same result from the same reference share one cited fact', async () => {
+  const cjs = { key: 'CJS01', title: 'On the strength of Ramsey\'s theorem for pairs', year: 2001, cited_for: 'Theorem 12.1' };
+  const made = (await app.call(key, 'POST', `/api/projects/${pid}/facts/batch`, { format: 'native', ai_model: 'claude-opus-5-5', facts: ['one', 'two'].map((ref) => ({
+    ref: `cjs_${ref}`, title: `Uses CJS ${ref}`, kind: 'theorem', labels: ['conclusion'], method: 'deduced', statement_text: `T ${ref}.`, proof_text: 'By Cholak, Jockusch and Slaman.', external_refs: [cjs] })) })).data;
+  const [one, two] = made.created.map((x) => x.id);
+  const statement = 'For every computable colouring of pairs there is an infinite homogeneous set H with H\'\' computable in the double jump.';
+  const propose = async (fid) => {
+    const ref = (await fact(fid)).outside_refs[0].key;
+    const r = await app.call(key, 'POST', `/api/projects/${pid}/consolidation`, { ai_model: 'claude-opus-5-5', suggestions: [{ kind: 'cite', fact: fid, ref, reason: 'The proof uses CJS.', title: 'Cholak–Jockusch–Slaman', statement, new_kind: 'theorem' }] });
+    return r.data.created[0];
+  };
+  const s1 = await propose(one); const s2 = await propose(two);
+  const a1 = (await app.call(bob, 'POST', `/api/fact-suggestions/${s1}/accept`, {})).data;
+  const a2 = (await app.call(bob, 'POST', `/api/fact-suggestions/${s2}/accept`, {})).data;
+  assert.equal(a1.created, true);
+  assert.equal(a2.cited_fact_id, a1.cited_fact_id, 'the same cited fact');
+  assert.equal(a2.created, false);
+  assert.deepEqual((await fact(two)).deps.map((d) => d.id), [a1.cited_fact_id]);
+  assert.equal((await app.call(ann, 'POST', `/api/fact-suggestions/${s2}/undo`, {})).status, 200);
+  assert.ok(!(await fact(a1.cited_fact_id)).deleted_at, 'undoing the second leaves the cited result of the first');
+  assert.deepEqual((await fact(one)).deps.map((d) => d.id), [a1.cited_fact_id]);
+});

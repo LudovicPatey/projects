@@ -1042,7 +1042,7 @@ final class FactController
      * A new cited result for an outside reference of $proved: its statement, written from how the proof uses it, and the reference.
      * It has no proof and waits for a person who reads the source. @return int its id
      */
-    public static function createCited(int $pid, array $proved, string $refKey, string $title, string $statement, string $kind, ?string $model, mixed $seconds): int
+    public static function createCited(int $pid, array $proved, string $refKey, string $title, string $statement, string $kind, ?string $model, mixed $seconds, ?bool &$reused = null): int
     {
         $byId = array_column(self::graph($pid)['facts'], null, 'id');
         $ref = array_values(array_filter($byId[(int)$proved['id']]['outside_refs'] ?? [], fn($x) => $x['key'] === $refKey))[0] ?? null;
@@ -1057,9 +1057,30 @@ final class FactController
             $entry = array_values(array_filter($list, fn($x) => 'ext:' . substr(sha1(json_encode($x, JSON_UNESCAPED_UNICODE) ?: ''), 0, 16) === $refKey))[0] ?? ['title' => $ref['label']];
             if (!is_array($entry)) $entry = ['title' => (string)$entry];
         }
+        // Regression (8 December 2026): two proofs citing the same theorem of Cholak, Jockusch and Slaman, accepted in one second
+        // reading, wrote it twice (facts 2029 and 2030). A cited result already in the project, with the same statement from the same
+        // reference and not retracted, is used again instead.
+        $reused = false;
+        if ($same = self::sameCited($pid, $statement, $entry)) { $reused = true; return $same; }
         return self::ingest($pid, ['title' => $title, 'kind' => in_array($kind, self::KINDS, true) ? $kind : 'theorem', 'labels' => ['conclusion'], 'method' => 'extracted',
             'statement_text' => $statement, 'external_refs' => [$entry], 'ai_model' => $model, 'generation_seconds' => $seconds,
             'notes' => 'Cited result used by the proof of ' . $proved['label']], [], true);
+    }
+
+    /** A live cited result of the project that states `$statement` (as text, spaces aside) from the reference `$entry`, or null. */
+    private static function sameCited(int $pid, string $statement, array $entry): ?int
+    {
+        $norm = fn(string $t) => mb_strtolower(trim(preg_replace('/\s+/u', ' ', $t)));
+        $want = $norm($statement);
+        $refKey = fn(array $e) => isset($e['bib_id']) ? 'bib:' . $e['bib_id'] : (($e['key'] ?? '') !== '' ? 'key:' . mb_strtolower((string)$e['key']) : 'title:' . $norm((string)($e['title'] ?? '')));
+        $ref = $refKey($entry);
+        foreach (Db::all("SELECT f.id, r.statement_html, r.external_refs_json FROM facts f JOIN fact_revisions r ON r.fact_id = f.id AND r.revision_no = f.current_revision
+                          WHERE f.project_id = ? AND f.deleted_at IS NULL AND f.retracted_at IS NULL AND (r.proof_html IS NULL OR r.proof_html = '') AND r.external_refs_json IS NOT NULL
+                          ORDER BY f.id", [$pid]) as $c) {
+            if ($norm(Sanitizer::toText((string)$c['statement_html'])) !== $want) continue;
+            foreach (json_decode((string)$c['external_refs_json'], true) ?: [] as $e) if (is_array($e) && $refKey($e) === $ref) return (int)$c['id'];
+        }
+        return null;
     }
 
     /** Links a reader's comment to a fact from the same text. The fact and its reviews do not change. */

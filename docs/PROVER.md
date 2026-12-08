@@ -115,14 +115,22 @@ platform's view of the run are the same:
 - On Windows, a Codex worker gets its problem in the prompt, since Codex's sandbox there could not read its folder.
 - Models: the member's choice on the Work page, otherwise the strongest (`PROVER_MODELS`): Claude `fable`, resolved to the exact
   model before the run; with ChatGPT `gpt-6.2-astra`, or the strongest Astra the account lists (some ChatGPT accounts refuse 6.2
-  Astra in Codex), else the account's default. The verifier uses the member's Independent review model, the strongest on Automatic.
+  Astra in Codex), else the account's default. The verifier uses the member's Independent review model; on Automatic, from
+  1.26.18, the next model down (`VERIFIER_MODELS`): Claude `opus`, ChatGPT the strongest Sol the account lists, since checking a
+  proof takes less than finding one. This holds also when the same AI checks its own agents (before, it used the agents' model).
 - Codex asks before every call of an MCP tool, and `codex exec` can ask nobody, so the prover's server is declared with
   `default_tools_approval_mode="approve"`. Without it, on 8 December 2026, nine ChatGPT rounds ended in 30 seconds each, every call
   refused; a round whose every tool call fails is now recorded as failed, with the reason. A Codex round's summary is its last
   agent message.
 - Limits: the run's own running time, the session and weekly stops, working hours and the AI's own limit messages. The daily caps of
   background work (tasks, computing minutes, tokens) and the longest task do not apply to a proof search.
-- **Stop now** records the rounds it interrupts as stopped, not failed.
+- **Stop now** records the rounds it interrupts as stopped, not failed. So does the AI's usage limit: a round it cuts is finished
+  with "Stopped at a usage limit" and keeps the facts and notes it added.
+- The verifier is the other company's AI when both are signed in. When it is held (its own limit, or the session and weekly caps
+  of the Limits page: `verifier_block`), the agents' own AI checks the proof in a fresh session with its verifier model, as Danus
+  does, and the run says so once a round. Such a check is not independent: the platform reads that from the verifier's model and
+  asks for a review by another company's AI whenever a client offers one (`Sweeps::reviewCandidates`). A member with one AI is always in this case. Before (8 December 2026), a verifier at its
+  limit made every submission fail, and the agents' work stayed in notes.
 
 - From client 1.26.17 the app offers only this prover: the Danus choice, its installation and its isolated machine are no longer on
   the page, a saved choice of Danus is ignored (`proof_engine()`), and Danus stays in the command line (`oq.py danus`).

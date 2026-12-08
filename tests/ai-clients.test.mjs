@@ -201,3 +201,19 @@ test('the top of the AI page counts the clients on hold apart from those running
   assert.equal(b.text, 'Eve · claude-opus-5-5 · 2 on hold: Ann · claude-fable-5-2, Lu · gpt-6.2-sol');
   assert.equal(clientBanner([{ user_name: 'Lu', ai_model: 'm', hold: { reason: 'r' } }], now).headline, 'No AI client is running: 1 on hold');
 });
+
+// Regression (8 December 2026): with Claude at its limit, the client "Computer (claude)" went on doing the independent reviews with
+// ChatGPT, and its row said "On hold" beside gpt-6.1-sol, as if ChatGPT were held. The row now says which AI waits and which works,
+// and the top of the page counts it as running.
+test('a client whose main AI is held, while its other AI keeps working, says which is which', () => {
+  const now = new Date(2026, 11, 8, 20, 0).getTime();
+  const reason = 'Claude reports that its limit is reached. Meanwhile ChatGPT keeps doing the independent reviews and checks.';
+  const c = { user_name: 'Lu', name: 'Computer (claude)', ai_model: 'gpt-6.1-sol', online: true, hold: { reason, until: null } };
+  const s = clientStatus(c, now);
+  assert.equal(s.label, 'Partly on hold');
+  assert.equal(s.text, 'Claude on hold, ChatGPT keeps doing the reviews and checks');
+  assert.match(s.hint, /^Claude is on hold and resumes on its own\. Meanwhile ChatGPT does the independent reviews and checks: the model shown is the one of its last task\.$/);
+  assert.equal(clientBanner([c], now).on, 1, 'counted as running');
+  const waiting = clientStatus({ online: true, working: { kind: 'derive', waiting: { reason, until: null } } }, now);
+  assert.equal(waiting.label, 'On hold', 'a proof search that waits is on hold itself');
+});

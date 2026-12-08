@@ -58,7 +58,7 @@ import webbrowser
 import zipfile
 import zlib
 
-VERSION = "1.26.17"
+VERSION = "1.26.18"
 # The oldest desktop app this engine runs in. Raise it, with the app's version, only when the app itself must change (main.js,
 # engine.js, or a module the packaged build lacks): its users then get the full installer instead of an engine update.
 MIN_SHELL_VERSION = "1.26.0"
@@ -673,11 +673,23 @@ def codex_models(wait=False):
 PROVER_MODELS = {"claude": ("fable",), "codex": ("gpt-6.2-astra", "gpt-6.1-astra", "gpt-6-astra")}
 
 
-def prover_default_model(provider, wait=False):
+# Checking a proof takes less than finding one (asked on 8 December 2026): the verifier's default is the next model down, Sol for
+# ChatGPT and Opus for Claude, which leaves more of the plan to the agents. A model chosen for proof reviews still comes first.
+VERIFIER_MODELS = {"claude": ("opus",), "codex": ("gpt-6.2-sol", "gpt-6.1-sol", "gpt-6-sol")}
+
+
+def prover_default_model(provider, wait=False, verifier=False):
+    models = (VERIFIER_MODELS if verifier else PROVER_MODELS)[provider]
     if provider == "claude":
-        return PROVER_MODELS["claude"][0]
+        return models[0]
     offered = {x["id"] for x in codex_models(wait)}
-    return next((m for m in PROVER_MODELS["codex"] if m in offered), None) or codex_fallback(wait)
+    return next((m for m in models if m in offered), None) or codex_fallback(wait)
+
+
+def verifier_model_for(verifier):
+    """The model of `verifier` that checks a search's proofs: the one chosen for proof reviews, or the verifier's default, also when the
+    same AI checks its own agents (before, it used the agents' model then)."""
+    return chosen_model(verifier, "review") or prover_default_model(verifier, True, verifier=True)
 
 
 def codex_fallback(wait=False):
@@ -4967,10 +4979,10 @@ class DanusRun:
             round_minutes = int(os.environ.get("OQ_PROVER_ROUND_MINUTES") or 30)
             opts = types.SimpleNamespace(
                 provider=provider, model=s["model"], model_used=known_model(provider, s["model"]) or s["model"], verifier=verifier,
-                verifier_model=(chosen_model(verifier, "review") or prover_default_model(verifier, True)) if verifier != provider else s["model"], workers=s["workers"], lead=False, once=False,
+                verifier_model=verifier_model_for(verifier), workers=s["workers"], lead=False, once=False,
                 round_seconds=max(1, min(round_minutes, s["minutes"] or round_minutes)) * minute, lead_seconds=60 * minute,
                 wait_poll=float(os.environ.get("OQ_PROVER_POLL") or 20), lead_beat=float(os.environ.get("OQ_PROVER_BEAT") or 900), verify_timeout=1800,
-                should_stop=ended, procs=procs, on_fact=lambda fid: self.write(facts=sorted(set((self.read().get("facts") or []) + [int(fid)]))))
+                should_stop=ended, procs=procs, on_step=lambda text: self.step("text", text, "run"), on_fact=lambda fid: self.write(facts=sorted(set((self.read().get("facts") or []) + [int(fid)]))))
             if not opts.model_used or opts.model_used in MODEL_ALIASES:
                 # Facts record the exact model: one tiny request tells which model the alias stands for today.
                 with ai_folder("oq-probe-") as tmp:
@@ -5001,6 +5013,7 @@ class DanusRun:
                     what = "the lead's plan" if r["kind"] == "lead" else f"lane {r['lane'] + 1}" + (f": {r['lane_task']['title']}" if r.get("lane_task") else "")
                     self.agent(n, state="running", round=(self.read().get("agents") or {}).get(str(n), {}).get("round", 0) + 1, error=None)
                     self.step("text", f"Round {r['id']}: {what}", role)
+                    began = time.time()
                     try:
                         seconds, said = prover_round(api, camp, r, opts)
                         api.post(f"/api/prover/rounds/{r['id']}/finish", {"seconds": seconds, "summary": said})
@@ -5008,7 +5021,14 @@ class DanusRun:
                         self.agent(n, state="idle")
                     except LimitReached as e:
                         Ledger().block(str(e), e.until or time.time() + 1800, provider)
-                        self.safe_round_end(api, r, str(e))
+                        # Cut by the AI's limit, a round is not a failure: its facts and notes are kept. Rounds 29 and 30 of
+                        # 8 December 2026 added three facts and were recorded as failed.
+                        try:
+                            api.post(f"/api/prover/rounds/{r['id']}/finish", {"seconds": round(time.time() - began),
+                                                                              "summary": f"Stopped at a usage limit ({str(e).rstrip('.')}); its facts and notes are kept."})
+                        except ApiError:
+                            pass
+                        self.step("text", f"Round {r['id']} stopped at a usage limit. Its facts and notes are kept.", role)
                         self.agent(n, state="idle")
                     except Exception as e:  # noqa: BLE001 - a failed round is recorded, and the agent goes on
                         if self.wants_stop() or (state["time_up"] and not self.read().get("finish_round", True)):
@@ -5747,6 +5767,24 @@ def danus_rounds_running(statuses):
     return False
 
 
+def verifier_block(verifier, provider):
+    """(reason, retry_at, False) while the AI that checks the proofs of a search is on hold or over the caps of the Limits page, if it
+    is not the agents' own AI: the agents' own AI checks the proofs meanwhile (ProverToolbox.checked_by_verifier)."""
+    if verifier == provider:
+        return None
+    name = TOOL_NAMES.get(verifier, verifier)
+    d = day_for(Ledger().read(), verifier)
+    if d["blocked_until"] > time.time():
+        return f"The verifier, {name}, reports that its limit is reached.", d["blocked_until"], False
+    # Its share of the subscription counts too: the session and weekly caps of the Limits page (not the daily caps, as for the agents).
+    windows = UsageReader.read(verifier, max_age=60) if verifier == "codex" else None
+    for w in windows or []:
+        cap = load_limits()["max_weekly_percent" if w["name"] == "weekly" else "max_session_percent"]
+        if w["used"] >= cap:
+            return f"The verifier, {name}: its {w['name']} usage is at {w['used']}%, and your limit is {cap}%.", w.get("resets_at") or time.time() + 1800, False
+    return None
+
+
 def danus_block(run):
     """(reason, retry_at, reading_failed) when Danus must not run now. The stricter of the run's and the general limits applies."""
     # A proof search is started by hand with its own running time: the daily caps of background work (tasks, computing minutes,
@@ -5999,6 +6037,7 @@ class ProverToolbox:
     """What a worker's tools do, for one round. It holds the platform key; the AI never sees it."""
 
     def __init__(self, api, campaign, round_, opts, workdir, role="worker", deadline=None):
+        self.fallback_said = False  # the step saying that the agents' own AI checks the proofs, once a round
         self.api, self.campaign, self.round, self.opts, self.workdir, self.role = api, campaign, round_, opts, workdir, role
         self.deadline = deadline or time.time() + 3600
         self.seen_facts, self.seen_notes = None, 0
@@ -6104,6 +6143,29 @@ class ProverToolbox:
         self.refresh(force=True)
         return [i for i in ids if not (self.facts.get(i) or {}).get("usable")]
 
+    def checked_by_verifier(self, prompt, schema, folder, model, web, timeout):
+        """run_ai for the verifier: the other company's AI when it can work, else the agents' own AI in a fresh session, as Danus does.
+        On 8 December 2026 ChatGPT, checking Claude's agents, reached its limit: every submission came back as an error, and the
+        agents' work could not become facts. A member with one AI only is in the same case all the time. The other AI's limit holds
+        it until it resets, and so do the session and weekly caps of the Limits page (verifier_block). A fact checked by the agents'
+        own AI is not independent: the platform reads it from the verifier's model, and an independent review is still due."""
+        other, own = self.opts.verifier, self.opts.provider
+        if other != own:
+            held = verifier_block(other, own)
+            if not held:
+                try:
+                    return run_ai(other, prompt, schema, folder, model, web, timeout)
+                except LimitReached as e:
+                    Ledger().block(str(e), e.until or time.time() + 1800, other)
+                    held = (str(e), e.until)
+            if not self.fallback_said:
+                self.fallback_said = True
+                say_step = getattr(self.opts, "on_step", None)
+                if say_step:
+                    say_step(f"{TOOL_NAMES.get(other, other)} cannot check proofs now ({held[0].rstrip('.')}): {TOOL_NAMES.get(own, own)} checks them meanwhile, "
+                             "in a fresh session, as Danus does. These checks are not independent: the platform still asks for an independent review.")
+        return run_ai(own, prompt, schema, folder, model if other == own else verifier_model_for(own), web, timeout)
+
     def verify(self, statement, proof, deps, glossary):
         """A fresh verifier session, in its own folder, with only the claim and the facts it cites."""
         cited = [{"id": i, "label": self.facts[i]["label"], "statement": self.facts[i]["statement"]} for i in deps if i in self.facts]
@@ -6112,7 +6174,7 @@ class ProverToolbox:
             (folder / "claim.json").write_text(json.dumps({"statement": statement, "proof": proof, "glossary": glossary or {}, "cited_facts": cited,
                                                             "project_notation": self.notation}, ensure_ascii=False, indent=1), encoding="utf-8")
             prompt = f"{SAFETY}\n\n{PROVER_VERIFIER}\n\nRead claim.json in the current folder to begin."
-            answer, model, seconds = run_ai(self.opts.verifier, prompt, PROVER_SCHEMAS["verify"], folder, self.opts.verifier_model, False, self.opts.verify_timeout)
+            answer, model, seconds = self.checked_by_verifier(prompt, PROVER_SCHEMAS["verify"], folder, self.opts.verifier_model, False, self.opts.verify_timeout)
         return answer, model, seconds
 
     def tool_fact_submit(self, title, statement, proof, kind="lemma", depends_on=None, glossary=None):
@@ -6160,8 +6222,8 @@ class ProverToolbox:
         with ai_folder("oq-cite-") as tmp:
             folder = pathlib.Path(os.path.realpath(tmp))
             (folder / "cite.json").write_text(json.dumps({"statement": statement, "reference": reference, "quote": quote}, ensure_ascii=False, indent=1), encoding="utf-8")
-            answer, model, seconds = run_ai(self.opts.verifier, f"{SAFETY}\n\n{PROVER_SOURCE_CHECK}\n\nRead cite.json in the current folder to begin.", PROVER_SCHEMAS["source"],
-                                            folder, self.opts.verifier_model, True, self.opts.verify_timeout)
+            answer, model, seconds = self.checked_by_verifier(f"{SAFETY}\n\n{PROVER_SOURCE_CHECK}\n\nRead cite.json in the current folder to begin.", PROVER_SCHEMAS["source"],
+                                                              folder, self.opts.verifier_model, True, self.opts.verify_timeout)
         ref = {k: v for k, v in (reference or {}).items() if v not in (None, "")}
         r = self.api.post(f"/api/prover/rounds/{self.round['id']}/cited", {"title": title, "statement": statement, "reference": ref,
                                                                            "check": {"verdict": answer.get("verdict"), "model": model, "explanation": answer.get("explanation"), "seconds": seconds}})
@@ -6528,7 +6590,7 @@ def cmd_prove(a):
     others = [p for p in ("claude", "codex") if p != a.provider and shutil.which(p) and tool_signed_in(p)]
     # Another engine checks the work when there is one: its acceptance then counts as an independent check.
     a.verifier = a.verifier or (others[0] if others else a.provider)
-    a.verifier_model = a.verifier_model or ((chosen_model(a.verifier, "review") or prover_default_model(a.verifier, True)) if a.verifier != a.provider else a.model)
+    a.verifier_model = a.verifier_model or verifier_model_for(a.verifier)
     a.round_seconds = max(5, a.round_minutes) * 60
     a.lead_seconds = float(os.environ.get("OQ_PROVER_LEAD_SECONDS") or max(10, a.lead_minutes) * 60)
     a.wait_poll = float(os.environ.get("OQ_PROVER_POLL") or 20)

@@ -1,7 +1,7 @@
 {
  "min_version": "1.0.0",
- "client_version": "1.26.16",
- "fingerprint": "de0704b4abdaba6230306b659d34993e1ab8ae3a0edcc176d07f884493ae8dc5",
+ "client_version": "1.26.18",
+ "fingerprint": "1d70e48d17f122c8eaba0a3583673cb59d0c1c164b64921b95bd89aff3a3e480",
  "routes": [
   "GET /api/ai/procedures AiTaskController::procedures",
   "GET /api/audit/traces AuditController::traces",
@@ -230,7 +230,7 @@
   "ConsolidationController::MAX_TOPIC_LENGTH": "2a61908cf87330a5ea09b736da3fb1f0061ee6bba12e5930f7205bd708ab24a6",
   "ConsolidationController::NOTATION_ACTIONS": "42bf7bf7701406b89eeb0b5aafb4befd99f9e8d9ab6c0c242a16faf4a876f33a",
   "ConsolidationController::addDependency": "e080a17894b0f2979ed0b48b0f59f6c0649714d6de62debc2fcedb7eafbbe6de",
-  "ConsolidationController::apply": "f031c4082cf96ba3d0fa90c55bece3452d7605ea34143db82f247843e4743f61",
+  "ConsolidationController::apply": "236202388633919ac41ff22273e387bdfb1671494e0a2e41075dca9f8897d450",
   "ConsolidationController::applySafely": "09ae3ae71b23d73316b7e0309317164cda9e8aba50f3ab96d3aa40bfb44119b8",
   "ConsolidationController::assertAcyclic": "0be1c55823a55f7bfecb1ed8d6d5d7cdf955b21b7a0801f9db03037975298efa",
   "ConsolidationController::autoApplies": "2eebae82513fc1a97ea4a882e14a507f6c2022d13011189e6bcc4c3db797b161",
@@ -327,7 +327,7 @@
   "FactController::content": "f5e0c3e75588e8a020460a2fd31cfb20ce7677bccba781778546e4cb0386b2c0",
   "FactController::countFromSource": "9fbf68b1ace7ec6f793fd255f5e674892a2179b15302884da385b6a1c61126f3",
   "FactController::create": "6bef9cdf710bc15409e96f7cf3d848bbb0ee562a7a7c68508067ba5838a46b50",
-  "FactController::createCited": "ea5159b692993b86a98b5987ca5b32c71b6179b52a257b2c5f0c5e3d2649e02e",
+  "FactController::createCited": "2b3adfe8e71e3cbf6f984fcbc7808e3329da7f8ef65b5bcee525cd8bdbb5f3a3",
   "FactController::createForAi": "14cacdfdeff4bbbc3bafe718a78a1ffe5de1e6e94814ab839fdd3393b7720a96",
   "FactController::credit": "215111b6c3dd8774ef7ee66eafeb1296fc922999d3e0e103657fd0b74bb8f396",
   "FactController::danusNames": "85b2f3c6d45be542e9f29a2a6b8bae45f592db845954fa08d7c1af2068684472",
@@ -370,6 +370,7 @@
   "FactController::review": "f84443351d586a79574ba2f9c7f243081561b2299740b462b2c018b78f48eb64",
   "FactController::reviewProof": "aa15af7bd28e1291d76a15e3e5108446b95d8e974848ba21e9e633f7d41dbbfc",
   "FactController::s": "68061f9d99edae799f19bcd25646539c03f43b5fb6fabb6611cb205203d53c2c",
+  "FactController::sameCited": "ab366f2899b6d2774bcc8ab17b3fe1aaab7ab13cabf19946b1e445d517be8393",
   "FactController::sameModel": "76b10a43b872c70b9da6d5b4079f6825376a3aaaa4bfeaf021be797fd6a2704b",
   "FactController::sameStatement": "b035325349b2773cad8fa6a7c876646f647fd6cd50408d9d291f6ae7c297348e",
   "FactController::setDeps": "93620b7056b5bcee4e9b582a0a5d4538f465d7453bce961f87808daa94fe4a89",
@@ -2844,6 +2845,18 @@
    "note": "proof_review context adds an optional proof to some dependencies and its recipe text changed; older clients pass the context and recipe through unchanged",
    "changed": [
     "AiTaskController::context"
+   ]
+  },
+  {
+   "date": "2026-12-08",
+   "decision": "compatible",
+   "client_version": "1.26.18",
+   "min_version": "1.0.0",
+   "note": "A cite proposal whose statement and reference match a live cited result links to it instead of writing it again; the answer keeps its shape (cited_fact_id, created false), so older clients work unchanged.",
+   "changed": [
+    "ConsolidationController::apply",
+    "FactController::createCited",
+    "+FactController::sameCited"
    ]
   }
  ]

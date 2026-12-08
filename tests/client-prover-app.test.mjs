@@ -47,6 +47,8 @@ if "--mcp-config" in a:
         f.seek(0); k = len(f.read()); f.write("x")
     call("fact_submit", {"title": f"Good {k}", "statement": f"Every S{k} is good.", "proof": f"By the checked lemma, applied to each S{k} in turn, every S{k} is good.", "depends_on": [base["id"]]})
     p.stdin.close(); p.wait()
+    if os.path.exists(os.environ["HOME"] + "/limit"):
+        print(json.dumps({"is_error": True, "result": "You've hit your 5-hour limit · resets 11pm"})); sys.exit(1)
     out(result="Found a lemma.")
 elif "lanes" in prompt:
     if os.path.exists(os.environ["HOME"] + "/slowlead"):
@@ -131,6 +133,24 @@ test('Stop now stops the round in progress too', async () => {
   assert.ok(Object.values(s.agents || {}).every((a) => a.state !== 'error'), 'no agent in error');
   const c = (await app.call(key, 'GET', `/api/prover/campaigns/${s.campaign_id}`)).data;
   assert.ok(!(c.recent_rounds || []).some((x) => x.status === 'failed'), `no round recorded as failed: ${JSON.stringify(c.recent_rounds)}`);
+});
+
+// Regression (8 December 2026): a round cut by Claude's usage limit, after it had added facts, was recorded as failed (rounds 29 and 30
+// of the live campaign), as if its work were lost. It is a stop at the limit: the round is done, says why, and keeps its facts.
+test('a round cut by the AI\'s usage limit is not recorded as failed, and keeps its facts', async () => {
+  fs.writeFileSync(path.join(tmp, 'limit'), '');
+  const r = python(`oq.DanusRun().start(json.loads(${JSON.stringify(JSON.stringify({ ...RUN, project_id: pid, minutes: 30, accept: true }))}), background=False)
+print(json.dumps(oq.DanusRun().public()))
+oq.Ledger().path.unlink()`); // the hold it records would make the next tests wait for 11 pm
+  fs.rmSync(path.join(tmp, 'limit'));
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const s = JSON.parse(r.stdout.trim().split('\n').pop());
+  assert.ok(s.facts.length >= 1, 'the fact found before the limit is kept');
+  assert.ok(s.activity.some((x) => /stopped at a usage limit/.test(x.text)), JSON.stringify(s.activity));
+  const c = (await app.call(key, 'GET', `/api/prover/campaigns/${s.campaign_id}`)).data;
+  const rounds = c.recent_rounds || [];
+  assert.ok(rounds.length >= 1);
+  assert.ok(!rounds.some((x) => x.status === 'failed'), `no round recorded as failed: ${JSON.stringify(rounds)}`);
 });
 
 test('a run from the app shows once on its question, as the native prover', () => {
