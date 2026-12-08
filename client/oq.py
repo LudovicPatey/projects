@@ -57,7 +57,7 @@ import webbrowser
 import zipfile
 import zlib
 
-VERSION = "1.26.13"
+VERSION = "1.26.14"
 # The oldest desktop app this engine runs in. Raise it, with the app's version, only when the app itself must change (main.js,
 # engine.js, or a module the packaged build lacks): its users then get the full installer instead of an engine update.
 MIN_SHELL_VERSION = "1.26.0"
@@ -202,8 +202,8 @@ def connect():
 
 # ----- debug recording -----
 # Turned on by its user (oq.py debug on, or the Accounts page), the client records what it does: each process it runs with its input,
-# output and exit code, each call to the platform, its log, each task's start and outcome with the error's traceback. Keys and tokens are
-# removed before anything is written. The records wait in a file of this computer and are sent to the platform in batches, so that an
+# output and exit code, each call to the platform, its log, each task's start and outcome with the error's traceback. Keys, tokens, e-mail
+# addresses and account ids are removed before anything is written. The records wait in a file of this computer and are sent to the platform in batches, so that an
 # owner can audit a run after the fact (GET /api/audit/traces), on Windows as anywhere; the platform keeps them 30 days.
 
 TRACE_PATH = "/api/ai/clients/trace"
@@ -267,10 +267,20 @@ def known_secrets():
     return TRACE["secrets"]
 
 
+# Who the member is never leaves the computer either: `claude auth status` and `codex login status` print the account's e-mail and
+# its organization's id, and a debug recording of 8 December 2026 sent them to the platform, where a project's owners read the
+# records. E-mail addresses are removed wherever they appear, and the values of fields naming an account, an organization or a user.
+EMAIL_PATTERN = re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)*\.[A-Za-z]{2,}")
+ACCOUNT_FIELD = re.compile(r'((?:\\?")(?:[A-Za-z_]*(?:org|organization|account|user|workspace)[A-Za-z_]*(?:id|uuid|name)|email)(?:\\?")\s*:\s*(?:\\?"))'
+                           r'((?:[^"\\]|\\(?!"))+)', re.I)
+
+
 def redact(text):
     for secret in sorted(known_secrets(), key=len, reverse=True):
         text = text.replace(secret, "[removed]")
-    return SECRET_PATTERN.sub("[removed]", text)
+    text = SECRET_PATTERN.sub("[removed]", text)
+    text = ACCOUNT_FIELD.sub(lambda m: m.group(1) + "[removed]", text)
+    return EMAIL_PATTERN.sub("[e-mail removed]", text)
 
 
 def clip(text, limit=TRACE_FIELD_MAX):
@@ -6248,6 +6258,8 @@ def extend_path():
     extra += sorted((str(p) for p in (home / ".nvm" / "versions" / "node").glob("*/bin")), reverse=True)
     if os.environ.get("APPDATA"):
         extra.append(str(pathlib.Path(os.environ["APPDATA"]) / "npm"))
+    if os.environ.get("LOCALAPPDATA"):  # where OpenAI's Windows installer puts codex.exe: the PATH it sets reaches only new windows
+        extra.append(str(pathlib.Path(os.environ["LOCALAPPDATA"]) / "Programs" / "OpenAI" / "Codex" / "bin"))
     root = str(claude_app_root()) + os.sep
     parts = [x for x in os.environ.get("PATH", "").split(os.pathsep) if not x.startswith(root)]  # an update of the app changes its folder
     os.environ["PATH"] = os.pathsep.join(parts + [x for x in extra if x not in parts])
@@ -6259,8 +6271,20 @@ def extend_path():
 
 TOOL_INSTALL = {
     "claude": {"posix": "curl -fsSL https://claude.ai/install.sh | bash", "nt": "irm https://claude.ai/install.ps1 | iex"},
-    "codex": {"posix": "curl -fsSL https://chatgpt.com/codex/install.sh | sh", "nt": "npm install -g @openai/codex"},
+    # OpenAI's own installer, as for Claude: npm is not on most Windows computers (8 December 2026, a Windows install failed on it).
+    "codex": {"posix": "curl -fsSL https://chatgpt.com/codex/install.sh | sh", "nt": "irm https://chatgpt.com/codex/install.ps1 | iex"},
 }
+
+
+def tool_install_cmd(name, nt=None):
+    """The command that installs an AI tool. On Windows, PowerShell writes UTF-8, which check_run reads, and runs the installer
+    even where the execution policy refuses scripts."""
+    if nt is None:
+        nt = os.name == "nt"
+    if nt:
+        return ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command",
+                "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $ProgressPreference = 'SilentlyContinue'; " + TOOL_INSTALL[name]["nt"]]
+    return ["bash", "-c", TOOL_INSTALL[name]["posix"]]
 TOOL_LOGIN = {"claude": ["claude", "auth", "login"], "codex": ["codex", "login"]}
 
 
@@ -6497,7 +6521,8 @@ def make_handler(service, token, port):
                 name = b.get("tool")
                 if name not in TOOL_INSTALL:
                     raise Stop("Unknown tool.")
-                cmd = ["powershell", "-NoProfile", "-Command", TOOL_INSTALL[name]["nt"]] if os.name == "nt" else ["bash", "-c", TOOL_INSTALL[name]["posix"]]
+                cmd = tool_install_cmd(name)
+                service.tools_cache = None
                 service.job(f"install-{name}", lambda: check_run(cmd, f"Installing {name}"))
             elif path == "/api/tool/login":
                 name = b.get("tool")
@@ -6619,11 +6644,23 @@ def open_login_terminal(name, args=None):
     raise Stop(f"Open a terminal and run: {name} {' '.join(args)}")
 
 
+def failure_text(text, keep=400):
+    """What a failed command said, for its user: its first lines, which name the problem (PowerShell follows them with where it
+    happened), and its last line when there is more."""
+    lines = [x.rstrip() for x in str(text or "").strip().splitlines() if x.strip()]
+    if not lines:
+        return "no message."
+    head = "\n".join(lines[:3])
+    if len(lines) > 3:
+        head += "\n…\n" + lines[-1]
+    return head if len(head) <= keep else head[:keep - 1] + "…"
+
+
 def check_run(cmd, label, tool=None):
     say(label)
-    p = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace", timeout=1800, env=safe_env(tool))
+    p = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=1800, env=safe_env(tool))
     if p.returncode != 0:
-        raise Stop(f"{label} failed: " + (p.stderr or p.stdout).strip()[-300:])
+        raise Stop(f"{label} failed: " + failure_text(p.stderr or p.stdout))
     extend_path()
     say(f"{label}: done.")
 
@@ -7734,7 +7771,7 @@ def restart_app(port, token):
 
 
 DEBUG_EFFECT = ("While it is on, this computer records each AI process it runs (its prompt, its whole output, its exit code and time), "
-                "each call to the platform, its log, and each task's outcome, with the errors' details. Keys and tokens are removed first. "
+                "each call to the platform, its log, and each task's outcome, with the errors' details. Keys, tokens, e-mail addresses and account ids are removed first. "
                 "It sends them to the platform every 30 seconds, where the owners of the project can read them, through an audit key, "
                 "for 30 days; those of private conversations are never shown. Turning it off keeps what was sent, and sends what is waiting.")
 
@@ -7933,7 +7970,7 @@ label.f{display:grid;gap:4px;margin-bottom:12px;font-weight:650;font-size:13px}l
 .ver{margin-top:auto;display:grid;gap:2px;padding:12px 10px 2px;border-top:1px solid #ffffff1f;color:#c9cbf2}.ver small{font-size:11.5px}.ver button{all:unset;cursor:pointer;margin-top:3px;font-size:11.5px;font-weight:700;color:#fff;text-decoration:underline}.ver a{margin-top:3px;font-size:11.5px;color:#c9cbf2}.ver button:focus-visible{outline:2px solid #fff;outline-offset:2px}
 .update{display:flex;align-items:center;justify-content:space-between;gap:12px;background:var(--soft);border-color:transparent}.update div{display:grid;min-width:0}.update span{color:var(--muted);font-size:13px}
 .run-form h3{font-size:13px;margin:0 0 8px}.run-form textarea{width:100%;padding:8px 10px;border:1px solid var(--line);border-radius:9px;background:var(--panel);color:var(--text);font:inherit;resize:vertical}.run-btn{width:100%;padding:12px;font-size:15px}.advice .warns{margin:0;padding-left:18px;color:var(--warn)}.run-form h3{margin:14px 0 8px}.run-presets{margin-bottom:10px}
-.err{padding:10px 12px;border-radius:9px;background:var(--badbg);color:var(--bad);margin-bottom:12px;overflow-wrap:anywhere}.note{padding:10px 12px;border-radius:9px;background:var(--soft);font-size:13px;margin:10px 0}.code{font:700 20px ui-monospace,Menlo,monospace;letter-spacing:.06em}
+.err{padding:10px 12px;border-radius:9px;background:var(--badbg);color:var(--bad);margin-bottom:12px;overflow-wrap:anywhere}.row .err{margin:8px 0 0;white-space:pre-line;font-size:13px}.note{padding:10px 12px;border-radius:9px;background:var(--soft);font-size:13px;margin:10px 0}.code{font:700 20px ui-monospace,Menlo,monospace;letter-spacing:.06em}
 .steps{display:grid;gap:4px;margin:0 0 14px;padding:0;list-style:none;counter-reset:s}.steps li{display:flex;gap:12px;align-items:flex-start;padding:8px 0}.steps li>span{display:grid;min-width:0}.steps small{color:var(--muted)}.steps i{flex:none;width:24px;height:24px;border-radius:50%;display:grid;place-items:center;background:var(--line);font-style:normal;font-size:12px;font-weight:800}.steps li.ok i{background:var(--good);color:#fff}.steps li.ok b{color:var(--muted)}.steps li.next i{background:var(--accent);color:#fff}
 fieldset.billing{border:0;margin:0 0 10px;padding:0;display:grid;gap:4px;min-width:0}.bill-q{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:6px 18px;align-items:baseline;margin:2px 0}.bill-l{color:var(--muted);font-size:13px}.bill-opts{display:flex;flex-wrap:wrap;gap:2px 20px;min-width:0}.bill-sum{margin:4px 0 6px;color:var(--muted);font-size:13px;line-height:1.45}@media(max-width:620px){.bill-q{grid-template-columns:1fr;gap:2px}.bill-q .bill-l{margin-top:6px}}.api-box{margin:2px 0 4px;padding:4px 14px 12px;border:1px solid var(--line);border-radius:9px;display:grid;gap:8px}.api-box>.row{padding:10px 0;border-top:0}.api-box>.row+.row{border-top:1px solid var(--line)}.api-box .f{margin:0}.api-box>.f:last-child{padding-top:12px;border-top:1px solid var(--line)}.cap-row{display:flex;gap:8px;align-items:center}.row small.debug-state{margin-top:6px;color:var(--text);font-weight:500}.api-box .row .actions{flex-wrap:nowrap;flex-shrink:0;width:auto}.cap-row input{max-width:140px}fieldset.billing legend{font-weight:650;margin:0 0 4px;padding:0}.mode-pick{display:grid;gap:6px;margin:0 0 12px}.mode-pick>b{grid-column:1/-1}.inst-head{padding-top:0;flex-wrap:wrap}.inst-head .actions{flex-wrap:nowrap;flex-shrink:0;width:auto;justify-content:flex-end}.inst-part{padding-top:12px;border-top:1px solid var(--line)}.inst-part>small.block{display:block;margin:2px 0 10px}.inst-part .mode-pick{grid-template-columns:1fr 1fr;margin:0}.mode-pick .check{align-items:flex-start;padding:9px 10px;border:1px solid var(--line);border-radius:9px}.actions{display:flex;flex-wrap:wrap;gap:8px}
 .toggle{all:unset;flex:none;display:inline-flex;align-items:center;gap:8px;cursor:pointer;font-size:12.5px;font-weight:700;color:var(--muted);min-width:86px;justify-content:flex-end}.toggle i{position:relative;width:34px;height:20px;border-radius:99px;background:var(--line);transition:background .15s}.toggle i:after{content:"";position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:50%;background:#fff;box-shadow:0 1px 2px #0005;transition:left .15s}.toggle[aria-checked=true]{color:var(--good)}.toggle[aria-checked=true] i{background:var(--good)}.toggle[aria-checked=true] i:after{left:16px}.toggle:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:6px}.row.off b{color:var(--muted)}
@@ -8019,10 +8056,11 @@ const limits=()=>{const cur=preset(draft),codex=S.tools?.codex?.signed_in||S.pro
 <section class=panel><h2>Each day</h2>${num('tasks_per_day','Tasks','0 means no cap.',0,1000)}${num('minutes_per_day','Computing minutes','0 means no cap.',0,1440)}${num('task_minutes','Longest task, in minutes','A longer task is stopped, and tried again later.',1,720)}<details class=adv data-keep=limits-advanced ${OPEN.has('limits-advanced')?'open':''}><summary>Advanced</summary>${num('tokens_per_day','Tokens','Counted from what the AI tool reports. 0 means no cap.',0,10000000000)}</details></section></div>
 <section class=panel><h2>Working hours</h2><label class=check>${sw('data-hall',!draft.hours,'All day')} <span><b>All day</b></span></label>${draft.hours?`<div class=hours><label class=f>From<select data-h=0>${hourOpts(h1)}</select></label><label class=f>Until<select data-h=1>${hourOpts(h2)}</select></label></div><p class=hint>Overnight works too, for example from 22:00 until 07:00.</p>`:''}</section>${saveBar()}`};
 const setupBox=()=>{const n=(draft||S.limits).kinds.length,l=preset(S.limits);return`<section class=panel><h2>This computer</h2><div class=row><div><b>Work</b><small>${n} kind${n===1?'':'s'} of work turned on</small></div><button class=btn data-go=work>Change</button></div><div class=row><div><b>Limits</b><small>${l==='custom'?'Custom':PRESETS[l][0]} · ${capText(S.limits.tasks_per_day)} tasks and ${S.limits.minutes_per_day?S.limits.minutes_per_day+' minutes':'no time cap'} a day${S.limits.hours?' · '+e(S.limits.hours.replace('-',':00 to '))+':00':''}</small></div><button class=btn data-go=limits>Change</button></div></section>`};
-const account=()=>{const t=n=>{const x=S.tools[n],j=S.jobs['install-'+n]?.running,g=S.jobs['login-'+n]?.running;return`<div class=row><div><b>${toolName(n)}</b><small>${x.installed?(x.signed_in?'Installed and signed in':'Installed, sign-in needed'):'Not installed'}${x.via_app?' · from Claude for Mac':''}</small></div>${!x.installed?`<button class=btn data-tool=install data-n=${n} ${j?'disabled':''}>${j?'Installing…':'Install'}</button>`:!x.signed_in?`<button class="btn primary" data-tool=login data-n=${n} ${g?'disabled':''}>${g?'Check your browser…':'Sign in'}</button>`:`<button class=btn data-use=${n} ${S.provider===n?'disabled':''}>${S.provider===n?'In use':'Use this'}</button>`}</div>`};
+const toolError=(n,x)=>{const j=(x.installed?S.jobs['login-'+n]:S.jobs['install-'+n])||{};return j.running||!j.error?'':`<div class=err role=alert>${e(j.error)}</div>`};
+const account=()=>{const t=n=>{const x=S.tools[n],j=S.jobs['install-'+n]?.running,g=S.jobs['login-'+n]?.running;return`<div class=row><div><b>${toolName(n)}</b><small>${x.installed?(x.signed_in?'Installed and signed in':'Installed, sign-in needed'):'Not installed'}${x.via_app?' · from Claude for Mac':''}</small>${toolError(n,x)}</div>${!x.installed?`<button class=btn data-tool=install data-n=${n} ${j?'disabled':''}>${j?'Installing…':'Install'}</button>`:!x.signed_in?`<button class="btn primary" data-tool=login data-n=${n} ${g?'disabled':''}>${g?'Check your browser…':'Sign in'}</button>`:`<button class=btn data-use=${n} ${S.provider===n?'disabled':''}>${S.provider===n?'In use':'Use this'}</button>`}</div>`};
  return`<h1>Accounts</h1><p class=sub>The app uses your own AI account, on this computer.</p><section class=panel><h2>1. Choose your AI</h2>${t('claude')}${t('codex')}</section><section class=panel><h2>2. Connect to the platform</h2>${S.connected?`<div class=row><div><b>Connected</b><small>${e(S.url)}</small></div><button class="btn danger" data-a=disconnect>Disconnect</button></div>`:`<label class=f>Platform address<input type=text id=url data-c=url value="${e(CF.url??(S.url||'https://projects.ludovicpatey.com'))}"></label><label class=f>Personal key<small>Create it on your profile page on the platform, then paste it here.</small><input type=password id=key data-c=key autocomplete=off placeholder="ouk_…" value="${e(CF.key||'')}"></label>${connectErr||S.error?`<div class=err id=cerr role=alert>${e(connectErr||S.error)}</div>`:''}<button class="btn primary" data-a=connect ${connecting?'disabled':''}>${connecting?'Connecting…':'Connect'}</button>`}</section><section class=panel><h2>3. How AI use is paid</h2><p class=sub>For each AI, separately.</p>${claudeBilling()}${(()=>{const v=bill('codex');return`<fieldset class=billing><legend>ChatGPT</legend><label class=check><input type=radio name=billing-codex data-billing="codex:subscription" ${v==='subscription'?'checked':''}> <span><b>My subscription only</b> (recommended). ChatGPT API keys on this computer are ignored.</span></label><label class=check><input type=radio name=billing-codex data-billing="codex:api" ${v==='api'?'checked':''}> <span><b>Allow a paid API key.</b> The provider charges each use of ChatGPT.</span></label></fieldset>`})()}<div class=note>If you turned on <b>usage credits</b> in your Claude settings, background work can spend them after your plan limit. Keep them off, or set a monthly cap.</div></section>${updatesPanel()}${debugPanel()}`};
 // Updates: the version, its check, and whether the engine updates itself. The installer of the app is never run by itself.
-const DEBUG_TEXT='Each AI process this computer runs (its prompt, its whole output, its exit code and time), each call to the platform, the log and each task\'s outcome are sent to the platform, with keys and tokens removed. The owners of a project read those of its tasks through an audit key, for 30 days; private conversations stay hidden. It uses disk space and bandwidth: turn it off once the problem is understood.';
+const DEBUG_TEXT='Each AI process this computer runs (its prompt, its whole output, its exit code and time), each call to the platform, the log and each task\'s outcome are sent to the platform, with keys, tokens, e-mail addresses and account ids removed. The owners of a project read those of its tasks through an audit key, for 30 days; private conversations stay hidden. It uses disk space and bandwidth: turn it off once the problem is understood.';
 const bytes=b=>b<1e6?Math.max(1,Math.ceil(b/1e3))+' KB':(b/1e6).toFixed(1)+' MB';
 const debugPanel=()=>{const d=S.debug||{},w=d.waiting_bytes||0;const st=d.error?`Not sent yet (${d.error}): kept on this computer and sent later.`:w?`${bytes(w)} waiting, sent within 30 seconds.`:d.sent_at?`Everything sent, last ${when(d.sent_at)}.`:d.on?'Nothing recorded yet: it starts with the next task.':'';return`<section class=panel><h2>5. Debug recording</h2><div class="row${d.on?'':' off'}"><div><b>Record everything for an audit</b><small>For when work goes wrong and the owners of a project need to see why, on any system. ${e(DEBUG_TEXT)}</small>${st?`<small class=debug-state>${d.on?`On since ${e(d.since||'')}. `:''}${e(st)}</small>`:''}</div><button class=toggle role=switch aria-checked=${!!d.on} data-a=debugtoggle title="${d.on?'Stop recording. What was sent stays on the platform for 30 days; what is waiting is still sent':'Start recording everything this computer does, and sending it to the platform'}" aria-label="Record everything for an audit: ${d.on?'on':'off'}">${d.on?'On':'Off'}<i></i></button></div>${d.error&&w?`<div class=row><div><b>${bytes(w)} not sent yet</b><small>Kept on this computer.</small></div><button class=btn data-a=debugsend title="Tries to send the records now. Nothing is lost if it fails.">Send now</button></div>`:''}</section>`};
 const debugLine=()=>{const d=S.debug||{};if(!d.on)return'';return`<section class="panel row on" style="align-items:center"><div><b>Debug recording is on</b><small>Everything this computer does is recorded and sent to the platform, for an audit of the run.</small></div><button class=btn data-go=account title="Opens Accounts, where recording is turned off">Change</button></section>`};

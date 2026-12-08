@@ -1,7 +1,7 @@
 {
  "min_version": "1.0.0",
- "client_version": "1.26.13",
- "fingerprint": "67a8664ae60832137d770697fda6b1926027f029bb9d1302d94abef03810d4bb",
+ "client_version": "1.26.14",
+ "fingerprint": "b251f34423c04ff972912513bad94f94e187d9cd68852bb966903dba10781847",
  "routes": [
   "GET /api/ai/procedures AiTaskController::procedures",
   "GET /api/audit/traces AuditController::traces",
@@ -177,10 +177,11 @@
   "AiTaskController::subjectSql": "909b62aefea480de724cc79562b22cef5b5fe23c1a98e23de9b613aad5e47ce3",
   "AiTaskController::suggest": "b40241bc86e502fee88ec804bed6a85b7cf1843282933b3e005557b1098dd337",
   "AiTaskController::thread": "528c9b4d340d9958b2e7af5116ebe6e82b6abc43f7498974c6e21bbf78af7b8f",
-  "AiTaskController::trace": "1fb3ffa30b447c72daa4eb85591d254799ad1dda9f2bcd5d5b6524a5d6c77545",
+  "AiTaskController::trace": "6023ad815b76febae27c7636c46c2268108dd2129ec474ad54220681a62ba66d",
   "AiTaskController::usage": "e9def034a462688d57abbd2528989e72a0ab35916fd41583d3e8fa7b2891a04e",
   "AiTaskController::visibleSql": "26187e1bcd9350fd74013d82ffdca146ebb36b6966b647bfb3c018daa8be2a48",
   "AiTaskController::waitingFor": "472964ed33ee9abfcad86a9bf875821aaa45ce7a270f9ab99593a1a6df3d1f1e",
+  "AiTaskController::withoutPersonal": "df24e767c55574477eab9b440359f87e7cbcac205edda25f17fea5260f2cd163",
   "AuditController::key": "723f2e3961a0892717475010bd9fa451cd55d688f46702516fc66cbd822eb0a9",
   "AuditController::traces": "f31f1010d8e7ed976d549d1f936ab32cc1d8ae114f33e36f6c6279e4edec5ce2",
   "Auth::CLIENT_NO_READ": "8db4213104a184fda95e9f4df267a7dacb14bad54b5e65396f8299691419c0b0",
@@ -2797,6 +2798,17 @@
     "Sanitizer::toText",
     "+FactController::externalFact",
     "+Sanitizer::DISPLAY"
+   ]
+  },
+  {
+   "date": "2026-12-08",
+   "decision": "compatible",
+   "client_version": "1.26.14",
+   "min_version": "1.0.0",
+   "note": "The platform removes e-mail addresses and account ids from the debug records it receives; the trace endpoint keeps its request and answer, so older clients still send them.",
+   "changed": [
+    "AiTaskController::trace",
+    "+AiTaskController::withoutPersonal"
    ]
   }
  ]

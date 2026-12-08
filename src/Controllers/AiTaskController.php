@@ -925,6 +925,7 @@ final class AiTaskController
             $body = json_encode($e['data'] ?? null, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
             if ($body === false) continue;
             if (strlen($body) > 2_000_000) $body = json_encode(['truncated' => true, 'start' => mb_substr($body, 0, 1_000_000)], JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
+            $body = self::withoutPersonal($body);
             $task = (int)($e['task_id'] ?? 0);
             Db::insert('client_traces', ['user_id' => $me, 'client_name' => $name, 'client_version' => $version, 'task_id' => isset($tasks[$task]) ? $task : null,
                 'project_id' => $tasks[$task] ?? null, 'kind' => substr($kind, 0, 20), 'at' => $at, 'body_json' => $body, 'created_at' => $now]);
@@ -937,6 +938,28 @@ final class AiTaskController
             if ($cut) Db::run('DELETE FROM client_traces WHERE user_id = ? AND id < ?', [$me, $cut]);
         }
         Response::json(['kept' => $kept, 'days' => self::TRACE_DAYS]);
+    }
+
+    /**
+     * A record without who its member is: e-mail addresses, and the values of fields naming an account, an organization or a user
+     * (`claude auth status` prints the account's e-mail and its organization's id). Clients from 1.26.14 remove them before sending;
+     * the platform removes them too, for older clients (8 December 2026). Works on JSON text, nested JSON included.
+     */
+    public static function withoutPersonal(string $json): string
+    {
+        $json = preg_replace('/((?:\\\\)?"(?:[A-Za-z_]*(?:org|organization|account|user|workspace)[A-Za-z_]*(?:id|uuid|name)|email)(?:\\\\)?"\s*:\s*(?:\\\\)?")((?:[^"\\\\]|\\\\(?!"))+)/i', '$1[removed]', $json) ?? $json;
+        return preg_replace('/[A-Za-z0-9._%+\-]+@[A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)*\.[A-Za-z]{2,}/', '[e-mail removed]', $json) ?? $json;
+    }
+
+    /** The records stored before withoutPersonal, cleaned once. client_traces is not journaled: nothing keeps the old text. */
+    public static function scrubTraces(): int
+    {
+        $n = 0;
+        foreach (Db::all("SELECT id, body_json FROM client_traces WHERE body_json LIKE '%@%' OR body_json LIKE '%rg%d%' OR body_json LIKE '%ccount%' OR body_json LIKE '%ser%d%'") as $row) {
+            $clean = self::withoutPersonal((string)$row['body_json']);
+            if ($clean !== $row['body_json']) { Db::update('client_traces', ['body_json' => $clean], 'id = :id', ['id' => $row['id']]); $n++; }
+        }
+        return $n;
     }
 
     public static function complete(Request $r): never
