@@ -331,6 +331,7 @@ final class Db
         \App\Sanitizer::repairMathMarkup();
         \App\Sanitizer::repairStoredControls();
         \App\Sanitizer::repairDisplayMath();
+        // Danus ids as plain text, and as @{fact:<Danus id>} references (fact 1993, 8 December 2026).
         \App\Controllers\FactController::relinkPlainDanusIds();
         // Also the repairs whose round with the paper ended without it: the instructions did not say where the paper was.
         \App\ProofRepair::reopenWithPapers();
