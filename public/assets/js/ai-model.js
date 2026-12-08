@@ -242,25 +242,24 @@ export function holdUntil(until, now = Date.now()) {
 }
 
 /**
- * What a client is doing now. A client that waits for a usage limit says so, with why and until when: shown as working, a proof
- * search waiting for its limit looked busy for hours (7 December 2026); shown as online, a client on hold looked idle.
+ * What a client is doing now. A client that waits for a usage limit says "On hold", and nothing more: shown as working, a proof
+ * search waiting for its limit looked busy for hours (7 December 2026); its reason, with the usage, the limits its owner set and
+ * what its other AI does meanwhile, said more than anyone needed (8 December). When it resumes is on hover.
  */
 export function clientStatus(c, now = Date.now()) {
-  const hold = (h, what) => {
+  const hold = (h) => {
     const until = holdUntil(h.until, now);
-    const why = String(h.reason || '').trim().replace(/\.?\s*$/, '');
-    return { tone: 'warn', label: 'On hold', text: `On hold${until ? ' ' + until : ''}${why ? ': ' + why : ''}${what ? ` (${what})` : ''}`, since: null };
+    return { tone: 'warn', label: 'On hold', text: 'On hold', since: null, hint: `On hold${until ? ' ' + until : ''}. It resumes on its own.` };
   };
   if (c.working?.waiting) {
-    const what = c.working.private ? 'a task in a private conversation' : `${kindInfo(c.working.kind)?.short || 'a task'}${c.working.subject ? ': ' + c.working.subject : ''}`;
-    return hold(c.working.waiting, what);
+    return hold(c.working.waiting);
   }
   if (c.working) {
     const start = c.working.started_at ? Date.parse(c.working.started_at.replace(' ', 'T') + 'Z') : NaN;
     const what = c.working.private ? 'a task in a private conversation' : `${kindInfo(c.working.kind)?.short || 'a task'}${c.working.subject ? ': ' + c.working.subject : ''}`;
     return { tone: 'info', label: 'Working', text: `Working on ${what}`, since: Number.isFinite(start) ? computeTime(Math.max(0, now - start)) : null };
   }
-  if (c.hold) return hold(c.hold, '');
+  if (c.hold) return hold(c.hold);
   if (c.online) return { tone: 'good', label: 'Online', text: 'Online, waiting for work' };
   return { tone: 'off', label: 'Offline', text: c.last_seen_at ? 'Offline' : 'Not seen since this page started tracking it' };
 }
@@ -277,7 +276,7 @@ export function clientBanner(clients, now = Date.now()) {
     else if (c.online || c.working) on.push(c);
   }
   const who = (c) => `${c.user_name} · ${c.ai_model || c.name}`;
-  const holds = held.length ? `${held.length} on hold: ${held.map((c) => `${who(c)} (${holdUntil(c.working?.waiting?.until ?? c.hold?.until, now) || 'no time given'})`).join(', ')}` : '';
+  const holds = held.length ? `${held.length} on hold: ${held.map(who).join(', ')}` : '';
   return {
     on: on.length, held: held.length,
     headline: on.length ? `${on.length} AI client${on.length > 1 ? 's' : ''} running` : held.length ? `No AI client is running: ${held.length} on hold` : 'No AI client is running',

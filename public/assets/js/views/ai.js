@@ -15,7 +15,7 @@ const AiClientCard = {
   <div class="ai-client-main">
     <b>{{ c.name }}</b>
     <small>{{ c.user_name }}<template v-if="c.ai_model"> · {{ c.ai_model }}</template><template v-if="c.version"> · v{{ c.version }}</template><span v-if="c.outdated" class="pill t-warn" :title="'Version ' + latest + ' is available'">Update available</span></small>
-    <small class="ai-client-now"><span class="sr-only">{{ clientStatus(c).label }}: </span><a v-if="c.working?.id" :href="link('ai', c.working.id)"><math-text :text="clientStatus(c).text"/></a><math-text v-else :text="clientStatus(c).text"/><template v-if="clientStatus(c).since"> · {{ clientStatus(c).since }}</template><template v-if="!c.online && c.last_seen_at"> · seen {{ timeAgo(c.last_seen_at) }}</template></small>
+    <small class="ai-client-now" :title="clientStatus(c).hint || null"><span v-if="!clientStatus(c).text.startsWith(clientStatus(c).label)" class="sr-only">{{ clientStatus(c).label }}: </span><a v-if="c.working?.id" :href="link('ai', c.working.id)"><math-text :text="clientStatus(c).text"/></a><math-text v-else :text="clientStatus(c).text"/><template v-if="clientStatus(c).since"> · {{ clientStatus(c).since }}</template><template v-if="!c.online && c.last_seen_at"> · seen {{ timeAgo(c.last_seen_at) }}</template></small>
   </div>
   <div class="ai-client-stats"><b>{{ computeTime(c.stats[period].ms) }}</b><small>{{ c.stats[period].done }} done<template v-if="c.stats[period].failed"> · {{ c.stats[period].failed }} failed</template></small><small v-if="c.stats[period].proving_ms">{{ computeTime(c.stats[period].proving_ms) }} proving</small></div>
 </article>`,

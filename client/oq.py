@@ -57,7 +57,7 @@ import webbrowser
 import zipfile
 import zlib
 
-VERSION = "1.26.11"
+VERSION = "1.26.12"
 # The oldest desktop app this engine runs in. Raise it, with the app's version, only when the app itself must change (main.js,
 # engine.js, or a module the packaged build lacks): its users then get the full installer instead of an engine update.
 MIN_SHELL_VERSION = "1.26.0"
@@ -898,7 +898,7 @@ def process_procedure(api, task, opts):
     instructions, schema = str(recipe.get("instructions") or ""), recipe.get("schema")
     if not instructions.strip() or not isinstance(schema, dict):
         raise RuntimeError("The platform sent an incomplete procedure.")
-    with tempfile.TemporaryDirectory(prefix="oq-task-") as tmp:
+    with ai_folder("oq-task-") as tmp:
         workdir = pathlib.Path(os.path.realpath(tmp))
         if "document" in caps and task["context"].get("document"):
             try:
@@ -1503,6 +1503,25 @@ def run_tree(cmd, input=None, timeout=None, **kw):
     return subprocess.CompletedProcess(cmd, p.returncode, out, err)
 
 
+def ai_work_root(system=None, env=None):
+    """Where the folders an AI reads are made. On Windows, a folder of the user's home that stays: codex's Windows sandbox (the
+    elevated one, which Codex's own app turns on in ~/.codex/config.toml) lets its commands read the folders directly in the home,
+    and new folders inside them inherit it; a new folder in %TEMP% is made readable by a helper running in the background, too late:
+    every task's AI was denied task.json (7 December 2026). Elsewhere the system's temporary folder, which the sandboxes read."""
+    system, env = system or os.name, env if env is not None else os.environ
+    if system != "nt" or not env.get("USERPROFILE"):
+        return None
+    return str(pathlib.PureWindowsPath(env["USERPROFILE"]) / ".open-questions" / "work")
+
+
+def ai_folder(prefix):
+    """A temporary folder for an AI's task, removed after it, in ai_work_root."""
+    root = ai_work_root()
+    if root:
+        os.makedirs(root, exist_ok=True)
+    return tempfile.TemporaryDirectory(prefix=prefix, dir=root)
+
+
 INPUT_FILE = re.compile(r"Read ([\w.-]+\.json) in the current folder to begin\.")
 INLINE_INPUT = set()  # the tools that could not read their input file on this computer: they get it in the prompt from then on
 INLINE_LIMIT = 2_000_000  # characters of data a prompt can carry in place of the files
@@ -2066,7 +2085,7 @@ def process(api, task, opts):
     kind = task["kind"]
     if task.get("recipe"):
         return process_procedure(api, task, opts)
-    with tempfile.TemporaryDirectory(prefix="oq-task-") as tmp:
+    with ai_folder("oq-task-") as tmp:
         workdir = pathlib.Path(os.path.realpath(tmp))
         if kind == "latex":
             return process_latex(api, task, opts, workdir)
@@ -2375,8 +2394,23 @@ def safe_fail(api, url, task, error, final):
         pass
 
 
+def prepare_work_root():
+    """Made at startup: codex's Windows sandbox grants a folder of the home when it starts an AI, in the background, so a folder
+    that exists before the first task is readable by its AI from then on."""
+    root = ai_work_root()
+    if root:
+        try:
+            os.makedirs(root, exist_ok=True)
+        except OSError:
+            pass
+
+
 def run_loop(api, opts, name, stop=None, service=None):
+    """Works until stopped. Without the app, it also looks for updates every UPDATE_EVERY seconds: a client left running for weeks
+    stayed on an old version that its user never heard of (7 December 2026)."""
     done, last_hold = 0, None
+    told, looked = None, time.time()
+    prepare_work_root()
     TRACE["name"] = name
     if debug_on():
         trace_start(f"the work loop starts, as {name}, with {opts.provider}")
@@ -2401,6 +2435,8 @@ def run_loop(api, opts, name, stop=None, service=None):
         if (hold[0] if hold else None) != last_hold:
             report_state(api, name, "hold" if hold else "working", hold[0] if hold else "", hold[1] if hold else None)
         last_hold = hold[0] if hold else None
+        if service is None and not opts.once and time.time() - looked >= UPDATE_EVERY:
+            looked, told = time.time(), update_notice(told=told)
         if opts.once:
             break
         wait = opts.interval + random.uniform(0, 5)
@@ -2418,7 +2454,7 @@ def cmd_run(a):
     if any(not PROCEDURE_ID.fullmatch(k) for k in a.kinds):
         raise Stop(f"--only accepts: {', '.join(KINDS)}, or a procedure of the platform (see: oq.py procedures)")
     name = a.name or f"{platform.node() or 'computer'} ({a.provider})"
-    update_notice()
+    update_notice(force=True)  # at startup, never an answer kept from an earlier check
     limits = load_limits()
     handled = [KIND_NAMES[k] for k in a.kinds if k in KINDS and k in limits["kinds"]]
     try:  # and the procedures of the platform this computer runs
@@ -5725,7 +5761,7 @@ class ProverToolbox:
     def verify(self, statement, proof, deps, glossary):
         """A fresh verifier session, in its own folder, with only the claim and the facts it cites."""
         cited = [{"id": i, "label": self.facts[i]["label"], "statement": self.facts[i]["statement"]} for i in deps if i in self.facts]
-        with tempfile.TemporaryDirectory(prefix="oq-verify-") as tmp:
+        with ai_folder("oq-verify-") as tmp:
             folder = pathlib.Path(os.path.realpath(tmp))
             (folder / "claim.json").write_text(json.dumps({"statement": statement, "proof": proof, "glossary": glossary or {}, "cited_facts": cited,
                                                             "project_notation": self.notation}, ensure_ascii=False, indent=1), encoding="utf-8")
@@ -5773,7 +5809,7 @@ class ProverToolbox:
         return {"accepted": ok, "usable": (self.facts.get(f["id"]) or {}).get("usable", False), "repair_hints": None if ok else answer.get("repair_hints")}
 
     def tool_cite_result(self, title, statement, reference, quote=""):
-        with tempfile.TemporaryDirectory(prefix="oq-cite-") as tmp:
+        with ai_folder("oq-cite-") as tmp:
             folder = pathlib.Path(os.path.realpath(tmp))
             (folder / "cite.json").write_text(json.dumps({"statement": statement, "reference": reference, "quote": quote}, ensure_ascii=False, indent=1), encoding="utf-8")
             answer, model, seconds = run_ai(self.opts.verifier, f"{SAFETY}\n\n{PROVER_SOURCE_CHECK}\n\nRead cite.json in the current folder to begin.", PROVER_SCHEMAS["source"],
@@ -5898,7 +5934,7 @@ def prover_problem(campaign, toolbox, round_):
 
 def prover_round(api, campaign, round_, opts):
     """One round: a worker session with the tools, or the lead's structured answer."""
-    with tempfile.TemporaryDirectory(prefix="oq-prove-") as tmp:
+    with ai_folder("oq-prove-") as tmp:
         workdir = pathlib.Path(os.path.realpath(tmp))
         session = round_["kind"] == "lead" and round_.get("session")
         limit = opts.lead_seconds if session else opts.round_seconds
@@ -6037,6 +6073,7 @@ class ProverRun:
 
 def cmd_prove(a):
     api, _ = connect()
+    prepare_work_root()
     if a.action == "stop":
         data_dir().mkdir(parents=True, exist_ok=True)
         (data_dir() / "prover_stop").write_text("stop", encoding="utf-8")
@@ -6062,7 +6099,7 @@ def cmd_prove(a):
     a.model_used = known_model(a.provider, a.model)
     if not a.model_used or a.model_used in MODEL_ALIASES:
         # Facts record the exact model: one tiny request tells which model the alias stands for today.
-        with tempfile.TemporaryDirectory(prefix="oq-probe-") as tmp:
+        with ai_folder("oq-probe-") as tmp:
             _, used, _ = run_ai(a.provider, "Answer with the word ok.", strict({"ok": {"type": "string"}}), pathlib.Path(os.path.realpath(tmp)), a.model, False, 300)
         remember_alias(a.model, used)
         a.model_used = used or a.model or "unspecified"
@@ -6534,6 +6571,7 @@ def check_run(cmd, label, tool=None):
 
 
 def cmd_app(a):
+    prepare_work_root()
     service = Service()
     token = os.environ.pop("OQ_APP_TOKEN", "") or secrets.token_urlsafe(24)  # kept across an update, so that the open page reconnects
     server = http.server.ThreadingHTTPServer(("127.0.0.1", a.port), None)
@@ -6544,10 +6582,12 @@ def cmd_app(a):
     if not a.no_open:
         webbrowser.open(url)
     def keep_checking():
+        """At startup, then every UPDATE_EVERY seconds (a check is kept that long): an app that is never closed updates too."""
+        first = True
         while True:
             wait = 1800
             try:
-                state = check_update()
+                state, first = check_update(force=first), False
                 if auto_updates_on(load_prefs()) and state["available"] and state["mode"] == "engine":
                     wait = 300  # waiting for the work under way to end
                     blocker = update_blocker(dict(NOW), service.danus.alive(), any(v.get("running") for v in service.jobs.values()), bool(BACKUP_NOW["project"]))
@@ -7269,16 +7309,20 @@ def cmd_update(a):
     return 0
 
 
-def update_notice():
-    """A short reminder at the start of a command. It never blocks or fails the command."""
+def update_notice(force=False, told=None):
+    """A short reminder at the start of a command, and in a work loop that runs for days. It never blocks or fails the command.
+    `told` is the version already announced: it is not repeated. Returns the version announced, if any."""
     try:
-        state = check_update()
-        if state["required"]:
-            print(f"Update required: the platform needs version {state['min_version']} or later. You have {VERSION}. Update with: python3 oq.py update", flush=True)
-        elif state["available"]:
-            print(f"Version {state['latest']} is available. Update with: python3 oq.py update", flush=True)
+        state = check_update(force)
+        if state["required"] and state["min_version"] != told:
+            say(f"Update required: the platform needs version {state['min_version']} or later. You have {VERSION}. Update with: python3 oq.py update")
+            return state["min_version"]
+        if state["available"] and not state["required"] and state["latest"] != told:
+            say(f"Version {state['latest']} is available. Update with: python3 oq.py update")
+            return state["latest"]
     except Exception:
         pass
+    return told
 
 
 # ----- backups: dated copies of each project, kept on this computer -----

@@ -79,3 +79,23 @@ except RuntimeError as e:
     print(str(e))`);
   assert.match(out, /The AI could not read the data of its task \(task\.json\): nothing was recorded, and the task will be tried again\./);
 });
+
+// The cause, found in codex's source: its elevated Windows sandbox lets commands read the folders directly in the user's home,
+// with inheritance, but grants a new folder of %TEMP% from a helper running in the background, after the AI has tried to read
+// it. The AI's folders on Windows are now made in %USERPROFILE%\.open-questions\work, which exists from startup.
+test('on Windows the folders an AI reads are made in a folder of the home, which exists from startup', () => {
+  const out = execFileSync('python3', ['-c', `
+import importlib.util, json, sys
+spec = importlib.util.spec_from_file_location("oq", sys.argv[1]); oq = importlib.util.module_from_spec(spec); spec.loader.exec_module(oq)
+print(json.dumps([oq.ai_work_root("nt", {"USERPROFILE": "C:\\\\Users\\\\lu"}), oq.ai_work_root("posix", {"HOME": "/home/lu"}), oq.ai_work_root("nt", {})]))
+`, CLIENT], { encoding: 'utf8' });
+  assert.deepEqual(JSON.parse(out), ['C:\\Users\\lu\\.open-questions\\work', null, null]);
+  const src = fs.readFileSync(CLIENT, 'utf8');
+  for (const prefix of ['oq-task-', 'oq-verify-', 'oq-cite-', 'oq-prove-', 'oq-probe-']) {
+    assert.ok(src.includes(`ai_folder("${prefix}")`) && !src.includes(`tempfile.TemporaryDirectory(prefix="${prefix}")`), `${prefix} folders go through ai_folder`);
+  }
+  for (const entry of ['def cmd_app(a):', 'def cmd_prove(a):', 'def run_loop(']) {
+    const at = src.indexOf(entry);
+    assert.match(src.slice(at, at + 900), /prepare_work_root\(\)/, `${entry} makes the folder at startup`);
+  }
+});

@@ -149,16 +149,20 @@ test('a client on hold says why and until when, and so does a proof search waiti
   await fail(bobKey, t);
 });
 
-test('the page says a client is on hold, why and until when, not that it works or waits for work', () => {
+test('the page says a client is on hold, and nothing more: when it resumes is on hover', () => {
+  // The reason a client sends with its hold (its usage, the limits its owner set, what its other AI does meanwhile) was shown
+  // in full on the AI page (8 December 2026): too much, where "On hold" says what a member needs.
   const now = new Date(2026, 11, 7, 12, 0).getTime();
   const at = (h, d = 7) => new Date(2026, 11, d, h, 30).toISOString().slice(0, 19).replace('T', ' ');
-  const s = clientStatus({ online: true, working: { kind: 'derive', subject: 'Question 12', waiting: { reason: 'Claude: the session limit is reached.', until: at(15) } } }, now);
-  assert.equal(s.label, 'On hold'); assert.equal(s.tone, 'warn'); assert.equal(s.since, null);
   const hm = (h, d = 7) => new Date(2026, 11, d, h, 30).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
-  assert.equal(s.text, `On hold until ${hm(15)}: Claude: the session limit is reached (Proof search: Question 12)`);
-  const idle = clientStatus({ online: true, hold: { reason: 'Codex: usage limit.', until: at(9, 8) } }, now);
-  assert.equal(idle.text, `On hold until tomorrow ${hm(9, 8)}: Codex: usage limit`);
-  assert.equal(clientStatus({ online: false, hold: { reason: 'Limit', until: null } }, now).text, 'On hold: Limit', 'even when it does not call meanwhile');
+  const reason = 'Claude: 92% of the session used, your limit is 90%. Meanwhile Codex keeps doing the independent reviews and checks.';
+  const s = clientStatus({ online: true, working: { kind: 'derive', subject: 'Question 12', waiting: { reason, until: at(15) } } }, now);
+  assert.equal(s.label, 'On hold'); assert.equal(s.tone, 'warn'); assert.equal(s.since, null);
+  assert.equal(s.text, 'On hold');
+  assert.equal(s.hint, `On hold until ${hm(15)}. It resumes on its own.`);
+  const idle = clientStatus({ online: true, hold: { reason, until: at(9, 8) } }, now);
+  assert.equal(idle.text, 'On hold'); assert.equal(idle.hint, `On hold until tomorrow ${hm(9, 8)}. It resumes on its own.`);
+  assert.equal(clientStatus({ online: false, hold: { reason: 'Limit', until: null } }, now).hint, 'On hold. It resumes on its own.', 'even when it does not call meanwhile');
   assert.equal(holdUntil(null), '');
   assert.ok(holdUntil(at(9, 12), now).endsWith(` ${hm(9, 12)}`) && !holdUntil(at(9, 12), now).includes('tomorrow'));
   assert.deepEqual(splitClients([{ name: 'x', hold: { reason: 'r' } }]).running.map((c) => c.name), ['x'], 'listed with the running clients');
@@ -175,6 +179,6 @@ test('the top of the AI page counts the clients on hold apart from those running
     { user_name: 'Old', online: false },
   ], now);
   assert.equal(b.on, 1); assert.equal(b.held, 2); assert.equal(b.headline, '1 AI client running');
-  assert.match(b.text, /^Eve · claude-opus-5-5 · 2 on hold: Ann · claude-fable-5-2 \(until .+\), Lu · gpt-6\.2-sol \(no time given\)$/);
+  assert.equal(b.text, 'Eve · claude-opus-5-5 · 2 on hold: Ann · claude-fable-5-2, Lu · gpt-6.2-sol');
   assert.equal(clientBanner([{ user_name: 'Lu', ai_model: 'm', hold: { reason: 'r' } }], now).headline, 'No AI client is running: 1 on hold');
 });
