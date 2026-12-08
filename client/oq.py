@@ -57,7 +57,7 @@ import webbrowser
 import zipfile
 import zlib
 
-VERSION = "1.26.14"
+VERSION = "1.26.15"
 # The oldest desktop app this engine runs in. Raise it, with the app's version, only when the app itself must change (main.js,
 # engine.js, or a module the packaged build lacks): its users then get the full installer instead of an engine update.
 MIN_SHELL_VERSION = "1.26.0"
@@ -3501,7 +3501,10 @@ def wsl_problem(code, text):
         return "virtualization"
     if ("--name" in t and ("invalid" in t or "unknown" in t or "unrecognized" in t)) or "invalid command line option" in t:
         return "old"
-    if code != 0 and ("0x8007019e" in t or "not installed" in t or "not enabled" in t or "optional component" in t or "virtual machine platform" in t or "wsl --install" in t):
+    # Windows words this in the user's language: the command it proposes and its link are the same in all of them (a French Windows,
+    # 8 December 2026, says "n'est pas installé ... wsl.exe --install", and proving failed instead of asking to install WSL).
+    if code != 0 and ("0x8007019e" in t or "not installed" in t or "not enabled" in t or "optional component" in t or "virtual machine platform" in t
+                      or re.search(r"\bwsl(?:\.exe)? --install\b", t) or "aka.ms/wslinstall" in t):
         return "missing"
     if code != 0 and not t.strip():
         return "missing"
