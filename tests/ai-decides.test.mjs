@@ -2,6 +2,7 @@
 // settles the consolidation's uncertain proposals, and references confirmed by their DOI or arXiv record join the bibliography.
 // People can overrule each one.
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import http from 'node:http';
 import { after, before, test } from 'node:test';
 import { startApp } from './harness.mjs';
@@ -54,6 +55,11 @@ test('a second AI compares each rewrite with its original; an unfaithful one is 
   t = (await claim(['rewrite_check'])).data.task;
   assert.ok(t, 'a check sweep was queued'); assert.equal(t.source_type, 'sweep'); assert.equal(t.recipe.variant, 'rewrite_check');
   assert.match(t.recipe.instructions, /"unfaithful" when anything mathematical changed/);
+  // Rewrites identical to their original were found unfaithful for a value at 0 a proof leaves undefined, while the result does not
+  // depend on it, and two rewrites with the same issue got opposite verdicts (8 December 2026 audit): what the original already says
+  // is not a change, and a convention that touches only an unused case is faithful.
+  assert.match(t.recipe.instructions, /Judge what the rewrite changed, not the original/);
+  assert.match(t.recipe.instructions, /while the\s+case is vacuous or unused, is faithful/);
   assert.deepEqual(t.context.rewrites.map((x) => x.fact_id).sort(), [a, b].sort());
   const x = t.context.rewrites.find((y) => y.fact_id === a);
   assert.match(x.original.statement, /FS\(H\)/); assert.match(x.rewrite.statement, /FS\(X\)/); assert.equal(x.rewrite.uses[0].meaning_here, 'with 0');
@@ -101,6 +107,8 @@ test('a second reading applies the uncertain proposals it agrees with, drops the
   assert.equal(t.context.proposals.length, 3);
   const same = t.context.proposals.find((x) => x.kind === 'same');
   assert.match(same.fact.statement, /monochromatic/); assert.match(same.other_fact.statement, /monochromatic/); assert.equal(same.confidence, 'medium');
+  // Kind changes said "the source explicitly labels" facts with no source (8 December 2026 audit): the second reader sees there is none.
+  assert.equal(same.fact.source, null); assert.match(t.recipe.instructions, /a reason that says what the source of a fact states, for a fact with no source, is unsupported/);
   const id = (kind) => t.context.proposals.find((x) => x.kind === kind).suggestion_id;
   const done = await answer(t, { summary: '', decisions: [{ suggestion_id: id('same'), verdict: 'apply', reason: 'Equivalent as written.' }, { suggestion_id: id('kind'), verdict: 'drop', reason: 'It has no proof.' }, { suggestion_id: id('depends'), verdict: 'unsure', reason: 'The proof is too short to tell.' }] });
   assert.equal(done.status, 200, JSON.stringify(done.data)); assert.match(done.data.summary_text, /^3 proposals read again \(1 applied, 1 dropped, 1 left to people\)/);
@@ -126,6 +134,30 @@ test('a second reading applies the uncertain proposals it agrees with, drops the
   const o = (await facts(off, [Q('o1'), Q('o2')])).data.created.map((x) => String(x.id));
   assert.equal((await app.call(key, 'POST', `/api/projects/${off}/consolidation`, { ai_model: 'claude-opus-5-5', suggestions: [{ kind: 'same', fact: o[0], other_fact: o[1], reason: 'Same.', confidence: 'medium' }] })).data.created.length, 1);
   assert.equal((await claim(['second_reading'], off)).data.task, null);
+});
+
+// 13 "progress" proposals (marks that a fact is worth reading) waited for people for up to 12 days, each read twice and left unsure
+// (8 December 2026 audit). A second reading unsure of one now drops it; a member can bring it back.
+test('a fact the second reading is unsure is worth reading is not marked, and the proposals already waiting are dropped', async () => {
+  const p = await project('Progress');
+  const ids = Object.fromEntries((await facts(p, [{ ref: 'w1', title: 'w1', kind: 'lemma', labels: ['conclusion'], method: 'deduced', statement_text: 'A routine step.', proof_text: 'P.' },
+    { ref: 'w2', title: 'w2', kind: 'lemma', labels: ['conclusion'], method: 'deduced', statement_text: 'Another step.', proof_text: 'P.' }])).data.created.map((x) => [x.ref, String(x.id)]));
+  const r = await app.call(key, 'POST', `/api/projects/${p}/consolidation`, { ai_model: 'claude-opus-5-5', suggestions: [
+    { kind: 'progress', fact: ids.w1, reason: 'Perhaps a key step.', confidence: 'low' }, { kind: 'progress', fact: ids.w2, reason: 'Perhaps too.', confidence: 'low' }] });
+  assert.equal(r.status, 201, JSON.stringify(r.data));
+  const t = (await claim(['second_reading'], p)).data.task;
+  assert.match(t.recipe.instructions, /For "progress", "unsure" drops the mark/);
+  const [a, b] = t.context.proposals.map((x) => x.suggestion_id);
+  const done = await answer(t, { summary: '', decisions: [{ suggestion_id: a, verdict: 'unsure', reason: 'Hard to tell.' }] });
+  assert.equal(done.status, 200, JSON.stringify(done.data)); assert.match(done.data.summary_text, /1 dropped/);
+  // One left unsure before this change: dropped when the platform is installed again.
+  execFileSync('php', ['-r', `require 'src/bootstrap.php'; App\\Db::run("UPDATE fact_suggestions SET second_verdict = 'unsure' WHERE id = ${b}"); App\\Controllers\\ConsolidationController::dropUnsureProgress();`], { cwd: app.dir });
+  const list = (await app.call(ann, 'GET', `/api/projects/${p}/consolidation`)).data.suggestions;
+  for (const id of [a, b]) {
+    const s = list.find((x) => x.id === id);
+    assert.equal(s.status, 'rejected'); assert.equal(s.second_verdict, 'drop'); assert.equal(s.decided_by, null);
+  }
+  assert.equal((await app.call(ann, 'POST', `/api/fact-suggestions/${b}/restore`, {})).status, 200, 'a member brings it back');
 });
 
 test('a suggested reference whose DOI or arXiv record has its title and first author joins the bibliography; the others wait', async () => {

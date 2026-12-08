@@ -23,7 +23,7 @@ print(json.dumps({k: oq.INSTRUCTIONS[k] for k in ["extract", "extract_conversati
   assert.match(r.extract_conversation, /Copy the base theory or axioms and every hypothesis of a result exactly as the message states them/);
   assert.match(r.extract_conversation, /when it states\nnone, write none rather than guess/);
   assert.match(r.notation_rephrase, /Keep the base theory or axioms as the fact writes them/);
-  assert.match(r.prover_source, /with the same hypotheses and base theory; "differs"/);
+  assert.match(r.prover_source, /with the same hypotheses and base theory; "secondhand"[^;]*; "differs" if it states something different, such as ZFC for ZF/);
   for (const [k, v] of Object.entries(r)) assert.doesNotMatch(v, /RCA|ACA|Hindman|IP set|full-match/, `${k} is for any mathematics`);
 });
 

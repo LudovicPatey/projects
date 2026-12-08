@@ -57,7 +57,7 @@ import webbrowser
 import zipfile
 import zlib
 
-VERSION = "1.26.12"
+VERSION = "1.26.13"
 # The oldest desktop app this engine runs in. Raise it, with the app's version, only when the app itself must change (main.js,
 # engine.js, or a module the packaged build lacks): its users then get the full installer instead of an engine update.
 MIN_SHELL_VERSION = "1.26.0"
@@ -1596,10 +1596,11 @@ def run_ai_once(provider, prompt, schema, workdir, model, web, timeout):
     if api:
         ApiSpend().add(claude_cost(p.stdout))
     if p.returncode != 0:
-        tail = (p.stderr or p.stdout or "").strip()[-400:]
+        tail = codex_error(p.stdout, p.stderr) if provider == "codex" else (p.stderr or p.stdout or "").strip()[-400:]
         if api:
             api_failed(tail)
         check_limit_text(tail, provider)
+        check_service_text(tail, provider, model)
         raise RuntimeError(f"{provider} stopped with an error: {tail or p.returncode}")
     used = model
     if provider == "claude":
@@ -1611,6 +1612,7 @@ def run_ai_once(provider, prompt, schema, workdir, model, web, timeout):
             if api:
                 api_failed(str(outer.get("result")))
             check_limit_text(str(outer.get("result")), provider)
+            check_service_text(str(outer.get("result")), provider, model)
             raise RuntimeError(str(outer.get("result"))[:400])
         answer = outer.get("structured_output")
         if answer is None:
@@ -3006,6 +3008,59 @@ def check_limit_text(text, tool=None):
         raise LimitReached(f"{name} reports that its limit is reached." if tool else "Your AI subscription reports that its limit is reached.", next_clock(text, time.time()), tool)
     if text and BUSY_TEXT.search(text):
         raise LimitReached(f"{name} is overloaded: its work resumes in a few minutes." if tool else "The AI service is overloaded: the work resumes in a few minutes.", time.time() + 600, tool)
+
+
+# A model the account cannot use, or a service the computer cannot reach, is not the task's fault. Read as failures, they used up
+# every task a client took: 61 tasks on "The 'gpt-6.2-sol' model is not supported when using Codex with a ChatGPT account" and 58
+# on codex failing to start or connect (29 November - 7 December 2026). The task is now given back and the client waits.
+MODEL_REFUSED_TEXT = re.compile(r"model_not_found|model is not supported|not_in_accessible_catalog|model[^\n]{0,60}does not exist|"
+                                r"unknown model|invalid model", re.I)
+UNREACHABLE_TEXT = re.compile(r"failed to connect to websocket|transport channel closed|connection refused|os error (?:10061|10060|111)|"
+                              r"error sending request|dns error|network is unreachable|failed to refresh available models|"
+                              r"<html|cloudfront", re.I)
+MODEL_HOLD = 3600  # a refused model is tried again after an hour, or as soon as its user chooses another one
+UNREACHABLE_HOLD = 600
+# Codex writes timestamped log lines to stderr ("... ERROR codex_models_manager::manager: failed to refresh available models"):
+# they filled the error kept for a task, and its real cause, written as a JSON event on stdout, was lost.
+CODEX_LOG_LINE = re.compile(r"^\s*\d{4}-\d\d-\d\dT[\d:.]+Z?\s+(?:TRACE|DEBUG|INFO|WARN|ERROR)\s")
+
+
+def codex_error(stdout, stderr):
+    """Why a codex run failed: its own error events (`--json` on stdout) first, then stderr without its log lines, then the raw end."""
+    found = []
+    for line in (stdout or "").splitlines():
+        try:
+            ev = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(ev, dict) or ev.get("type") not in ("error", "turn.failed"):
+            continue
+        err = ev.get("error")
+        msg = ev.get("message") or (err.get("message") if isinstance(err, dict) else err)
+        try:
+            inner = json.loads(msg) if isinstance(msg, str) and msg.lstrip().startswith("{") else None
+        except ValueError:
+            inner = None
+        if isinstance(inner, dict):
+            err = inner.get("error") if isinstance(inner.get("error"), dict) else {}
+            msg = " ".join(str(x) for x in (err.get("message") or inner.get("detail") or msg, err.get("code")) if x)
+        if msg:
+            found.append(str(msg))
+    if found:
+        return found[-1][-400:]
+    lines = [l for l in (stderr or "").splitlines() if l.strip() and not CODEX_LOG_LINE.match(l)]
+    return ("\n".join(lines).strip() or (stderr or stdout or "").strip())[-400:]
+
+
+def check_service_text(text, tool=None, model=None):
+    """Gives the task back when the AI service refused the model or could not be reached: see MODEL_REFUSED_TEXT."""
+    name = TOOL_NAMES.get(tool, "The AI service")
+    if text and MODEL_REFUSED_TEXT.search(text):
+        what = f"the model {model}" if model else "its model"
+        raise LimitReached(f"{name} cannot use {what} with this account: choose another model in the client's settings.",
+                           time.time() + MODEL_HOLD, tool)
+    if text and UNREACHABLE_TEXT.search(text):
+        raise LimitReached(f"{name} could not be reached or did not start: its work resumes in a few minutes.", time.time() + UNREACHABLE_HOLD, tool)
 
 
 class UsageReader:
@@ -5544,8 +5599,9 @@ on usable facts, or when nothing credible is left; people then decide.
 End with one paragraph on the state of the search."""
 
 PROVER_SOURCE_CHECK = """A worker wants to use a result of the literature, in cite.json: its statement and its reference. Check whether the
-work states this result: read it when you can find it, with web search. "verdict": "confirmed" if the work states it, as written or in an
-equivalent form, with the same hypotheses and base theory; "differs" if it states something different, such as ZFC for ZF; "not_found" if you could not find it or read it.
+work states this result: read it when you can find it, with web search. "verdict": "confirmed" if you read the work itself and it states
+it, as written or in an equivalent form, with the same hypotheses and base theory; "secondhand" if it seems to state it but you read only
+what others say of the work (an abstract, a review, search results, another paper's account); "differs" if it states something different, such as ZFC for ZF; "not_found" if you could not find it or read it.
 In "explanation", quote briefly what the work states, and where (theorem number, page). You do not judge whether the result is true."""
 
 ROUTE_FIELDS = {"name": {"type": "string"}, "mechanism": {"type": "string"}, "origin": {"type": "string", "enum": ["expert", "team", "literature", "lead"]},
@@ -5558,7 +5614,7 @@ CHECKPOINT_FIELDS = {"write": {"type": "boolean"}, "trigger": {"type": "string"}
 
 PROVER_SCHEMAS = {
     "verify": strict({"verdict": {"type": "string", "enum": ["correct", "wrong"]}, "report": {"type": "string"}, "repair_hints": {"type": "string"}}),
-    "source": strict({"verdict": {"type": "string", "enum": ["confirmed", "differs", "not_found"]}, "explanation": {"type": "string"}}),
+    "source": strict({"verdict": {"type": "string", "enum": ["confirmed", "secondhand", "differs", "not_found"]}, "explanation": {"type": "string"}}),
     "lead": strict({"summary": {"type": "string"}, "elaboration": {"type": "string"}, "guidance": {"type": "string"},
                     "lanes": {"type": "array", "items": strict({"title": {"type": "string"}, "task": {"type": "string"}})},
                     "routes": {"type": "array", "items": strict(ROUTE_FIELDS)}, "checkpoint": strict(CHECKPOINT_FIELDS), "stop": {"type": "boolean"}}),
@@ -5981,8 +6037,10 @@ def prover_round(api, campaign, round_, opts):
                     if p.returncode != 0:
                         if paid:
                             api_failed((p.stderr or out or "")[-2000:])
-                        check_limit_text((p.stderr or out or "")[-2000:], opts.provider)
-                        raise RuntimeError(f"{opts.provider} stopped with an error: {(p.stderr or out or '').strip()[-300:]}")
+                        why = codex_error(out, p.stderr) if opts.provider == "codex" else (p.stderr or out or "")[-2000:]
+                        check_limit_text(why, opts.provider)
+                        check_service_text(why, opts.provider, opts.model)
+                        raise RuntimeError(f"{opts.provider} stopped with an error: {why.strip()[-300:]}")
                     try:
                         said = str(json.loads(out).get("result") or "") if opts.provider == "claude" else out.strip().splitlines()[-1]
                     except (ValueError, IndexError):

@@ -1,5 +1,6 @@
 // Text that may hold LaTeX was shown raw in places: the files of a project's home ("ACA_0^+"), what an AI client is working on
-// ("$\mathsf{HT}$"), the history of a fact, a repair's steps, the top bar. Every template is read here: such a text goes through
+// ("$\mathsf{HT}$"), the history of a fact, a repair's steps, the top bar,
+// and (8 December 2026 audit) why a source check could not read a cited work: "$\mathsf{ACA}_0$" on the bibliography page. Every template is read here: such a text goes through
 // <math-text>, or, where nothing can typeset it (a dropdown, a tooltip, a confirmation, the tab's title), through texToUnicode.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -11,7 +12,7 @@ const walk = (d) => { for (const f of fs.readdirSync(d)) { const p = path.join(d
 walk('public/assets/js');
 
 // Fields and functions that carry text written by people or AIs, formulas included.
-const RISKY = /\.(title|subject|statement|question_title|project_title|statement_text|body_text)\b(?!\s*\.\s*length)|\b(historyText|suggestionText|taskTitle|notationText)\(|clientStatus\([^)]*\)\.text|\bx\.what\b|\brepair\.text\b/;
+const RISKY = /\.(title|subject|statement|question_title|project_title|statement_text|body_text|check|rationale|reason)\b(?!\s*\.\s*length)|\b(historyText|suggestionText|taskTitle|notationText)\(|clientStatus\([^)]*\)\.text|\bx\.what\b|\brepair\.text\b/;
 const PLAIN = /\b(plainTitle|texToUnicode|plainTex)\(/;
 // Titles the interface writes itself, never a formula: help articles, admin actions, groups of the interface, section names.
 const OURS = [

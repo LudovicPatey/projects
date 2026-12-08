@@ -37,7 +37,7 @@ final class Health
             else $stuck[] = ['kind' => 'source_check', 'fact_id' => (int)$f['id'], 'label' => $f['label'],
                 'why' => $checks ? 'Only the model that wrote it checked its source, and no other model is asked to.' : 'No check of its source was made, and none is due.'];
         }
-        $why = ['unreadable' => 'the AI could not read the cited work', 'not_found' => 'the AI did not find it in the cited work', 'differs' => 'the cited work states something else'];
+        $why = ['unreadable' => 'the AI could not read the cited work', 'secondhand' => 'the AI read only what others say of the cited work', 'not_found' => 'the AI did not find it in the cited work', 'differs' => 'the cited work states something else'];
         foreach ($people as $v => $ids) $waiting[] = ['kind' => 'source_check', 'who' => 'people', 'count' => count($ids), 'fact_ids' => $ids,
             'why' => 'Cited results to accept or correct: ' . ($why[$v] ?? $v) . '.'];
 

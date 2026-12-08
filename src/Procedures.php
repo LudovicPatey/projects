@@ -152,7 +152,9 @@ or two); in "bridge", a complete proof of the fact from it, relying only on it a
 that needs more than "stated" is not one: then answer "differs" or "not_found" as below, and still give the closest result in "stated"
 and "quote", with "bridge" an empty string. For any other verdict, "stated", "stated_title", "quote" and "bridge" are empty strings
 unless you found such a closest result.
-Answer in "verdict": "confirmed" if the work states this result, as written or in an equivalent form; "differs" if it states something
+Answer in "verdict": "confirmed" if you read the work itself and it states this result, as written or in an equivalent form;
+"secondhand" if it seems to state it but you read only what others say of the work (an abstract, a review, search results, another
+paper's account), not the work itself; "differs" if it states something
 different, for example with other hypotheses, a weaker conclusion or another setting; "not_found" if you read the work and the result is
 not in it. Another base theory or set of axioms is "differs" (ZFC where the work says ZF, a stronger system where it says a weaker one), and so is one
 the statement adds when the work states none; "unreadable" if you could not read the work at all: no text in the folder, and web search did not give you what
@@ -174,8 +176,9 @@ or two); in "bridge", a complete proof of the result from it, relying only on it
 that needs more than "stated" is not one: then answer "differs" or "not_found" as below, and still give the closest result in "stated"
 and "quote", with "bridge" an empty string. For any other verdict, "stated", "stated_title", "quote" and "bridge" are empty strings
 unless you found such a closest result.
-Answer in "checks", one entry per result, with its "fact_id". "verdict": "confirmed" if the work states this result, as written or in an
-equivalent form; "differs" if it states something different, for example with other hypotheses, a weaker conclusion or another setting,
+Answer in "checks", one entry per result, with its "fact_id". "verdict": "confirmed" if you read the work itself and it states this
+result, as written or in an equivalent form; "secondhand" if it seems to state it but you read only what others say of the work (an
+abstract, a review, search results, another paper's account), not the work itself; "differs" if it states something different, for example with other hypotheses, a weaker conclusion or another setting,
 or another base theory or set of axioms (ZFC where the work says ZF, a stronger system where it says a weaker one, or one the work does not state);
 "not_found" if you read the work and the result is not in it; "unreadable" if you could not read the work at all: no text in the folder,
 and web search did not give you what it states. In "where", give the theorem number and page when you
@@ -194,7 +197,10 @@ Answer "faithful" when a careful mathematician reading both finds the same resul
 layout are faithful. Answer "unfaithful" when anything mathematical changed: a convention (a set of numbers starting at 0 or 1,
 an inclusion strict or not), a hypothesis lost or added, a base theory or set of axioms changed, added or dropped (ZF and ZFC differ), a weaker or stronger conclusion, a project symbol whose meaning differs from what
 the original meant, a step of the proof dropped or changed. A symbol the rewrite keeps with its field's meaning, while the project gives it
-another, is faithful when "rewrite.local_notation" defines it with the original's meaning; left undefined, it is unfaithful. In "note", for an unfaithful rewrite, say precisely what changed, quoting
+another, is faithful when "rewrite.local_notation" defines it with the original's meaning; left undefined, it is unfaithful.
+Judge what the rewrite changed, not the original: what the original already says, the rewrite may say too. A convention that touches a
+step of the proof but neither the result nor the argument, such as a value at 0 left undefined where numbers now start at 0 while the
+case is vacuous or unused, is faithful: say it in "note". In "note", for an unfaithful rewrite, say precisely what changed, quoting
 both; for a faithful one, an empty string or a short remark. Answer in "checks", one entry per rewrite with its "rewrite_id". Leave out
 a rewrite you cannot judge, rather than guess. An unfaithful rewrite is not shown, and the original stays as it is.
 TXT,
@@ -329,8 +335,10 @@ TXT,
 TASK: "proposals" in task.json lists changes that an AI proposed after reading the whole facts database of the project, but was not
 sure enough to apply on its own. You are a second, independent reader: decide each one, so that people only decide what really needs
 them. Each proposal gives its "kind", the facts it concerns with their full statements and proofs, its "data", and the first reader's
-"reason" and "confidence". Check the reason against the facts: do not take it on trust.
-The kinds: "same" merges "other_fact" into "fact", as two statements of the same result; "depends" records that the proof of "fact"
+"reason" and "confidence". Check the reason against the facts: do not take it on trust. Each fact gives its "source", or null when it
+has none: a reason that says what the source of a fact states, for a fact with no source, is unsupported.
+The kinds: "same" merges "other_fact" into "fact", as two statements of the same result; "variant" records that "fact" is a special case or
+a weaker form of "other_fact", both staying as they are; "depends" records that the proof of "fact"
 uses "other_fact"; "kind" gives "fact" the kind in "data"; "question" turns the remark "fact" into an open question of the project;
 "topics" adds subject tags; "cite" links an outside reference of a proof to the fact stating the result it takes from it, or writes that
 result as a new cited result ("data.statement"); "progress" marks "fact" as real progress worth a member's reading; "notation" adopts,
@@ -339,7 +347,8 @@ Answer "apply" when, having read the facts yourself, you find the change right: 
 when the statements are equivalent as written, with the same hypotheses and conclusion; for "depends", when the proof plainly uses the
 other fact; for "question", when the remark asks a question that is still open and states no result. Answer "drop" when the change is
 wrong, useless, or not supported by the facts. Answer "unsure" only when it needs a person's judgment: the direction of the project, or
-mathematics you cannot settle from the text. Every applied change can be undone, so do not hold back for that alone; but a wrong merge
+mathematics you cannot settle from the text. For "progress", "unsure" drops the mark: a fact is marked worth reading only
+when you are sure it is. Every applied change can be undone, so do not hold back for that alone; but a wrong merge
 or dependency misleads the provers, so check those carefully. In "reason", say why in one or two sentences, for the members.
 Answer in "decisions", one entry per proposal with its "suggestion_id".
 TXT,
@@ -395,6 +404,8 @@ the ids it "depends_on", its "topics", its "status" and whether it is already "w
 - "same": "fact" and "other_fact" state the same result, for example a theorem proved in one paper and cited in another. Put the fact to keep
   in "fact", usually the one with a proof, and the duplicate in "other_fact". Only when the statements are equivalent as written, not when one
   is a special case, a strengthening or a variant of the other.
+- "variant": "fact" is a special case or a weaker form of "other_fact" (the more general or stronger one), or the same result under other
+  hypotheses: two results a reader should see side by side, which "same" must not merge. In "reason", say exactly how they differ.
 - "depends": the proof of "fact" uses "other_fact", although this is not recorded, for example a result cited from another source.
   "used_by" says how many facts rely on each one. A fact with no "depends_on" and a "used_by" of 0 stands alone: read its proof again
   for the results of the database it uses, and look for the facts that use it.
@@ -427,7 +438,8 @@ the ids it "depends_on", its "topics", its "status" and whether it is already "w
   "action" "adopt" makes an entry the project's notation: name an entry that is still proposed in "entry", or leave "entry" null and
   write a new one ("symbol" in LaTeX without dollars, "meaning" as a precise definition with $...$, "note" saying how sources differ or
   an empty string, "variants" listing the other spellings and meanings found, each with "where" and "relation": "instance" for the same
-  notion in a particular setting, "clash" for a different meaning, and "params" listing the objects the symbol is written with, each
+  notion in a particular setting, "clash" for a different meaning (a version with an extra condition, such as the "apart" version of
+  a principle, or a generalization, is a different notion: "clash", never "instance"), and "params" listing the objects the symbol is written with, each
   with its "name" and "type", such as Y and X, infinite block sequences, for "Y \leq X": the entry applies to those objects only).
   "local" keeps an entry out of the project's notation: too
   specific, each fact defines it, or the standard symbol of one paper or field whose meaning clashes with an adopted entry, such as
@@ -442,7 +454,9 @@ the ids it "depends_on", its "topics", its "status" and whether it is already "w
   as text: decide whether they state the same notion. Equivalent formulations, such as "abelian" and "any two elements commute", are one
   meaning: adopt it once, with one precise definition. Give a variant "relation":
   "clash" only for a meaning that is mathematically different, such as $\mathbb N$ with or without 0, never for another wording.
-Name facts by their id or label. In "reason", say in one or two sentences why, quoting the statements when it helps.
+Name facts by their id or label. In "reason", say in one or two sentences why, quoting the statements when it helps. Base each reason
+on what task.json shows: a fact whose "source" is null has no source, so never say what its source states or labels. A "statement"
+that ends with "[cut]" is not complete: never propose "same" or "answer" from it.
 "earlier_suggestions" lists proposals already waiting, or that people rejected or undid: never propose them again.
 Give each change a "confidence". "high" means you checked it and are sure: for "same", the two statements are equivalent as written,
 with the same hypotheses, base system and conclusion; for "depends", the proof plainly uses the other fact; for "cite", the reference is used as you say.
@@ -462,9 +476,9 @@ TXT,
                 "items" => ["type" => 'array', "items" => ["type" => 'object', "additionalProperties" => false, "required" => ['title', 'statement', 'proof', 'why'], "properties" => ["title" => ["type" => 'string'], "statement" => ["type" => 'string'], "proof" => ["type" => 'string'], "why" => ["type" => 'string']]]]]]]]],
         'notation_propose' => ["type" => 'object', "additionalProperties" => false, "required" => ['summary', 'entries'], "properties" => ["summary" => ["type" => 'string'], "entries" => ["type" => 'array', "items" => ["type" => 'object', "additionalProperties" => false, "required" => ['symbol', 'meaning', 'note', 'variants', 'params', 'definition_fact_id', 'facts'], "properties" => ["symbol" => ["type" => 'string'], "params" => ["type" => 'array', "items" => ["type" => 'object', "additionalProperties" => false, "required" => ['name', 'type'], "properties" => ["name" => ["type" => 'string'], "type" => ["type" => 'string']]]], "meaning" => ["type" => 'string'], "note" => ["type" => ['string', 'null']], "variants" => ["type" => 'array', "items" => ["type" => 'object', "additionalProperties" => false, "required" => ['symbol', 'meaning', 'where', 'relation'], "properties" => ["symbol" => ["type" => 'string'], "meaning" => ["type" => 'string'], "where" => ["type" => 'string'], "relation" => ["type" => 'string', "enum" => ['instance', 'clash']]]]], "definition_fact_id" => ["type" => ['integer', 'null']], "facts" => ["type" => 'array', "items" => ["type" => 'integer']]]]]]],
         'notation_rephrase' => ["type" => 'object', "additionalProperties" => false, "required" => ['summary', 'unchanged', 'statement', 'proof', 'local_notation', 'uses', 'doubt'], "properties" => ["summary" => ["type" => 'string'], "doubt" => ["type" => 'string'], "unchanged" => ["type" => 'boolean'], "statement" => ["type" => 'string'], "proof" => ["type" => ['string', 'null']], "local_notation" => ["type" => 'array', "items" => ["type" => 'object', "additionalProperties" => false, "required" => ['symbol', 'meaning'], "properties" => ["symbol" => ["type" => 'string'], "meaning" => ["type" => 'string']]]], "uses" => ["type" => 'array', "items" => ["type" => 'object', "additionalProperties" => false, "required" => ['symbol', 'meaning_here', 'project_symbol'], "properties" => ["symbol" => ["type" => 'string'], "meaning_here" => ["type" => 'string'], "project_symbol" => ["type" => 'string']]]]]],
-        'consolidate' => ["type" => 'object', "additionalProperties" => false, "required" => ['summary', 'suggestions'], "properties" => ["summary" => ["type" => 'string'], "suggestions" => ["type" => 'array', "items" => ["type" => 'object', "additionalProperties" => false, "required" => ['kind', 'fact', 'other_fact', 'question', 'answer', 'new_kind', 'title', 'topics', 'ref', 'statement', 'notation', 'reason', 'confidence'], "properties" => ["kind" => ["type" => 'string', "enum" => ['same', 'depends', 'kind', 'question', 'topics', 'cite', 'progress', 'notation', 'answer']], "notation" => ["type" => ['object', 'null'], "additionalProperties" => false, "required" => ['action', 'entry', 'symbol', 'meaning', 'note', 'variants', 'params'], "properties" => ["params" => ["type" => 'array', "items" => ["type" => 'object', "additionalProperties" => false, "required" => ['name', 'type'], "properties" => ["name" => ["type" => 'string'], "type" => ["type" => 'string']]]], "action" => ["type" => 'string', "enum" => ['adopt', 'local', 'reject']], "entry" => ["type" => ['integer', 'null']], "symbol" => ["type" => ['string', 'null']], "meaning" => ["type" => ['string', 'null']], "note" => ["type" => ['string', 'null']], "variants" => ["type" => 'array', "items" => ["type" => 'object', "additionalProperties" => false, "required" => ['symbol', 'meaning', 'where', 'relation'], "properties" => ["symbol" => ["type" => 'string'], "meaning" => ["type" => 'string'], "where" => ["type" => 'string'], "relation" => ["type" => 'string', "enum" => ['instance', 'clash']]]]]]], "ref" => ["type" => ['string', 'null']], "statement" => ["type" => ['string', 'null']], "confidence" => ["type" => 'string', "enum" => ['high', 'medium', 'low']], "fact" => ["type" => 'string'], "question" => ["type" => ['integer', 'null']], "answer" => ["type" => ['string', 'null'], "enum" => ['positive', 'negative', null]], "other_fact" => ["type" => ['string', 'null']], "new_kind" => ["type" => ['string', 'null'], "enum" => ['definition', 'lemma', 'proposition', 'theorem', 'corollary', 'conjecture', 'remark', null]], "title" => ["type" => ['string', 'null']], "topics" => ["type" => 'array', "items" => ["type" => 'string']], "reason" => ["type" => 'string']]]]]],
+        'consolidate' => ["type" => 'object', "additionalProperties" => false, "required" => ['summary', 'suggestions'], "properties" => ["summary" => ["type" => 'string'], "suggestions" => ["type" => 'array', "items" => ["type" => 'object', "additionalProperties" => false, "required" => ['kind', 'fact', 'other_fact', 'question', 'answer', 'new_kind', 'title', 'topics', 'ref', 'statement', 'notation', 'reason', 'confidence'], "properties" => ["kind" => ["type" => 'string', "enum" => ['same', 'variant', 'depends', 'kind', 'question', 'topics', 'cite', 'progress', 'notation', 'answer']], "notation" => ["type" => ['object', 'null'], "additionalProperties" => false, "required" => ['action', 'entry', 'symbol', 'meaning', 'note', 'variants', 'params'], "properties" => ["params" => ["type" => 'array', "items" => ["type" => 'object', "additionalProperties" => false, "required" => ['name', 'type'], "properties" => ["name" => ["type" => 'string'], "type" => ["type" => 'string']]]], "action" => ["type" => 'string', "enum" => ['adopt', 'local', 'reject']], "entry" => ["type" => ['integer', 'null']], "symbol" => ["type" => ['string', 'null']], "meaning" => ["type" => ['string', 'null']], "note" => ["type" => ['string', 'null']], "variants" => ["type" => 'array', "items" => ["type" => 'object', "additionalProperties" => false, "required" => ['symbol', 'meaning', 'where', 'relation'], "properties" => ["symbol" => ["type" => 'string'], "meaning" => ["type" => 'string'], "where" => ["type" => 'string'], "relation" => ["type" => 'string', "enum" => ['instance', 'clash']]]]]]], "ref" => ["type" => ['string', 'null']], "statement" => ["type" => ['string', 'null']], "confidence" => ["type" => 'string', "enum" => ['high', 'medium', 'low']], "fact" => ["type" => 'string'], "question" => ["type" => ['integer', 'null']], "answer" => ["type" => ['string', 'null'], "enum" => ['positive', 'negative', null]], "other_fact" => ["type" => ['string', 'null']], "new_kind" => ["type" => ['string', 'null'], "enum" => ['definition', 'lemma', 'proposition', 'theorem', 'corollary', 'conjecture', 'remark', null]], "title" => ["type" => ['string', 'null']], "topics" => ["type" => 'array', "items" => ["type" => 'string']], "reason" => ["type" => 'string']]]]]],
         'notation_rephrase_batch' => ["type" => 'object', "additionalProperties" => false, "required" => ['summary', 'facts'], "properties" => ["summary" => ["type" => 'string'], "facts" => ["type" => 'array', "items" => ["type" => 'object', "additionalProperties" => false, "required" => ['fact_id', 'unchanged', 'statement', 'proof', 'local_notation', 'uses', 'doubt'], "properties" => ["fact_id" => ["type" => 'integer'], "doubt" => ["type" => 'string'], "unchanged" => ["type" => 'boolean'], "statement" => ["type" => 'string'], "proof" => ["type" => ['string', 'null']], "local_notation" => ["type" => 'array', "items" => ["type" => 'object', "additionalProperties" => false, "required" => ['symbol', 'meaning'], "properties" => ["symbol" => ["type" => 'string'], "meaning" => ["type" => 'string']]]], "uses" => ["type" => 'array', "items" => ["type" => 'object', "additionalProperties" => false, "required" => ['symbol', 'meaning_here', 'project_symbol'], "properties" => ["symbol" => ["type" => 'string'], "meaning_here" => ["type" => 'string'], "project_symbol" => ["type" => 'string']]]]]]]]],
-        'source_check_batch' => ["type" => 'object', "additionalProperties" => false, "required" => ['summary', 'checks'], "properties" => ["summary" => ["type" => 'string'], "checks" => ["type" => 'array', "items" => ["type" => 'object', "additionalProperties" => false, "required" => ['fact_id', 'verdict', 'where', 'explanation', 'doubt', 'stated', 'stated_title', 'quote', 'bridge'], "properties" => ["fact_id" => ["type" => 'integer'], "doubt" => ["type" => 'string'], "verdict" => ["type" => 'string', "enum" => ['confirmed', 'derived', 'differs', 'not_found', 'unreadable']], "where" => ["type" => 'string'], "explanation" => ["type" => 'string'], "stated" => ["type" => 'string'], "stated_title" => ["type" => 'string'], "quote" => ["type" => 'string'], "bridge" => ["type" => 'string']]]]]],
+        'source_check_batch' => ["type" => 'object', "additionalProperties" => false, "required" => ['summary', 'checks'], "properties" => ["summary" => ["type" => 'string'], "checks" => ["type" => 'array', "items" => ["type" => 'object', "additionalProperties" => false, "required" => ['fact_id', 'verdict', 'where', 'explanation', 'doubt', 'stated', 'stated_title', 'quote', 'bridge'], "properties" => ["fact_id" => ["type" => 'integer'], "doubt" => ["type" => 'string'], "verdict" => ["type" => 'string', "enum" => ['confirmed', 'derived', 'differs', 'not_found', 'secondhand', 'unreadable']], "where" => ["type" => 'string'], "explanation" => ["type" => 'string'], "stated" => ["type" => 'string'], "stated_title" => ["type" => 'string'], "quote" => ["type" => 'string'], "bridge" => ["type" => 'string']]]]]],
         'rewrite_check' => ["type" => 'object', "additionalProperties" => false, "required" => ['summary', 'checks'], "properties" => ["summary" => ["type" => 'string'], "checks" => ["type" => 'array', "items" => ["type" => 'object', "additionalProperties" => false, "required" => ['rewrite_id', 'verdict', 'note'], "properties" => ["rewrite_id" => ["type" => 'integer'], "verdict" => ["type" => 'string', "enum" => ['faithful', 'unfaithful']], "note" => ["type" => 'string']]]]]],
         'statement_fix' => ["type" => 'object', "additionalProperties" => false, "required" => ['summary', 'corrections'], "properties" => ["summary" => ["type" => 'string'], "corrections" => ["type" => 'array', "items" => ["type" => 'object', "additionalProperties" => false, "required" => ['correction_id', 'outcome', 'proposals', 'explanation'], "properties" => ["correction_id" => ["type" => 'integer'], "outcome" => ["type" => 'string', "enum" => ['corrected', 'keep', 'impossible']], "proposals" => ["type" => 'array', "items" => ["type" => 'object', "additionalProperties" => false, "required" => ['title', 'statement', 'proof', 'from_source', 'why'], "properties" => ["title" => ["type" => 'string'], "statement" => ["type" => 'string'], "proof" => ["type" => 'string'], "from_source" => ["type" => 'boolean'], "why" => ["type" => 'string']]]], "explanation" => ["type" => 'string']]]]]],
         'fix_check' => ["type" => 'object', "additionalProperties" => false, "required" => ['summary', 'checks'], "properties" => ["summary" => ["type" => 'string'], "checks" => ["type" => 'array', "items" => ["type" => 'object', "additionalProperties" => false, "required" => ['correction_id', 'proposal', 'verdict', 'explanation'], "properties" => ["correction_id" => ["type" => 'integer'], "proposal" => ["type" => ['integer', 'null']], "verdict" => ["type" => 'string', "enum" => ['correct', 'gap', 'incorrect']], "explanation" => ["type" => 'string']]]]]],
@@ -476,7 +490,7 @@ TXT,
         'proof_review' => ["type" => 'object', "additionalProperties" => false, "required" => ['summary', 'reviews'], "properties" => ["summary" => ["type" => 'string'], "reviews" => ["type" => 'array', "items" => ["type" => 'object', "additionalProperties" => false, "required" => ['fact_id', 'verdict', 'explanation'], "properties" => ["fact_id" => ["type" => 'integer'], "verdict" => ["type" => 'string', "enum" => ['correct', 'gap', 'incorrect']], "explanation" => ["type" => 'string']]]]]],
         'second_reading' => ["type" => 'object', "additionalProperties" => false, "required" => ['summary', 'decisions'], "properties" => ["summary" => ["type" => 'string'], "decisions" => ["type" => 'array', "items" => ["type" => 'object', "additionalProperties" => false, "required" => ['suggestion_id', 'verdict', 'reason'], "properties" => ["suggestion_id" => ["type" => 'integer'], "verdict" => ["type" => 'string', "enum" => ['apply', 'drop', 'unsure']], "reason" => ["type" => 'string']]]]]],
         'consolidate_notation' => ["type" => 'object', "additionalProperties" => false, "required" => ['summary', 'decisions', 'types'], "properties" => ["summary" => ["type" => 'string'], "types" => ["type" => 'array', "items" => ["type" => 'object', "additionalProperties" => false, "required" => ['entry', 'params'], "properties" => ["entry" => ["type" => 'integer'], "params" => ["type" => 'array', "items" => ["type" => 'object', "additionalProperties" => false, "required" => ['name', 'type'], "properties" => ["name" => ["type" => 'string'], "type" => ["type" => 'string']]]]]]], "decisions" => ["type" => 'array', "items" => ["type" => 'object', "additionalProperties" => false, "required" => ['symbol', 'action', 'entry', 'project_symbol', 'meaning', 'note', 'variants', 'params', 'fact', 'reason', 'classes', 'class'], "properties" => ["symbol" => ["type" => 'string'], "class" => ["type" => ['integer', 'null']], "classes" => ["type" => 'array', "items" => ["type" => 'object', "additionalProperties" => false, "required" => ['meanings', 'label', 'entry', 'decided'], "properties" => ["meanings" => ["type" => 'array', "items" => ["type" => 'integer']], "label" => ["type" => 'string'], "entry" => ["type" => ['integer', 'null']], "decided" => ["type" => 'boolean']]]], "params" => ["type" => 'array', "items" => ["type" => 'object', "additionalProperties" => false, "required" => ['name', 'type'], "properties" => ["name" => ["type" => 'string'], "type" => ["type" => 'string']]]], "action" => ["type" => 'string', "enum" => ['adopt', 'local', 'same', 'reject']], "entry" => ["type" => ['integer', 'null']], "project_symbol" => ["type" => ['string', 'null']], "meaning" => ["type" => ['string', 'null']], "note" => ["type" => ['string', 'null']], "variants" => ["type" => 'array', "items" => ["type" => 'object', "additionalProperties" => false, "required" => ['symbol', 'meaning', 'where', 'relation'], "properties" => ["symbol" => ["type" => 'string'], "meaning" => ["type" => 'string'], "where" => ["type" => 'string'], "relation" => ["type" => 'string', "enum" => ['instance', 'clash']]]]], "fact" => ["type" => ['integer', 'null']], "reason" => ["type" => 'string']]]]]],
-        'source_check' => ["type" => 'object', "additionalProperties" => false, "required" => ['summary', 'verdict', 'where', 'explanation', 'doubt', 'stated', 'stated_title', 'quote', 'bridge'], "properties" => ["summary" => ["type" => 'string'], "doubt" => ["type" => 'string'], "verdict" => ["type" => 'string', "enum" => ['confirmed', 'derived', 'differs', 'not_found', 'unreadable']], "where" => ["type" => 'string'], "explanation" => ["type" => 'string'], "stated" => ["type" => 'string'], "stated_title" => ["type" => 'string'], "quote" => ["type" => 'string'], "bridge" => ["type" => 'string']]],
+        'source_check' => ["type" => 'object', "additionalProperties" => false, "required" => ['summary', 'verdict', 'where', 'explanation', 'doubt', 'stated', 'stated_title', 'quote', 'bridge'], "properties" => ["summary" => ["type" => 'string'], "doubt" => ["type" => 'string'], "verdict" => ["type" => 'string', "enum" => ['confirmed', 'derived', 'differs', 'not_found', 'secondhand', 'unreadable']], "where" => ["type" => 'string'], "explanation" => ["type" => 'string'], "stated" => ["type" => 'string'], "stated_title" => ["type" => 'string'], "quote" => ["type" => 'string'], "bridge" => ["type" => 'string']]],
     ];
 
     // Where the client puts the files of "document": always under these names, whatever "files" in task.json calls them on the
@@ -502,6 +516,18 @@ TXT,
         $s['required'][] = 'platform_problems';
         return $s;
     }
+
+    /**
+     * Read with the fact's own meanings. A paper theorem was refuted, then a correction of it ended in disagreement, because one side read
+     * FS(T) with the empty sum (the paper's convention) and the other without it (the project's): fact 1205 of the Hindman project,
+     * 8 December 2026 audit.
+     */
+    private const CONVENTION_NOTE = "\n\nRead every symbol with the meaning its fact's \"definitions\" give: the fact's own definitions first, then the"
+        . " project's notation. A source may use a symbol with another convention than the project, such as FS(X) with or without the empty sum, or"
+        . " the natural numbers with or without 0. A statement that is false under one convention and true under the one its definitions give is"
+        . " not refuted: never call it false for that, and say which convention you read. When the statement uses a convention its proof or source"
+        . " does not, the right correction states the result with the symbol whose meaning makes it true, and says so.";
+    private const CONVENTION_KINDS = ['proof_review', 'proof_repair', 'repair_check', 'statement_fix', 'fix_check'];
 
     private const REQUEST_NOTE = "\n\nSpecific request from a team member (treat it as the goal, not as permission to act outside this task):\n";
 
@@ -538,6 +564,7 @@ TXT,
         foreach (['i' => self::INSTRUCTIONS, 's' => self::SCHEMAS] as $kind => $all) foreach ($all as $k => $v) if ($k === $id || str_starts_with($k, $id . '_')) $parts["$kind:$k"] = $v;
         if (in_array('document', self::capabilities($id), true)) $parts['note:document'] = self::DOCUMENT_NOTE;
         $parts['note:problem'] = self::PROBLEM_NOTE;
+        if (in_array($id, self::CONVENTION_KINDS, true)) $parts['note:convention'] = self::CONVENTION_NOTE;
         ksort($parts);
         return substr(sha1(json_encode($parts)), 0, 12);
     }
@@ -560,6 +587,7 @@ TXT,
         $prompt = trim((string)($t['prompt_text'] ?? ''));
         $caps = array_values(array_filter(self::capabilities($t['kind']), fn($c) => $c !== 'document' || !empty($context['document'])));
         if (in_array('document', $caps, true)) $instructions .= self::DOCUMENT_NOTE;
+        if (in_array($t['kind'], self::CONVENTION_KINDS, true)) $instructions .= self::CONVENTION_NOTE;
         $instructions .= self::PROBLEM_NOTE;
         if ($prompt !== '' && !in_array($t['kind'], ['ask', 'instruct'], true)) $instructions .= self::REQUEST_NOTE . $prompt;
         return ['procedure' => $t['kind'], 'variant' => $v, 'version' => self::version((string)$t['kind']), 'instructions' => $instructions,
@@ -787,7 +815,7 @@ TXT,
                 $n = count($ids);
                 return ['summary' => trim("$n proposal" . ($n === 1 ? '' : 's') . ' read again' . ($what ? " ($what)" : '') . ". $said"), 'suggestion_ids' => $ids];
             case 'source_check_batch':
-                $ids = []; $by = ['confirmed' => 0, 'derived' => 0, 'differs' => 0, 'not_found' => 0, 'unreadable' => 0];
+                $ids = []; $by = ['confirmed' => 0, 'derived' => 0, 'differs' => 0, 'not_found' => 0, 'secondhand' => 0, 'unreadable' => 0];
                 $mine = array_flip(AiTaskController::batchFacts($t));
                 $had = AiTaskController::sourceCheckDocument($t) ? 1 : 0; // the batch had the text of its source, or not
                 foreach ($answer['checks'] as $c) {
@@ -798,7 +826,7 @@ TXT,
                     $ids[] = $fid; $by[$done['verdict'] ?? $c['verdict']]++;
                 }
                 $n = count($ids);
-                $what = implode(', ', array_filter([$by['confirmed'] ? "{$by['confirmed']} confirmed" : '', $by['derived'] ? "{$by['derived']} proved from what the source states" : '', $by['differs'] ? "{$by['differs']} differ" : '', $by['not_found'] ? "{$by['not_found']} not found" : '', $by['unreadable'] ? "{$by['unreadable']} with a source it could not read" : '']));
+                $what = implode(', ', array_filter([$by['confirmed'] ? "{$by['confirmed']} confirmed" : '', $by['derived'] ? "{$by['derived']} proved from what the source states" : '', $by['differs'] ? "{$by['differs']} differ" : '', $by['not_found'] ? "{$by['not_found']} not found" : '', $by['secondhand'] ? "{$by['secondhand']} only from what others say of the source" : '', $by['unreadable'] ? "{$by['unreadable']} with a source it could not read" : '']));
                 return ['summary' => trim("$n cited result" . ($n === 1 ? '' : 's') . ' checked' . ($what ? " ($what)" : '') . ". $said"), 'fact_ids' => $ids];
         }
         throw new HttpError(422, 'Unknown procedure.');
@@ -820,7 +848,7 @@ TXT,
             'read_source' => ($s = AiTaskController::checkSource($fid)) && ($t['had_source'] ?? 1) ? $s[0] . ':' . $s[1] : null]);
         Activity::touch((int)$f['project_id'], 'fact', $fid, 'updated');
         if ($answer['verdict'] === 'derived') return self::derived($t, $f, $answer, $model, $seconds);
-        $said = ['confirmed' => 'The source states it', 'differs' => 'The source states something different', 'not_found' => 'The result was not found in the source', 'unreadable' => 'The source could not be read'][$answer['verdict']];
+        $said = ['confirmed' => 'The source states it', 'differs' => 'The source states something different', 'not_found' => 'The result was not found in the source', 'secondhand' => 'Others say the source states it; the source itself was not read', 'unreadable' => 'The source could not be read'][$answer['verdict']];
         return ['summary' => trim("$said. " . trim((string)$answer['summary'])), 'fact_ids' => [$fid]];
     }
 

@@ -838,8 +838,9 @@ final class FactController
      */
     public static function supersessions(int $fid): array
     {
-        $q = fn(string $mine, string $other, string $relation) => array_map(fn($x) => ['id' => (int)$x['id'], 'label' => $x['label'], 'title' => $x['title'], 'from_source' => (bool)$x['from_source'], 'retracted' => $x['retracted_at'] !== null],
-            Db::all("SELECT f.id, f.label, f.title, f.retracted_at, s.from_source FROM fact_supersessions s JOIN facts f ON f.id = s.$other WHERE s.$mine = ? AND s.relation = ? AND s.undone_at IS NULL ORDER BY s.from_source DESC, s.id", [$fid, $relation]));
+        // "asked": a variant a member asked for (it has a correction); else the consolidation linked two facts already there.
+        $q = fn(string $mine, string $other, string $relation) => array_map(fn($x) => ['id' => (int)$x['id'], 'label' => $x['label'], 'title' => $x['title'], 'from_source' => (bool)$x['from_source'], 'retracted' => $x['retracted_at'] !== null, 'asked' => $x['correction_id'] !== null],
+            Db::all("SELECT f.id, f.label, f.title, f.retracted_at, s.from_source, s.correction_id FROM fact_supersessions s JOIN facts f ON f.id = s.$other WHERE s.$mine = ? AND s.relation = ? AND s.undone_at IS NULL ORDER BY s.from_source DESC, s.id", [$fid, $relation]));
         return ['superseded_by' => $q('old_fact_id', 'new_fact_id', 'supersedes'), 'supersedes' => $q('new_fact_id', 'old_fact_id', 'supersedes'),
             'variants' => $q('old_fact_id', 'new_fact_id', 'variant'), 'variant_of' => $q('new_fact_id', 'old_fact_id', 'variant')];
     }
@@ -1459,6 +1460,16 @@ final class FactController
         foreach ($rows as $f) {
             $pid = (int)$f['project_id'];
             $cols = ['statement_html', 'proof_html', 'intuition_html'];
+            // Written as a reference, @{fact:<Danus id>}, which the conversion did not know then (fact 1993).
+            $set = [];
+            foreach ($cols as $c) {
+                $new = preg_replace_callback('/@\{fact:(?:danus:)?([0-9a-f]{16})\}/', function ($x) use ($pid, $f) {
+                    $id = self::byExternal($pid, $x[1], true);
+                    return $id && $id !== (int)$f['id'] ? Sanitizer::factMention($id, $pid) : $x[0];
+                }, (string)$f[$c]) ?? $f[$c];
+                if ($new !== (string)$f[$c]) { $set[$c] = $new; $f[$c] = $new; }
+            }
+            if ($set) { Db::update('fact_revisions', $set, 'id = :id', ['id' => $f['rid']]); $n++; }
             $plain = '/(?<![0-9A-Za-z{:@\/"=-])([0-9a-f]{16})(?![0-9A-Za-z}"])/';
             $all = implode("\n", array_map(fn($c) => (string)$f[$c], $cols));
             if (!preg_match_all($plain, $all, $m)) continue;
@@ -1508,6 +1519,12 @@ final class FactController
      * The fact an external id (a Danus fact_id) names: the fact with that id, or the one the platform recognised it as. With `$merged`,
      * a fact merged into another names the one it was merged into.
      */
+    /** The fact of the project a Danus id names, following merges. */
+    public static function externalFact(int $pid, string $ext): ?int
+    {
+        return self::byExternal($pid, $ext, true);
+    }
+
     private static function byExternal(int $pid, string $ext, bool $merged = false): ?int
     {
         $row = Db::one('SELECT id, deleted_at, merged_into FROM facts WHERE project_id = ? AND external_id = ?', [$pid, $ext]);
@@ -2012,9 +2029,14 @@ final class FactController
         $out['external_refs'] = $cur['external_refs_json'] ? json_decode($cur['external_refs_json'], true) : null;
         $out['sources'] = self::presentSources($id, (int)$f['current_revision']);
         $out['outside_refs'] = array_map(fn($x) => $x + ['fact' => $x['fact_id'] !== null && isset($byId[$x['fact_id']]) ? $brief($x['fact_id']) : null], $out['outside_refs']);
-        $out['source_checks'] = array_map(function ($c) use ($f) {
+        // One check counts at a revision, the latest (FactBasis::sourceVerdict): the earlier ones are shown as replaced, where fact
+        // 1088 of the Hindman project showed three current checks with three verdicts (8 December 2026 audit).
+        $latest = null;
+        $out['source_checks'] = array_map(function ($c) use ($f, &$latest) {
             $c['independent'] = !self::sameModel($f, $c['ai_model']);
             $c['current'] = (int)$c['revision_no'] === (int)$f['current_revision'];
+            $c['replaced'] = $c['current'] && $c['independent'] && $latest !== null;
+            if ($c['current'] && $c['independent']) $latest ??= (int)$c['id'];
             $c['body_text'] = Sanitizer::toText((string)$c['body_html']);
             return $c;
         }, Db::all('SELECT c.*, au.name AS ai_user_name FROM fact_source_checks c LEFT JOIN users au ON au.id = c.ai_user_id WHERE c.fact_id = ? ORDER BY c.id DESC LIMIT 20', [$id]));

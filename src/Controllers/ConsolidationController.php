@@ -21,7 +21,9 @@ use App\Sanitizer;
  */
 final class ConsolidationController
 {
-    public const KINDS = ['same', 'depends', 'kind', 'question', 'topics', 'cite', 'progress', 'notation', 'answer'];
+    // "variant": two facts of which one is a special case, or a weaker form, of the other, which a merge must not fold together. Live
+    // near-duplicates of the Hindman project stood unrelated (1833 and 1846, 1983 and 1985: 8 December 2026 audit).
+    public const KINDS = ['same', 'variant', 'depends', 'kind', 'question', 'topics', 'cite', 'progress', 'notation', 'answer'];
     private const NOTATION_ACTIONS = ['adopt', 'local', 'reject'];
     public const MAX_TOPICS = 8;
     private const MAX_TOPIC_LENGTH = 40;
@@ -151,7 +153,7 @@ final class ConsolidationController
     }
 
     /** What the AI may apply on its own when it is confident and the project allows it. Turning a remark into an open question stays with people. */
-    public const AUTO_KINDS = ['same', 'depends', 'kind', 'topics', 'cite', 'progress', 'notation', 'answer'];
+    public const AUTO_KINDS = ['same', 'variant', 'depends', 'kind', 'topics', 'cite', 'progress', 'notation', 'answer'];
 
     /**
      * Cheap to undo and changing no result: applied when the AI finds them probable too, so that people decide as little as possible.
@@ -174,10 +176,11 @@ final class ConsolidationController
     public static function forPeople(array $s): ?string
     {
         if ($s['kind'] !== 'same') return null;
-        $row = Db::one('SELECT new_fact_id, relation FROM fact_supersessions WHERE new_fact_id IN (?, ?) AND undone_at IS NULL ORDER BY id LIMIT 1', [(int)$s['fact_id'], (int)$s['other_fact_id']]);
+        $row = Db::one('SELECT new_fact_id, relation, correction_id FROM fact_supersessions WHERE new_fact_id IN (?, ?) AND undone_at IS NULL ORDER BY id LIMIT 1', [(int)$s['fact_id'], (int)$s['other_fact_id']]);
         if (!$row) return null;
         $f = Db::one('SELECT title, label FROM facts WHERE id = ?', [(int)$row['new_fact_id']]);
         $name = '“' . (string)($f['title'] ?? '' ?: ($f['label'] ?? '#' . $row['new_fact_id'])) . '”';
+        if ($row['relation'] === 'variant' && $row['correction_id'] === null) return "Left to people: $name is linked as a variant of another fact, a special case or a weaker form, so no AI merges it.";
         return $row['relation'] === 'variant'
             ? "Left to people: $name is a variant a member asked for, so no AI merges it."
             : "Left to people: $name replaced another fact by a decided correction, so no AI merges it into another fact.";
@@ -233,6 +236,12 @@ final class ConsolidationController
         }
     }
 
+    /** A text up to $max characters, ending with "[cut]" when it was longer. */
+    public static function whole(string $text, int $max): string
+    {
+        return mb_strlen($text) > $max ? mb_substr($text, 0, $max) . ' [cut]' : $text;
+    }
+
     /** What the AI reads: every fact in short, with its source, its dependencies and its tags, and what was already proposed. */
     public static function context(int $pid): array
     {
@@ -244,7 +253,9 @@ final class ConsolidationController
         $graph = array_column(FactController::graph($pid)['facts'], null, 'id');
         $facts = array_map(fn($f) => [
             'id' => (int)$f['id'], 'label' => $f['label'], 'kind' => $f['kind'], 'title' => $f['title'],
-            'statement' => mb_substr(\App\Sanitizer::toText((string)$f['statement_html']), 0, 900),
+            // Whole statements: cut at 900 characters, two merges were proposed "as far as the text is shown" and kind changes said
+            // "the source explicitly labels" facts with no source (8 December 2026 audit). A statement still cut says so.
+            'statement' => self::whole(\App\Sanitizer::toText((string)$f['statement_html']), 4000),
             'has_proof' => trim((string)$f['proof_html']) !== '',
             'source' => Db::value("SELECT COALESCE(b.cite_key, d.title, s.source_type) FROM fact_sources s LEFT JOIN bib_entries b ON s.source_type = 'bib' AND b.id = s.source_id
                                    LEFT JOIN documents d ON s.source_type = 'document' AND d.id = s.source_id WHERE s.fact_id = ? AND s.revision_no = ? AND s.covers <> 'context' LIMIT 1", [$f['id'], $f['current_revision']]),
@@ -279,6 +290,10 @@ final class ConsolidationController
             $f = Db::one('SELECT f.id, f.label, f.kind, f.title, f.topics_json, r.statement_html, r.proof_html FROM facts f JOIN fact_revisions r ON r.fact_id = f.id AND r.revision_no = f.current_revision
                           WHERE f.id = ? AND f.project_id = ? AND f.deleted_at IS NULL', [$id, $pid]);
             return $f ? ['id' => (int)$f['id'], 'label' => $f['label'], 'kind' => $f['kind'], 'title' => $f['title'], 'topics' => self::decode($f['topics_json']),
+                // Its source, or null: a reason that cites the source of a fact that has none is wrong (8 December 2026 audit).
+                'source' => Db::value("SELECT COALESCE(b.cite_key, d.title, s.source_type) FROM fact_sources s LEFT JOIN bib_entries b ON s.source_type = 'bib' AND b.id = s.source_id
+                                       LEFT JOIN documents d ON s.source_type = 'document' AND d.id = s.source_id JOIN facts x ON x.id = s.fact_id AND s.revision_no = x.current_revision
+                                       WHERE s.fact_id = ? AND s.covers <> 'context' LIMIT 1", [$f['id']]) ?: null,
                 'statement' => Sanitizer::toText((string)$f['statement_html']), 'proof' => $f['proof_html'] ? mb_substr(Sanitizer::toText((string)$f['proof_html']), 0, 8000) : null] : null;
         };
         $out = []; $notation = false;
@@ -294,13 +309,16 @@ final class ConsolidationController
 
     /**
      * A second AI reading of a proposal waiting for people: "apply" applies it as the AI's own change, which any member undoes;
-     * "drop" sets it aside, and any member brings it back; "unsure" leaves it to people, with the reason.
+     * "drop" sets it aside, and any member brings it back; "unsure" leaves it to people, with the reason. For "progress", a mark that
+     * a fact is worth a member's reading, "unsure" drops it: 13 such proposals waited for people for up to 12 days, each read twice
+     * and found unsure (8 December 2026 audit). A fact two AIs are not sure is worth reading is not marked; a member can bring it back.
      * @return ?string applied, dropped, unsure or failed; null when the proposal is no longer waiting
      */
     public static function second(int $sid, string $verdict, string $reason, ?string $model): ?string
     {
         $s = Db::one("SELECT * FROM fact_suggestions WHERE id = ? AND status = 'proposed'", [$sid]);
         if (!$s || !in_array($verdict, ['apply', 'drop', 'unsure'], true)) return null;
+        if ($verdict === 'unsure' && $s['kind'] === 'progress') $verdict = 'drop';
         $now = Db::now();
         Db::update('fact_suggestions', ['second_verdict' => $verdict, 'second_reason' => mb_substr(trim($reason), 0, 2000) ?: null, 'second_ai_model' => $model, 'second_at' => $now], 'id = :id', ['id' => $sid]);
         if ($verdict === 'unsure') return 'unsure';
@@ -309,6 +327,14 @@ final class ConsolidationController
             return 'dropped';
         }
         return self::applySafely($sid) ? 'applied' : 'failed'; // a cycle, a decision of a person since...: it waits for people
+    }
+
+    /** Proposals of "progress" a second reading left unsure, from before they were dropped: dropped too. Idempotent (Db::install). */
+    public static function dropUnsureProgress(): void
+    {
+        foreach (Db::all("SELECT id FROM fact_suggestions WHERE kind = 'progress' AND status = 'proposed' AND second_verdict = 'unsure'") as $s) {
+            Db::update('fact_suggestions', ['status' => 'rejected', 'second_verdict' => 'drop', 'decided_by' => null, 'decided_at' => Db::now()], 'id = :id', ['id' => (int)$s['id']]);
+        }
     }
 
     /** A member brings back a proposal the second reading dropped: it waits for people again, and no AI reads it again. */
@@ -340,6 +366,14 @@ final class ConsolidationController
         switch ($s['kind']) {
             case 'same':
                 [$out, $undo] = self::merge($pid, $f, self::live($pid, (int)$other), $me);
+                break;
+            case 'variant':
+                // "fact" is a special case or a weaker form of "other_fact": recorded as its variant, both facts stay as they are.
+                $general = (int)self::live($pid, (int)$other)['id'];
+                $undo = ['link' => Db::insert('fact_supersessions', ['project_id' => $pid, 'old_fact_id' => $general, 'new_fact_id' => $fid, 'correction_id' => null,
+                    'from_source' => 0, 'relation' => 'variant', 'created_by' => $me, 'created_at' => Db::now()])];
+                Activity::touch($pid, 'fact', $fid, 'updated');
+                $out = ['fact_id' => $fid, 'variant_of' => $general];
                 break;
             case 'depends':
                 $to = (int)self::live($pid, (int)$other)['id'];
@@ -427,6 +461,9 @@ final class ConsolidationController
                 break;
             case 'depends':
                 if ($u['dep_added'] ?? null) self::removeDependency($pid, $fid, (int)$u['dep_added']);
+                break;
+            case 'variant':
+                if ($u['link'] ?? null) Db::update('fact_supersessions', ['undone_at' => $now], 'id = :id AND undone_at IS NULL', ['id' => (int)$u['link']]);
                 break;
             case 'kind':
                 if ((string)Db::value('SELECT kind FROM facts WHERE id = ?', [$fid]) === ($u['new'] ?? null)) Db::update('facts', ['kind' => $u['kind'], 'updated_at' => $now], 'id = :id', ['id' => $fid]);
@@ -730,7 +767,7 @@ final class ConsolidationController
         if ($reason === '') throw new HttpError(422, 'A suggestion must explain itself in "reason".');
         $fid = self::factId($pid, $x['fact'] ?? null);
         $other = null; $data = null;
-        if (in_array($kind, ['same', 'depends'], true) || ($kind === 'cite' && ($x['other_fact'] ?? null) !== null)) {
+        if (in_array($kind, ['same', 'variant', 'depends'], true) || ($kind === 'cite' && ($x['other_fact'] ?? null) !== null)) {
             $other = self::factId($pid, $x['other_fact'] ?? null);
             if ($other === $fid) throw new HttpError(422, 'A suggestion needs two different facts.');
         }
@@ -866,6 +903,8 @@ final class ConsolidationController
             }
         }
         if ($s['kind'] === 'depends' && Db::value('SELECT 1 FROM fact_deps WHERE fact_id = ? AND depends_on_id = ?', [$s['fact_id'], $s['other_fact_id']])) return 'This dependency is already recorded.';
+        if ($s['kind'] === 'variant' && Db::value("SELECT 1 FROM fact_supersessions WHERE relation = 'variant' AND undone_at IS NULL AND ((old_fact_id = ? AND new_fact_id = ?) OR (old_fact_id = ? AND new_fact_id = ?))",
+            [$s['other_fact_id'], $s['fact_id'], $s['fact_id'], $s['other_fact_id']])) return 'These facts are already linked as variants.';
         if ($s['kind'] === 'progress' && Db::value('SELECT highlight_at FROM facts WHERE id = ?', [$s['fact_id']])) return 'This fact is already marked as worth reading.';
         if ($s['kind'] === 'answer') {
             $d = json_decode((string)$s['data_json'], true);

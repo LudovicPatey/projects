@@ -1,6 +1,6 @@
 // Procedures: reasoning tasks the platform defines, that clients run without a new release.
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -205,4 +205,18 @@ test('every kind of work fits the database column, as MySQL cuts longer values',
 test('the AI page shows a task of a kind it does not know, such as a new procedure', () => {
   const view = fs.readFileSync('public/assets/js/views/ai.js', 'utf8');
   assert.doesNotMatch(view, /kinds\[t\.kind\]\.(?!\?)/);
+});
+
+// Fact 1205 of the Hindman project, a paper theorem, was refuted with a counterexample that uses the empty sum, while its notation reads
+// FS(T) without it; the correction then ended in disagreement, one side reading the paper's convention and the other the project's
+// (8 December 2026 audit). Reviews, repairs and corrections now read each symbol with the fact's own meanings, and do not call a statement
+// false because another convention makes it so.
+test('reviews, repairs and corrections read symbols with the fact\'s own meanings, not another convention', () => {
+  const recipe = (kind) => JSON.parse(execFileSync('php', ['-r', `require 'src/bootstrap.php'; echo json_encode(App\\Procedures::recipe(['kind' => '${kind}', 'source_type' => 'sweep'], []));`], { cwd: app.dir, encoding: 'utf8' }));
+  for (const kind of ['proof_review', 'proof_repair', 'repair_check', 'statement_fix', 'fix_check']) {
+    assert.match(recipe(kind).instructions, /A statement that is false under one convention and true under the one its definitions give is not refuted/, kind);
+  }
+  assert.doesNotMatch(recipe('source_check').instructions, /false under one convention/);
+  const v = (kind) => execFileSync('php', ['-r', `require 'src/bootstrap.php'; echo App\\Procedures::version('${kind}');`], { cwd: app.dir, encoding: 'utf8' });
+  assert.match(v('fix_check'), /^[0-9a-f]{12}$/);
 });

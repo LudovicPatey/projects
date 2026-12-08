@@ -111,3 +111,25 @@ test('the history of a fact says each change from its point of view, and the pan
   assert.equal(undoLabel(h), 'Unmerge'); assert.equal(undoLabel({ kind: 'topics' }), 'Undo');
   assert.deepEqual(autoApplied([{ id: 1, auto_applied: true, status: 'accepted' }, { id: 2, auto_applied: true, status: 'undone' }, { id: 3, auto_applied: false, status: 'accepted' }]).map((s) => s.id), [1]);
 });
+
+// Live near-duplicates of the Hindman project stood unrelated: a relativized low basis theorem and its special case, a theorem and its
+// k = 0 case (8 December 2026 audit). "same" must not merge them, so the consolidation now links them as variants, which any member undoes.
+test('a special case is linked to the general result as its variant, both stay, and undo removes the link', async () => {
+  const made = (await app.call(key, 'POST', `/api/projects/${pid}/facts/batch`, { format: 'native', ai_model: 'claude-opus-5-5', facts: ['gen', 'spec'].map((ref) => (
+    { ref, title: ref, kind: 'lemma', labels: ['conclusion'], method: 'deduced', statement_text: `S ${ref}.`, proof_text: `Proof of ${ref}.` })) })).data.created;
+  const v = Object.fromEntries(made.map((x) => [x.ref, x.id]));
+  const r = await propose({ kind: 'variant', fact: v.spec, other_fact: v.gen, confidence: 'high', reason: 'The case J = 0 of it.' });
+  assert.equal(r.applied.length, 1, JSON.stringify(r));
+  const special = await fact(v.spec); const general = await fact(v.gen);
+  assert.deepEqual(special.variant_of.map((x) => [x.id, x.asked]), [[v.gen, false]], 'linked by the consolidation, not asked by a member');
+  assert.deepEqual(general.variants.map((x) => x.id), [v.spec]);
+  assert.equal(special.retracted_at, null); assert.equal(general.retracted_at, null);
+  assert.match((await propose({ kind: 'variant', fact: v.gen, other_fact: v.spec, confidence: 'high', reason: 'Again.' })).skipped[0].reason, /already linked as variants/);
+  const same = await propose({ kind: 'same', fact: v.gen, other_fact: v.spec, confidence: 'high', reason: 'Same?' });
+  assert.equal(same.applied.length, 0, JSON.stringify(same));
+  assert.match((await suggestion(same.created[0])).second_reason, /is linked as a variant of another fact/);
+  const h = special.history.find((x) => x.kind === 'variant');
+  assert.ok(h, 'in the history of the fact');
+  assert.equal((await app.call(bob, 'POST', `/api/fact-suggestions/${h.id}/undo`, {})).status, 200);
+  assert.deepEqual((await fact(v.spec)).variant_of, []);
+});

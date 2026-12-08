@@ -170,6 +170,23 @@ test('bulk decisions, and rejected proposals are not proposed again', async () =
   assert.equal((await suggest([{ kind: 'kind', fact: v, new_kind: 'remark', reason: 'again' }])).data.skipped[0].reason, 'People already rejected this proposal.');
 });
 
+// The consolidation read statements cut at 900 characters: two merges were proposed "as far as the text is shown", and kind changes
+// said "the source explicitly labels" facts that have no source (8 December 2026 audit). Statements are now given whole up to 4000
+// characters, marked "[cut]" beyond, and the instructions forbid both.
+test('the consolidation reads whole statements, knows which facts have no source, and is told not to reason past them', async () => {
+  const long = 'A'.repeat(1500); const huge = 'B'.repeat(5000);
+  const made = await facts([F('long', { statement_text: long }), F('huge', { statement_text: huge })]);
+  const ctx = (await import('node:child_process')).execFileSync('php', ['-r', `require 'src/bootstrap.php'; echo json_encode(App\\Controllers\\ConsolidationController::context(${pid}));`], { cwd: app.dir, encoding: 'utf8' });
+  const rows = JSON.parse(ctx).fact_texts;
+  const by = (id) => rows.find((f) => f.id === id);
+  assert.equal(by(made.long).statement, long, 'whole');
+  assert.ok(by(made.huge).statement.endsWith(' [cut]') && by(made.huge).statement.length === 4006);
+  assert.equal(by(made.long).source, null);
+  const recipe = (await import('node:child_process')).execFileSync('php', ['-r', `require 'src/bootstrap.php'; echo App\\Procedures::recipe(['kind' => 'consolidate', 'source_type' => null], [])['instructions'];`], { cwd: app.dir, encoding: 'utf8' });
+  assert.match(recipe, /a fact whose "source" is null has no source, so never say what its source states or labels/);
+  assert.match(recipe, /never propose "same" or "answer" from it/);
+});
+
 test('the last extraction queues a consolidation, and only clients that handle it take it', async () => {
   for (const t of (await app.call(ann, 'GET', `/api/projects/${pid}/ai`)).data.tasks) if (['pending', 'running'].includes(t.status)) await app.call(ann, 'POST', `/api/ai/tasks/${t.id}/cancel`, {});
   const ref = (await app.call(ann, 'POST', `/api/projects/${pid}/bib`, { bibtex: '@article{src2, title={Second}, author={C, D}, year={2002}}' })).data.created[0];

@@ -59,7 +59,7 @@ export const MissingPdfs = {
   },
   template: `<section v-if="d && d.count" class="panel missing-pdfs">
     <header><h2><icon name="upload" :size="15"/> PDFs the AI checks need</h2><span class="pill t-warn">{{ d.count }}</span></header>
-    <p class="muted small">Cited results whose source check could not read the work they come from, or did not find them in it. Upload the work's PDF, or drag it onto its line: the next AI client checks them again with it. People still accept each one.</p>
+    <p class="muted small">Cited results whose source check could not read the work they come from, read only what others say of it, or did not find them in it. Upload the work's PDF, or drag it onto its line: the next AI client checks them again with it. People still accept each one.</p>
     <article v-for="w in d.works" :key="w.bib.id" class="mp-work mp-drop" :class="{over: over === w.bib.id, busy: busy === w.bib.id}"
       @dragenter="drag(w, $event)" @dragover="drag(w, $event)" @dragleave="leave(w, $event)" @drop="drop(w, $event)">
       <div class="mp-main"><a :href="link('bib', w.bib.id)"><b><math-text :text="w.bib.title"/></b></a>
@@ -75,7 +75,7 @@ export const MissingPdfs = {
       <p class="muted small">These were found quoted in another paper. Choose the bibliography entry of the work they come from; it then appears above, ready for its PDF. Add the entry first if it is missing.</p>
       <article v-for="f in d.unassigned" :key="f.id" class="mp-work">
         <div class="mp-main"><a :href="link('facts', f.id)" :title="f.label"><b><math-text :text="f.title"/></b></a>
-          <small class="mp-check" :title="f.check">{{ f.verdict === 'unreadable' ? 'Its check could not read the cited work' : 'Its check did not find it in its source' }}{{ f.check ? ': ' + f.check : '' }}</small></div>
+          <small class="mp-check">{{ f.verdict === 'unreadable' ? 'Its check could not read the cited work' : f.verdict === 'secondhand' ? 'Its check read only what others say of the cited work' : 'Its check did not find it in its source' }}<template v-if="f.check">: <math-text :text="f.check"/></template></small></div>
         <button v-if="f.suggested.length" class="btn sm" :title="'Record that this result comes from ' + short(entry(f.suggested[0])) + '. Its source check will read that work once its PDF is uploaded. You can change it.'" @click="setWork(f, f.suggested[0])">From {{ author(entry(f.suggested[0])) }}</button>
         <bib-picker class="mp-pick" sm :entries="entries" :suggested="f.suggested" :label="'The work ' + f.label + ' comes from'"
           :placeholder="f.suggested.length ? 'Another work: author, title, year' : 'Its work: author, title, year'" @pick="setWork(f, $event)"/>

@@ -111,9 +111,12 @@
   const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
   for (let n = walker.nextNode(); n; n = walker.nextNode()) {
     const el = n.parentElement;
-    if (!el || !/\$[\\A-Za-z{(]|[A-Za-z})]\$/.test(n.textContent)) continue;
+    const dollar = /\$[\\A-Za-z{(]|[A-Za-z})]\$/.test(n.textContent);
+    // A delimiter \[ or \( left as text: a formula KaTeX never saw, such as a display cut by line breaks (fact 1993).
+    const delimiter = /\\[[(\])]/.test(n.textContent);
+    if (!el || !(dollar || delimiter)) continue;
     if (el.closest('code, pre, kbd, textarea, input, script, style, .katex, [contenteditable="true"], .sr-only') || !visible(el)) continue;
-    problems.push(`dollar left in the text: ${name(el)} "${n.textContent.trim().slice(0, 60)}"`);
+    problems.push(`${dollar ? 'dollar' : 'formula delimiter'} left in the text: ${name(el)} "${n.textContent.trim().slice(0, 60)}"`);
   }
   // KaTeX sets each italic letter in its own span: four or more in a row are a word written as a formula, "effectively" in italics.
   for (const k of document.querySelectorAll('.katex-html')) {

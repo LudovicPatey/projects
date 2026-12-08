@@ -871,12 +871,26 @@ final class AiTaskController
         $name = mb_substr(trim($r->str('client_name')), 0, 80);
         $reason = mb_substr(trim($r->str('reason')), 0, 1000);
         $until = preg_match('/^\d{4}-\d\d-\d\d[ T]\d\d:\d\d:\d\d$/', $r->str('until')) ? str_replace('T', ' ', $r->str('until')) : null;
+        $row = $name !== '' ? Db::one('SELECT hold_reason, hold_until FROM ai_clients WHERE user_id = ? AND name = ?', [Auth::id(), $name]) : null;
+        // The same hold, sent again with only its usage changed ("72% of the weekly limit", then 73%...), is not a new event: a
+        // client on hold for a day filled the journal with one every 8 minutes (4 December 2026).
+        if ($state === 'hold' && $row && $row['hold_reason'] !== null && self::sameHold($row['hold_reason'], $reason) && (string)$row['hold_until'] === (string)$until) {
+            Db::update('ai_clients', ['last_seen_at' => Db::now()], 'user_id = :u AND name = :n', ['u' => Auth::id(), 'n' => $name]);
+            Response::json(['ok' => true, 'same' => true]);
+        }
         \App\Journal::event('client.' . $state, null, ['client' => $name, 'reason' => $reason, 'until' => $until, 'version' => \App\ClientProtocol::clientVersion()]);
-        if ($name !== '' && Db::value('SELECT 1 FROM ai_clients WHERE user_id = ? AND name = ?', [Auth::id(), $name])) {
+        if ($row) {
             Db::update('ai_clients', ['last_seen_at' => Db::now()] + ($state === 'hold' ? ['hold_reason' => $reason ?: 'It waits for a usage limit.', 'hold_until' => $until] : ['hold_reason' => null, 'hold_until' => null]),
                 'user_id = :u AND name = :n', ['u' => Auth::id(), 'n' => $name]);
         }
         Response::json(['ok' => true]);
+    }
+
+    /** Two hold reasons that differ only by their numbers (a percentage of usage, a count) are one hold. */
+    public static function sameHold(string $a, string $b): bool
+    {
+        $shape = fn(string $x) => preg_replace('/\d+(?:[.,]\d+)?/', '#', trim($x));
+        return $shape($a) === $shape($b);
     }
 
     public const TRACE_DAYS = 30;

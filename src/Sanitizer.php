@@ -95,6 +95,13 @@ final class Sanitizer
     public static function textToHtml(string $text, int $projectId): string
     {
         $text = str_replace(["\r\n", "\r"], "\n", trim($text));
+        // A displayed formula is one piece of text, however many lines it is written on: a blank line in it does not start a
+        // paragraph, and a line break in it is not a <br>, which KaTeX could not read across (fact 1993).
+        $display = [];
+        $text = preg_replace_callback(self::DISPLAY, function ($m) use (&$display) {
+            $display[] = htmlspecialchars(preg_replace('/\n\s*\n/', "\n", $m[0]), ENT_QUOTES | ENT_HTML5, 'UTF-8');
+            return "\x01" . (count($display) - 1) . "\x01";
+        }, $text) ?? $text;
         $html = '';
         foreach (preg_split('/\n\s*\n/', $text) as $para) {
             $p = htmlspecialchars($para, ENT_QUOTES | ENT_HTML5, 'UTF-8');
@@ -106,9 +113,32 @@ final class Sanitizer
             $p = preg_replace('/(?<![*\w$\\\\])\*([^*\n$]+)\*(?![*\w])/', '<em>$1</em>', $p);
             $p = preg_replace_callback('/\x00(\d+)\x00/', fn($m) => $math[(int)$m[1]], $p) ?? $p;
             $p = preg_replace_callback('/@\{(' . implode('|', References::TYPES) . '):([^}\s]+)\}/', fn($m) => self::mentionSpan($m[1], $m[2], $projectId), $p);
-            $html .= '<p>' . nl2br($p, false) . '</p>';
+            $p = preg_replace_callback('/\x01(\d+)\x01/', fn($m) => $display[(int)$m[1]], nl2br($p, false)) ?? $p;
+            $html .= '<p>' . $p . '</p>';
         }
         return $html;
+    }
+
+    /** Displayed formulas: $$...$$ and \[...\]. */
+    private const DISPLAY = '/\$\$.+?\$\$|\\\\\[.+?\\\\\]/s';
+
+    /**
+     * Stored rich text whose displayed formulas were cut by line breaks, before textToHtml kept them whole: the <br> inside each
+     * display goes, its line break stays. Idempotent.
+     * @return int texts changed
+     */
+    public static function repairDisplayMath(): int
+    {
+        $n = 0;
+        $cols = ['fact_revisions' => ['statement_html', 'proof_html', 'intuition_html'], 'fact_proofs' => ['body_html'], 'fact_reviews' => ['body_html'],
+                 'comments' => ['body_html'], 'messages' => ['body_html'], 'question_answers' => ['rationale_html']];
+        foreach ($cols as $table => $list) foreach ($list as $c) {
+            foreach (Db::all("SELECT id, $c AS h FROM $table WHERE $c LIKE '%<br>%'") as $r) {
+                $fixed = preg_replace_callback(self::DISPLAY, fn($m) => preg_replace('#<br\s*/?>#i', '', $m[0]), (string)$r['h']) ?? $r['h'];
+                if ($fixed !== $r['h']) { Db::update($table, [$c => $fixed], 'id = :id', ['id' => $r['id']]); $n++; }
+            }
+        }
+        return $n;
     }
 
     /** Formulas in text: $$...$$, \[...\], \(...\) and $...$, where \$ is a dollar sign, not a delimiter. */
@@ -165,6 +195,11 @@ final class Sanitizer
                 ? Db::one('SELECT id, label FROM facts WHERE project_id = ? AND id = ? AND deleted_at IS NULL', [$projectId, (int)$ref])
                 : Db::one('SELECT id, label FROM facts WHERE project_id = ? AND label = ? AND deleted_at IS NULL', [$projectId, html_entity_decode($ref, ENT_QUOTES | ENT_HTML5, 'UTF-8')]),
         };
+        // Danus names a fact by its own id, @{fact:449240a6fa714e5c} or @{fact:danus:449240a6fa714e5c} (fact 1993).
+        if (!$row && $type === 'fact' && preg_match('/^(?:danus:)?([0-9a-f]{16})$/', $ref, $hex)
+            && ($id = \App\Controllers\FactController::externalFact($projectId, $hex[1]))) {
+            $row = Db::one('SELECT id, label FROM facts WHERE id = ?', [$id]);
+        }
         if (!$row) return '@{' . $type . ':' . htmlspecialchars($ref) . '}';
         $label = htmlspecialchars($row['label'], ENT_QUOTES | ENT_HTML5, 'UTF-8');
         return '<span class="mention" data-type="' . $type . '" data-id="' . (int)$row['id'] . '" data-label="' . $label . '">@' . $label . '</span>';
@@ -182,7 +217,7 @@ final class Sanitizer
     {
         $html = preg_replace('#<span class="mention" data-type="(bib|fact)" data-id="\d+" data-label="([^"]*)">[^<]*</span>#', '@{$1:$2}', $html);
         $html = preg_replace('#<span class="mention" data-type="(\w+)" data-id="(\d+)"[^>]*>[^<]*</span>#', '@{$1:$2}', $html);
-        $html = preg_replace('#<br\s*/?>#i', "\n", $html);
+        $html = preg_replace('#<br\s*/?>\n?#i', "\n", $html); // textToHtml writes "<br>\n" for one line break
         $html = preg_replace('#</(p|li|h\d|blockquote|pre)>#i', "\n", $html);
         $html = preg_replace('#<li[^>]*>#i', '- ', $html);
         return trim(preg_replace("/\n{3,}/", "\n\n", html_entity_decode(strip_tags($html), ENT_QUOTES | ENT_HTML5, 'UTF-8')));

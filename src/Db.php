@@ -330,6 +330,7 @@ final class Db
         \App\Controllers\NotationController::repairCut();
         \App\Sanitizer::repairMathMarkup();
         \App\Sanitizer::repairStoredControls();
+        \App\Sanitizer::repairDisplayMath();
         \App\Controllers\FactController::relinkPlainDanusIds();
         // Also the repairs whose round with the paper ended without it: the instructions did not say where the paper was.
         \App\ProofRepair::reopenWithPapers();
@@ -339,6 +340,7 @@ final class Db
         \App\Relink::needsOldRepairs();
         \App\StatementFix::afterGaps();
         \App\StatementFix::autoDecideAll(); // corrections that facts wait for no longer wait for a member
+        \App\Controllers\ConsolidationController::dropUnsureProgress();
         // Existing AI content is attributed to the owner who issued the agent's token, or to its author.
         foreach (['messages' => 'author_id', 'comments' => 'author_id', 'bib_entries' => 'created_by', 'document_versions' => 'uploaded_by',
                   'fact_revisions' => 'author_id', 'fact_reviews' => 'reviewer_id', 'fact_lean' => 'created_by'] as $t => $col) {

@@ -18,7 +18,7 @@ Everything lands in `audit/` (git-ignored):
 | File | What it holds |
 |---|---|
 | `project.json` | The project and its summary counts |
-| `graph.json`, `facts.json`, `facts/*.md` | Every fact in full, with its dependencies, sources, reviews, other proofs, Lean proofs and rewrites |
+| `graph.json`, `facts.json`, `facts/*.md` | Every fact in full, with its dependencies, sources, reviews, other proofs, Lean proofs and rewrites. A fact's page shows first the proof it rests on, as its page in the app does: an accepted repair before a disputed first proof |
 | `notation.json` | The notation, who settled each entry, and the symbols facts define |
 | `tasks.json`, `failures.md` | The AI queue: every task with its error and likely cause, the failures grouped by error, the clients and their versions |
 | `questions.json` | Questions, answers with their rationales, strategies |

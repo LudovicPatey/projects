@@ -66,7 +66,7 @@ export const RunProgress = {
   props: { progress: Object, status: { type: String, default: 'running' }, noState: Boolean },
   computed: { r() { return runProgress(this.progress, { status: this.status }); } },
   template: `<div v-if="r" class="run-prog">
-    <p v-if="!noState" class="run-state"><span class="pill" :class="'t-' + r.tone">{{ r.label }}</span><span v-if="r.reason">{{ r.reason }}</span></p>
+    <p v-if="!noState" class="run-state"><span class="pill" :class="'t-' + r.tone">{{ r.label }}</span><span v-if="r.reason"><math-text :text="r.reason"/></span></p>
     <p class="run-line">{{ r.line }}<template v-for="a in r.agents" :key="a.name"> · <span :class="{bad: a.bad}">agent {{ a.name }}: {{ a.text }}</span></template></p>
     <details v-if="r.steps.length" class="run-steps">
       <summary :title="'What its agents did last, as its client reported it. Reading this changes nothing.'">Latest steps of its agents ({{ r.steps.length }})</summary>

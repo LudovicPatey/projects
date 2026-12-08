@@ -59,7 +59,7 @@ final class SourcesController
             if ($f['basis'] !== 'cited' || $f['status'] !== 'unchecked' || $f['retracted_at'] !== null) continue;
             $checks = Db::all('SELECT verdict, ai_model, body_html, read_source FROM fact_source_checks WHERE fact_id = ? AND revision_no = ? ORDER BY id DESC', [$f['id'], $f['current_revision']]);
             $verdict = FactBasis::sourceVerdict($checks, $f['ai_model']);
-            if (!in_array($verdict, ['unreadable', 'not_found'], true)) continue; // nothing a PDF would settle
+            if (!in_array($verdict, ['unreadable', 'not_found', 'secondhand'], true)) continue; // nothing a PDF would settle
             $last = array_values(array_filter($checks, fn($c) => $c['verdict'] === $verdict))[0] ?? [];
             $item = ['id' => (int)$f['id'], 'label' => $f['label'], 'title' => $f['title'], 'verdict' => $verdict, 'check' => mb_substr(Sanitizer::toText((string)($last['body_html'] ?? '')), 0, 600)];
             $work = $works[(int)$f['id']] ?? null;

@@ -8,6 +8,7 @@
 // error, the server errors, and what the clients reported).
 import fs from 'node:fs';
 import path from 'node:path';
+import { factMarkdown } from './audit-markdown.mjs';
 
 process.chdir(path.resolve(import.meta.dirname, '..'));
 const fail = (m) => { console.error(m); process.exit(1); };
@@ -94,16 +95,7 @@ failures.push('## Clients', '', ...tasks.clients.map((c) => `- ${c.name}: versio
 fs.writeFileSync(path.join(dir, 'failures.md'), failures.join('\n'));
 const safe = (s) => String(s).replace(/[^\w.-]+/g, '_').slice(0, 80);
 for (const f of facts) {
-  const lines = [`# ${f.label}: ${f.title}`, '', `kind: ${f.display_kind || f.kind} · status: ${f.status} · chain: ${f.chain} · method: ${f.method} · model: ${f.ai_model || ''}`, '',
-    '## Statement', '', f.statement_text || '', ''];
-  if (f.proof_text) lines.push('## Proof', '', f.proof_text, '');
-  const own = Object.entries(f.glossary || {});
-  if (own.length) lines.push('## Notation in this fact', '', ...own.map(([k, v]) => `- ${k}: ${typeof v === 'string' ? v : JSON.stringify(v)}`), '');
-  if (f.deps?.length) lines.push('## Depends on', '', ...f.deps.map((d) => `- ${d.label}: ${d.title}`), '');
-  if (f.sources?.length) lines.push('## Sources', '', ...f.sources.map((s) => `- ${s.label || s.type}${s.page ? `, p. ${s.page}` : ''} (${s.covers})${s.quote ? `: "${s.quote}"` : ''}`), '');
-  const reviews = (f.reviews || []).filter((v) => v.revision_no === f.current_revision);
-  if (reviews.length) lines.push('## Reviews', '', ...reviews.map((v) => `- ${v.verdict}${v.statement_verdict && v.verdict !== 'correct' ? ` (result: ${v.statement_verdict})` : ''} by ${v.reviewer_name}${v.ai_model ? ` (${v.ai_model})` : ''}${v.body_text ? `: ${v.body_text}` : ''}`), '');
-  fs.writeFileSync(path.join(dir, 'facts', `${String(f.id).padStart(6, '0')}-${safe(f.label)}.md`), lines.join('\n'));
+  fs.writeFileSync(path.join(dir, 'facts', `${String(f.id).padStart(6, '0')}-${safe(f.label)}.md`), factMarkdown(f));
 }
 console.log(`Saved to ${dir}: ${facts.length} facts, ${graph.edges.length} dependencies, ${notation.entries.length} notation entries, `
   + `${tasks.tasks.length} AI tasks (${tasks.failures.length} kinds of failure), ${questions.questions.length} questions, ${decisions.consolidation.length} consolidation proposals, `

@@ -29,7 +29,7 @@ const CHAIN = {
   incomplete: 'Depends on a proof that still uses an outside result directly',
   conjectural: 'Depends on a conjecture: its proof proves nothing until the conjecture is proved',
 };
-const SOURCE_CHECK = { confirmed: ['The source states it', 'green'], derived: ['Proved from what the source states', 'blue'], differs: ['The source states something different', 'amber'], not_found: ['Not found in the source', 'amber'], unreadable: ['The source could not be read', ''] };
+const SOURCE_CHECK = { confirmed: ['The source states it', 'green'], derived: ['Proved from what the source states', 'blue'], differs: ['The source states something different', 'amber'], not_found: ['Not found in the source', 'amber'], secondhand: ['Only what others say of the source was read', ''], unreadable: ['The source could not be read', ''] };
 
 const BASIS = {
   message_author: 'author of the message', comment_author: 'author of the comment', bibliography: 'authors in the bibliography',
@@ -86,7 +86,7 @@ const CorrectionSection = {
   template: `        <section class="fact-sec repair-sec">
           <h4>{{ c.title }}<span class="count">{{ c.round }}</span><span v-if="c.waits" class="tag amber" :title="c.waits.hint">{{ c.waits.label }}</span><span class="grow"></span><span v-if="c.asked" class="muted small">{{ c.asked }}</span>
             <button v-if="c.applied" class="btn xs" :title="c.variant ? 'Retracts the variants: this fact is not touched, and nothing is deleted' : 'Retracts the new facts and brings this one back: nothing is deleted'" @click="$emit('undo')"><icon name="restore" :size="12"/> Undo</button></h4>
-          <p class="repair-state" :class="'t-' + c.tone"><icon :name="c.icon" :size="14"/><span><b>{{ c.head }}.</b> {{ c.reason ? c.reason + ' ' : '' }}{{ c.text }}</span></p>
+          <p class="repair-state" :class="'t-' + c.tone"><icon :name="c.icon" :size="14"/><span><b>{{ c.head }}.</b> <template v-if="c.reason"><math-text :text="c.reason"/> </template>{{ c.text }}</span></p>
           <div v-if="c.proposals.length" class="proposals">
             <article v-for="x in c.proposals" :key="x.index" class="proposal" :class="{off: !x.accepted}">
               <header><label v-if="c.waitsForMember && x.accepted" class="check choose" :title="c.variant ? 'Add this variant beside the fact' : 'This statement becomes a new fact; you may tick several'"><input type="checkbox" :checked="chosen.includes(x.index)" @change="$emit('toggle', x.index)"><b>Proposal {{ x.index + 1 }}</b></label>
@@ -430,7 +430,7 @@ export const FactsView = {
         </div>
         <p v-if="fact.worth_reading" class="fact-note t-info" :title="fact.worth_reading.model ? 'Marked by ' + fact.worth_reading.model + ', in a consolidation' : 'Marked by a member'"><icon name="eye" :size="13"/><span><b>Worth reading.</b> <math-text :text="fact.worth_reading.reason"/></span></p>
         <p v-if="fact.superseded_by?.length" class="fact-note t-info"><icon name="link" :size="13"/><span><b>Superseded by</b> <template v-for="(x, i) in fact.superseded_by" :key="x.id"><a :href="factLink(x.id)" :title="x.label + (x.from_source ? ': as its source states it' : ': a variant')"><math-text :text="x.title"/></a><template v-if="i < fact.superseded_by.length - 1">, </template></template>: its statement was wrong, and it is kept for the record.</span></p>
-        <p v-if="fact.variant_of?.length" class="fact-note"><icon name="link" :size="13"/><span>A variant of <template v-for="(x, i) in fact.variant_of" :key="x.id"><a :href="factLink(x.id)" :title="x.label"><math-text :text="x.title"/></a><template v-if="i < fact.variant_of.length - 1">, </template></template>, asked by a member.</span></p>
+        <p v-if="fact.variant_of?.length" class="fact-note"><icon name="link" :size="13"/><span>A variant of <template v-for="(x, i) in fact.variant_of" :key="x.id"><a :href="factLink(x.id)" :title="x.label"><math-text :text="x.title"/></a><template v-if="i < fact.variant_of.length - 1">, </template></template><template v-if="fact.variant_of.every((x) => x.asked)">, asked by a member</template><template v-else>: a special case or a weaker form of it, both kept</template>.</span></p>
         <p v-if="fact.variants?.length" class="fact-note"><icon name="link" :size="13"/><span>Variants: <template v-for="(x, i) in fact.variants" :key="x.id"><a :href="factLink(x.id)" :title="x.label"><math-text :text="x.title"/></a><template v-if="i < fact.variants.length - 1">, </template></template>.</span></p>
         <p v-if="fact.supersedes?.length" class="fact-note"><icon name="link" :size="13"/><span>Corrects <template v-for="(x, i) in fact.supersedes" :key="x.id"><a :href="factLink(x.id)" :title="x.label"><math-text :text="x.title"/></a><template v-if="i < fact.supersedes.length - 1">, </template></template>, whose statement was wrong.</span></p>
         <p v-if="fact.merged_from" class="fact-note"><icon name="layers" :size="13"/><span>{{ fact.merged_from }} was merged into this fact, as the same result.</span></p>
@@ -584,9 +584,9 @@ export const FactsView = {
         </section>
         <section v-if="!shownRevision && cited && fact.source_checks?.length" class="fact-sec"><h4>Source checks by AI<span class="count">{{ fact.source_checks.length }}</span></h4>
           <p class="muted small">An AI read the source and said what it states. This is evidence: only a person accepts a citation.</p>
-          <article v-for="c in fact.source_checks" :key="c.id" class="review" :class="{old: !c.current}">
+          <article v-for="c in fact.source_checks" :key="c.id" class="review" :class="{old: !c.current || c.replaced}">
             <div class="row-gap"><span class="tag" :class="sourceChecks[c.verdict][1]">{{ sourceChecks[c.verdict][0] }}</span><ai-meta :model="c.ai_model" :user="c.ai_user_name" :ms="c.ai_generation_ms"/>
-              <span v-if="!c.independent" class="tag amber" title="The model that wrote this fact: recorded, but not counted">same model as author</span><span v-if="!c.current" class="tag">earlier revision</span>
+              <span v-if="!c.independent" class="tag amber" title="The model that wrote this fact: recorded, but not counted">same model as author</span><span v-if="!c.current" class="tag">earlier revision</span><span v-else-if="c.replaced" class="tag" title="A later check of this revision replaces it: only the latest one counts">replaced by a later check</span>
               <span class="grow"></span><span class="muted small">{{ timeAgo(c.created_at) }}</span></div>
             <rich-content v-if="c.body_html" :html="c.body_html"/>
           </article>

@@ -380,7 +380,9 @@ final class Sweeps
 
     /**
      * Cited results nobody accepted and no AI checked, at their current revision, by the source they were found in. A result whose
-     * last check had no text of its source and could not find or read it is checked once more, when its source can now be read.
+     * last check had no text of its source is checked once more, when its source can now be read: whatever that check said. A
+     * "confirmed" made from web search results used to count for good: 25 of the 48 confirmations of the Hindman project read only
+     * summaries of a paper the project holds (8 December 2026 audit).
      * @return array<string, list<array{0: int, 1: int}>>
      */
     public static function sourceCandidates(int $pid, ?array $graph = null, ?string $model = null): array
@@ -390,13 +392,14 @@ final class Sweeps
         $lastRead = [];
         foreach (Db::all('SELECT c.fact_id, c.revision_no, c.verdict, c.had_source, c.ai_model, c.read_source FROM fact_source_checks c JOIN facts f ON f.id = c.fact_id WHERE f.project_id = ? ORDER BY c.id', [$pid]) as $c) {
             $k = $c['fact_id'] . ':' . $c['revision_no'];
-            $lastRead[$k] = in_array($c['verdict'], ['not_found', 'unreadable'], true) ? (string)$c['read_source'] : null;
+            $lastRead[$k] = in_array($c['verdict'], ['not_found', 'unreadable', 'secondhand'], true) ? (string)$c['read_source'] : null;
             $tried[$k][] = mb_strtolower(trim((string)$c['ai_model']));
-            // The last check decides: one made with the source, or one that found the result, needs no other.
-            $blind[$k] = in_array($c['verdict'], ['not_found', 'unreadable'], true) && !(int)$c['had_source'] ? ($blind[$k] ?? 0) + 1 : -1;
+            // The last check decides: one made with the source needs no other.
+            $blind[$k] = $c['verdict'] !== 'derived' && !(int)$c['had_source'] ? ($blind[$k] ?? 0) + 1 : -1;
         }
+        $redo = [];
         foreach ($blind as $k => $n) {
-            if ($n === 1 && AiTaskController::readableSource((int)explode(':', $k)[0])) unset($tried[$k]); // once only
+            if ($n === 1 && AiTaskController::readableSource((int)explode(':', $k)[0])) { unset($tried[$k]); $redo[$k] = true; } // once only
         }
         // A person uploaded the PDF of the work a cited result comes from, after a check that could not read it or find it: checked
         // again with that work, once (the new check records that it read it).
@@ -407,8 +410,9 @@ final class Sweeps
         }
         $groups = [];
         foreach (($graph ?? FactController::graph($pid))['facts'] as $f) {
-            if ($f['basis'] !== 'cited' || $f['status'] !== 'unchecked' || $f['retracted_at'] !== null) continue;
             $rev = (int)$f['current_revision'];
+            if ($f['basis'] !== 'cited' || $f['retracted_at'] !== null) continue;
+            if ($f['status'] !== 'unchecked' && !($f['status'] === 'source_confirmed' && isset($redo[$f['id'] . ':' . $rev]))) continue;
             // Regression: a check by the model that wrote the fact does not count, yet it used to mark the fact as checked for good.
             // It is checked again, by another model; the model that wrote it never takes it.
             $author = mb_strtolower(trim((string)$f['ai_model']));

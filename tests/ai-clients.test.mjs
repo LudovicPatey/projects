@@ -1,5 +1,6 @@
 // The AI work page shows which clients are online, what they do, and the time they spent on the project.
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import { after, before, test } from 'node:test';
 import { startApp } from './harness.mjs';
@@ -147,6 +148,24 @@ test('a client on hold says why and until when, and so does a proof search waiti
   await asClient(bobKey, `/api/ai/tasks/${t.id}/heartbeat`, { lease: t.lease, progress: { state: 'running', facts: 0, active_seconds: 90 } });
   assert.equal((await bobServer()).working.waiting, null, 'running again');
   await fail(bobKey, t);
+});
+
+// A client over its weekly limit for a day sent its hold every 8 minutes, each with its usage one percent higher, and each was
+// a new event of the journal (93 in 4 days, 4 December 2026). The same hold, with only its numbers changed, is now recorded once.
+test('a hold sent again with only its usage changed is one event, not one per report', async () => {
+  const state = (body) => asClient(bobKey, '/api/ai/clients/state', { client_name: 'Bob server', ...body });
+  const holds = () => Number(execFileSync('php', ['-r', `require 'src/bootstrap.php'; echo App\\Db::value("SELECT COUNT(*) FROM journal WHERE action = 'client.hold' AND data_json LIKE '%weekly usage%'");`], { cwd: app.dir, encoding: 'utf8' }));
+  const until = '2099-01-01 10:00:00';
+  await state({ state: 'hold', reason: 'Your weekly usage is at 56%, and your limit is 55%.', until });
+  await state({ state: 'hold', reason: 'Your weekly usage is at 56%, and your limit is 55%.', until });
+  await state({ state: 'hold', reason: 'Your weekly usage is at 57.5%, and your limit is 55%.', until });
+  assert.equal(holds(), 1);
+  await state({ state: 'hold', reason: 'Your weekly usage is at 58%, and your limit is 55%.', until: '2099-01-02 10:00:00' });
+  assert.equal(holds(), 2, 'a new end of the hold is new');
+  await state({ state: 'working' });
+  await state({ state: 'hold', reason: 'Your weekly usage is at 58%, and your limit is 55%.', until: '2099-01-02 10:00:00' });
+  assert.equal(holds(), 3, 'a hold after work resumed is new');
+  await state({ state: 'working' });
 });
 
 test('the page says a client is on hold, and nothing more: when it resumes is on hover', () => {

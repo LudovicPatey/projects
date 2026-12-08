@@ -7,6 +7,7 @@ export const ACTIONS = {
   // Consolidation: accepting a proposal does what its kind says.
   'cons.accept.same': { changes: 'Merges the duplicate into the kept fact: its sources, links, stars and proof move there, and the duplicate leaves the list.', keeps: 'The statement of the kept fact. An unmerge brings the duplicate back as it was.' },
   'cons.accept.depends': { changes: 'Records that the proof of the first fact uses the second: if the second is retracted, the first is flagged.', keeps: 'Both statements and proofs, and their reviews.' },
+  'cons.accept.variant': { changes: 'Links the two facts as variants: each fact\'s page names the other, the special case beside the more general one.', keeps: 'Both facts, their statements, proofs and reviews. Undo removes the link.' },
   'cons.accept.kind': { changes: 'Changes the kind of the fact, such as remark to lemma.', keeps: 'Its statement, proof, reviews and links.' },
   'cons.accept.question': { changes: 'Turns the remark into an open question: it leaves the facts and appears among the questions.', keeps: 'Other facts. Undo brings the remark back.' },
   'cons.accept.topics': { changes: 'Adds these subject tags to the fact, used to filter the list and the graph.', keeps: 'Everything else about the fact.' },

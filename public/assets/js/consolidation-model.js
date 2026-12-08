@@ -3,6 +3,7 @@ import { asMath } from './notation-model.js';
 
 export const SUGGESTION_KINDS = [
   { kind: 'same', title: 'Same result', help: 'Two facts state the same result. Merging keeps the first, with the sources, links, stars and proof of the other.' },
+  { kind: 'variant', title: 'Variants', help: 'One fact is a special case or a weaker form of another. Accepting links them on both facts\' pages, side by side; both stay as they are.' },
   { kind: 'depends', title: 'Missing dependencies', help: 'A proof uses another fact of the database, often from another source.' },
   { kind: 'question', title: 'Open questions', help: 'A remark asks a question that is still open. Accepting makes it an open question, linked to its source.' },
   { kind: 'kind', title: 'Kinds', help: 'A fact has the wrong kind, for example a remark that is really a lemma.' },
@@ -27,6 +28,7 @@ export function suggestionText(s, facts) {
   switch (s.kind) {
     case 'same': return `Merge ${b} into ${a}`;
     case 'depends': return `${a} relies on ${b}`;
+    case 'variant': return `${a} is a special case or a weaker form of ${b}`;
     case 'kind': return `${a} becomes a ${s.data?.kind ?? '?'}`;
     case 'question': return `${a} becomes the open question “${s.data?.title ?? ''}”`;
     case 'topics': return `Tag ${a}: ${(s.data?.topics ?? []).join(', ')}`;
@@ -75,6 +77,7 @@ export function historyText(h, factId) {
   switch (h.kind) {
     case 'same': return here ? `${other} was merged into this fact` : `Merged into ${other}`;
     case 'depends': return here ? `Now relies on ${other}` : `${other} now relies on this fact`;
+    case 'variant': return here ? `Linked as a variant of ${other}` : `${other} linked as a variant of this fact`;
     case 'kind': return `Kind changed to ${h.data?.kind ?? '?'}`;
     case 'topics': return `Tagged ${(h.data?.topics ?? []).join(', ')}`;
     case 'question': return `Became the open question “${h.data?.title ?? ''}”`;
