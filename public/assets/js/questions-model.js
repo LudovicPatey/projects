@@ -1,5 +1,6 @@
 // Open questions: tree logic. No dependency but run-progress.js (itself dependency-free), so that it can be unit tested.
 import { runProgress } from './run-progress.js';
+import { parseDate } from './util.js';
 
 // Each status with its icon and what it means, for lists that show the icon alone and explain it on hover. "quiet": the common
 // state, which lists leave out (almost every question is open).
@@ -235,4 +236,27 @@ export function aiWorkRows(work, strategies = []) {
     return { id: w.id, href: w.id, running: false, head: `${name} waiting`, on, who: w.requested_by ? `Asked by ${w.requested_by}` : 'Asked by the platform', at: w.created_at, when: 'asked',
       text: w.kind === 'derive' ? 'It starts when a member starts a proof search from their AI client.' : 'It starts when an AI client takes it.' };
   });
+}
+
+// The runs of a question, as a list like its linked facts (asked on 8 December 2026: a question had ten runs, most of them ended, one
+// card each above its two strategies). Under way first, then the ended ones newest first; the words searched are those the row shows,
+// with why it stopped and its agents' latest steps.
+export const RUN_PHASES = { all: 'All', now: 'Under way', ended: 'Ended' };
+const runPhase = (w) => (w.ended ? 'ended' : 'now');
+const runWords = (w) => [w.head, w.on, w.who, w.text, w.progress?.reason, ...(w.progress?.steps || []).map((x) => x.text)].filter(Boolean).join(' ').toLowerCase();
+const runTime = (w) => parseDate(w.at)?.getTime() || 0;
+
+/** How many rows of `aiWorkRows` are under way and how many ended. */
+export function runCounts(rows) {
+  const n = { all: rows.length, now: 0, ended: 0 };
+  for (const w of rows) n[runPhase(w)]++;
+  return n;
+}
+
+/** The rows of `aiWorkRows` in the chosen phase whose words contain every word of `query`: under way first, then ended, newest first. */
+export function runRows(rows, { phase = 'all', query = '' } = {}) {
+  const words = String(query || '').toLowerCase().split(/\s+/).filter(Boolean);
+  return rows.map((w, i) => [w, i]).filter(([w]) => (phase === 'all' || runPhase(w) === phase) && words.every((x) => runWords(w).includes(x)))
+    .sort(([a, i], [b, j]) => (runPhase(a) === runPhase(b) ? (runPhase(a) === 'ended' ? runTime(b) - runTime(a) : i - j) : runPhase(a) === 'now' ? -1 : 1))
+    .map(([w]) => w);
 }

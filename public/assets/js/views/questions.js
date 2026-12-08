@@ -6,7 +6,7 @@ import { timeAgo, fullDate } from '../util.js';
 import { StackBar } from '../dashboard.js';
 import { STATUS } from '../factgraph.js';
 import { FACT_GROUPS, ORIGINS, factLinkCounts, factLinkRows, isFound } from '../question-facts.js';
-import { ANSWER_KIND, ANSWER_STATE, FACT_SUPPORT, PRIORITY, QUESTION_STATUS, STRATEGY_ORIGINS, STRATEGY_STATUS, aiWorkRows, answerActions, buildTree, isAiStrategy, isClosed, progress, sortStrategies, strategyCounts, strategyRows, unreadOf, validParents, visibleRows } from '../questions-model.js';
+import { ANSWER_KIND, ANSWER_STATE, FACT_SUPPORT, PRIORITY, QUESTION_STATUS, RUN_PHASES, STRATEGY_ORIGINS, STRATEGY_STATUS, aiWorkRows, answerActions, buildTree, isAiStrategy, isClosed, progress, runCounts, runRows, sortStrategies, strategyCounts, strategyRows, unreadOf, validParents, visibleRows } from '../questions-model.js';
 import { RunProgress } from '../run-progress.js';
 
 const LINK_ICONS = { fact: 'graph', document: 'files', bib: 'book' };
@@ -96,6 +96,7 @@ export const QuestionsView = {
       question: null, error: null, activeThread: null, viewedRevision: null, showHistory: true,
       qForm: null, sForm: null, linkForm: null, answerForm: null, noteForm: null, busy: false, showClosed: false, commentsOn: 'strategy', backlinks: [], sBacklinks: [],
       sOrigin: 'all', sOnly: '', sQuery: '', sShown: 8,
+      rPhase: 'all', rQuery: '', rShown: 3,
     };
   },
   computed: {
@@ -123,6 +124,15 @@ export const QuestionsView = {
     sPage() { return this.sTools ? this.sRows.filter((s, i) => i < this.sShown || s.id === this.strategyId) : this.sRows; },
     sFiltered() { return this.sOrigin !== 'all' || !!this.sOnly || !!this.sQuery.trim(); },
     aiWork() { return aiWorkRows(this.question?.ai_work, this.question?.strategies); },
+    // The runs, as a searchable list once there are more than 3 (rTools): under way first, 3 shown, then more on demand.
+    // Proof searches only, as a rule; a question asked to an AI or a review is listed with them.
+    rTitle() { return (this.question?.ai_work || []).every((w) => w.kind === 'derive' || w.kind === 'prover') ? 'Proof runs' : 'AI work'; },
+    rTools() { return this.aiWork.length > 3; },
+    rCounts() { return runCounts(this.aiWork); },
+    rPhases() { return Object.entries(RUN_PHASES).map(([k, label]) => ({ k, label, n: this.rCounts[k] })); },
+    rRows() { return runRows(this.aiWork, { phase: this.rPhase, query: this.rQuery }); },
+    rPage() { return this.rTools ? this.rRows.slice(0, this.rShown) : this.rRows; },
+    rFiltered() { return this.rPhase !== 'all' || !!this.rQuery.trim(); },
     searchPosts() { return this.aiWork.some((w) => /strategy.*appears below after its first/.test(w.text)); },
     strategyId() { return this.query?.strategy ? +this.query.strategy : null; },
     strategy() { return this.question?.strategies.find((s) => s.id === this.strategyId) || null; },
@@ -248,15 +258,28 @@ export const QuestionsView = {
         <p v-if="!children.length" class="muted small">No sub-question yet.</p>
       </section>
 
-      <section class="q-section">
-        <header><h2>Proof strategies <span v-if="strategies.length" class="count">{{ strategies.length }}</span></h2><button class="btn sm" @click="newStrategy"><icon name="plus" :size="14"/> Strategy</button></header>
-        <ul v-if="aiWork.length" class="q-ai-work">
-          <li v-for="w in aiWork" :key="w.id" :class="{running: w.running, ended: w.ended, failed: w.status === 'failed'}"><icon :name="w.running ? 'bot' : w.ended ? (w.status === 'failed' ? 'x' : 'check') : 'clock'" :size="16"/>
+      <section v-if="aiWork.length" class="q-section">
+        <header><h2>{{ rTitle }} <span class="count" :title="rCounts.now + ' under way, ' + rCounts.ended + ' ended in the last 12 hours'">{{ rCounts.now ? rCounts.now + ' under way · ' : '' }}{{ rCounts.all }}</span></h2></header>
+        <div v-if="rTools" class="qf-tools">
+          <div class="seg small" role="group" aria-label="Under way or ended"><button v-for="o in rPhases" :key="o.k" :class="{on: rPhase === o.k}" :aria-pressed="rPhase === o.k" :disabled="!o.n && o.k !== 'all'" :title="o.k === 'now' ? 'Runs that work on this question now, wait for a limit, or wait for a client.' : o.k === 'ended' ? 'Runs that stopped in the last 12 hours, with why and their last steps. They leave the list 12 hours after they end.' : 'Every run of this question, under way first.'" @click="rPhase = o.k; rShown = 3">{{ o.label }} <b class="seg-n plain">{{ o.n }}</b></button></div>
+          <input v-model="rQuery" type="search" class="qf-search" placeholder="Search model, client, reason or step…" aria-label="Search the proof runs" @input="rShown = 3">
+        </div>
+        <ul v-if="rPage.length" class="q-ai-work">
+          <li v-for="w in rPage" :key="w.id" :class="{running: w.running, ended: w.ended, failed: w.status === 'failed'}"><icon :name="w.running ? 'bot' : w.ended ? (w.status === 'failed' ? 'x' : 'check') : 'clock'" :size="16"/>
             <div><a v-if="w.href" :href="link('ai', w.href)" title="Open this task on the AI page"><b>{{ w.head }}</b></a><b v-else>{{ w.head }}</b><template v-if="w.on"> on <math-text :text="w.on"/></template>
               <small :title="fullDate(w.at)">{{ w.who }} · {{ w.when || (w.running ? 'started' : 'asked') }} {{ timeAgo(w.at) }}</small>
               <p v-if="w.text">{{ w.text }}</p>
               <run-progress v-if="w.progress" :progress="w.progress" :status="w.status"/></div></li>
         </ul>
+        <p v-if="rTools && !rPage.length" class="muted small">No run matches. <button class="link-btn" @click="rPhase = 'all'; rQuery = ''">Show them all</button></p>
+        <div v-if="rTools && (rRows.length > rPage.length || rFiltered)" class="qf-more muted small">
+          <span>{{ rPage.length }} of {{ rRows.length }}<template v-if="rFiltered"> matching, {{ rCounts.all }} in all</template></span>
+          <button v-if="rRows.length > rPage.length" class="btn xs" title="Shows more runs below. It changes nothing." @click="rShown += 10">Show {{ Math.min(10, rRows.length - rPage.length) }} more</button>
+        </div>
+      </section>
+
+      <section class="q-section">
+        <header><h2>Proof strategies <span v-if="strategies.length" class="count">{{ strategies.length }}</span></h2><button class="btn sm" @click="newStrategy"><icon name="plus" :size="14"/> Strategy</button></header>
         <p v-if="!strategies.length" class="muted small">{{ searchPosts ? 'No strategy yet: the proof search above posts its own after its first round. You can describe an approach of yours too; its history is kept as it evolves.' : 'No strategy yet. Describe an approach, even a tentative one: its history is kept as it evolves.' }}</p>
         <div v-if="sTools" class="qf-tools">
           <div class="seg small" role="group" aria-label="Who wrote them"><button v-for="o in sOrigins" :key="o.k" :class="{on: sOrigin === o.k}" :aria-pressed="sOrigin === o.k" :disabled="!o.n && o.k !== 'all'" :title="o.k === 'ai' ? 'Strategies an AI wrote: a proof search posts its own, and follows the team’s without changing them.' : o.k === 'members' ? 'Strategies the members wrote.' : 'Every strategy of the question.'" @click="sOrigin = o.k; sShown = 8">{{ o.label }} <b class="seg-n plain">{{ o.n }}</b></button></div>
