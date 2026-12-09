@@ -145,3 +145,48 @@ print(json.dumps([a and a[0], oq.verifier_block("codex", "claude")]))`);
   assert.match(over, /^The verifier, ChatGPT: its session usage is at 92%, and your limit is 90%\.$/);
   assert.equal(under, null);
 });
+
+// Regression (9 December 2026): a worker cited Liu and Patey's Main Theorem 1.5 as a new fact (2044), worded differently, while fact
+// 1426 of the project already stated it with its proof; a consolidation pass merged them afterwards. cite_result now returns the close
+// facts instead of recording, and records only when the worker confirms with new: true.
+test('citing a result the project already states returns the existing fact instead of a duplicate', () => {
+  const [first, calls1, posts1, second, posts2, other] = python(`calls, posts = [], []
+oq.run_ai = lambda tool, prompt, schema, folder, model, web, timeout: (calls.append(tool), ({"verdict": "source_confirmed", "explanation": "ok"}, "gpt-6.1-sol", 1))[1]
+class Api:
+    def post(self, path, body): posts.append(path); return {"id": 99, "label": "F99"}
+box = object.__new__(oq.ProverToolbox)
+box.opts = type("O", (), {"verifier": "codex", "provider": "claude", "verifier_model": "gpt-6.1-sol", "verify_timeout": 60, "on_step": staticmethod(lambda t: None)})()
+box.api, box.round, box.notation, box.fallback_said, box.loaded = Api(), {"id": 7}, [], False, 1e18
+old = "Let $C$ be a set of non-arithmetic degree. For every $\\\\ell\\\\ge1$ and every coloring $f:\\\\mathbb N\\\\to\\\\ell$ of arithmetic degree, there is an infinite set $H\\\\subseteq\\\\mathbb N$ such that $FS(H)$ is $f$-monochromatic and $C\\\\not\\\\le_T H$."
+box.facts = {1426: {"id": 1426, "label": "T1", "title": "Hindman's theorem admits cone avoidance for non-arithmetic cones on arithmetic instances (Main Theorem 1.5)", "kind": "theorem", "status": "ai_checked", "usable": True, "statement": old},
+             1863: {"id": 1863, "label": "P2", "title": "Full-matches", "kind": "proposition", "status": "ai_checked", "usable": True, "statement": "Every computable coloring has a full-match computable from the double jump."}}
+box.refresh = lambda force=False: None
+ref = {"authors": "Liu, Patey", "title": "Hindman's theorem does not code the omega jump", "year": 2025}
+new = "Cone avoidance for HT: for a non-arithmetic $C$ and every arithmetic $f:\\\\mathbb N\\\\to\\\\ell$ there is an infinite $H$ with $FS(H)$ $f$-monochromatic and $C\\\\not\\\\le_T H$ (Main Theorem 1.5)."
+first = box.tool_cite_result("Liu-Patey Main Theorem 1.5", new, ref)
+c1, p1 = list(calls), list(posts)
+second = box.tool_cite_result("Liu-Patey Main Theorem 1.5", new, ref, new=True)
+other = box.tool_cite_result("Seetapun", "For every computable 2-coloring of pairs and every noncomputable C there is an infinite homogeneous set that does not compute C.", {"authors": "Seetapun", "year": 1995})
+print(json.dumps([first, c1, p1, second, list(posts), other.get("fact_id")]))`);
+  assert.equal(first.recorded, false);
+  assert.deepEqual(first.existing.map((f) => f.id), [1426], 'the existing fact, and not the unrelated one');
+  assert.match(first.advice, /depends_on/);
+  assert.deepEqual(calls1, [], 'no source check is spent on a duplicate');
+  assert.deepEqual(posts1, [], 'nothing is recorded');
+  assert.equal(second.fact_id, 99, 'with new: true, it is recorded');
+  assert.equal(posts2.length, 2);
+  assert.equal(other, 99, 'a different result is recorded at once');
+});
+
+// Asked on 9 December 2026: the lead now reads the strategies of the questions around its own, labelled with their question.
+test('the lead\'s problem shows the strategies of related questions, the workers\' does not', () => {
+  const [lead, worker] = python(`camp = {"id": 1, "project_id": 1, "team_strategies": [{"id": 4, "title": "Own", "status": "active", "body": "Own body."}],
+        "related_strategies": [{"id": 2, "title": "Full-matches for other notions of largeness", "status": "idea", "question_id": 3, "question": "Arithmetic solutions?", "question_status": "open", "relation": "parent question", "body": "Try largeness."}]}
+box = type("B", (), {"notation": [], "question": None, "role": "lead"})()
+lead = oq.prover_problem(camp, box, {})
+box.role = "worker"
+print(json.dumps([lead, oq.prover_problem(camp, box, {})]))`);
+  assert.match(lead, /## Strategies on related questions[\s\S]*Strategy 2 on the parent question 3 \(open: Arithmetic solutions\?\): Full-matches for other notions of largeness \(idea\)\n  Try largeness\./);
+  assert.match(lead, /## Strategies of the team[\s\S]*Strategy 4: Own/);
+  assert.doesNotMatch(worker, /Strategies on related questions/);
+});

@@ -128,6 +128,23 @@ test('the lead keeps a route board and records its audits as checkpoints', async
   assert.ok(s, 'the strategy of the question shows the board');
 });
 
+// Asked on 9 December 2026: question 12's lead never saw the strategy written on its parent question 3, nor those of sub-questions, which
+// may have tried the same routes. The campaign now gives the lead the strategies of its ancestors and sub-questions, apart from its own
+// question's, and none of an unrelated question.
+test('the lead reads the strategies of the parent, ancestor and sub-questions, not of unrelated questions', async () => {
+  const Q = async (title, parent_id) => (await app.call(ann, 'POST', `/api/projects/${pid}/questions`, { title, parent_id })).data.id;
+  const S = async (q, title) => (await app.call(ann, 'POST', `/api/questions/${q}/strategies`, { title, body_html: `<p>${title} body.</p>`, status: 'idea' })).data.id;
+  const root = await Q('Root question'); const parent = await Q('Parent question', root); const q = await Q('The question', parent);
+  const sub = await Q('A sub-question', q); const subsub = await Q('A sub-sub-question', sub); const sibling = await Q('A sibling', parent); const apart = await Q('Unrelated');
+  const ids = { root: await S(root, 'Root route'), parent: await S(parent, 'Parent route'), own: await S(q, 'Own route'), sub: await S(sub, 'Sub route'),
+    subsub: await S(subsub, 'Deep route'), sibling: await S(sibling, 'Sibling route'), apart: await S(apart, 'Apart route') };
+  const c = (await app.call(key, 'GET', `/api/prover/campaigns/${(await app.call(key, 'POST', `/api/projects/${pid}/prover/campaigns`, { question_id: q })).data.id}`)).data;
+  assert.deepEqual(c.team_strategies.map((x) => x.id), [ids.own], 'its own question\'s strategies stay the ones it may follow');
+  const rel = Object.fromEntries(c.related_strategies.map((x) => [x.id, [x.relation, x.question_id, x.body]]));
+  assert.deepEqual(rel, { [ids.root]: ['ancestor question', root, 'Root route body.'], [ids.parent]: ['parent question', parent, 'Parent route body.'],
+    [ids.sub]: ['sub-question', sub, 'Sub route body.'], [ids.subsub]: ['sub-question', subsub, 'Deep route body.'] }, 'not the sibling, not the unrelated question');
+});
+
 // Asked on 4 December 2026: a member's strategy showed nothing when a prover pursued it, and the prover's strategy did not say whose
 // approach it was developing. The lead now sees the team's strategies, a route names the one it develops, and both strategies show it.
 test('a route that develops a team strategy shows on both strategies, which the prover never changes', async () => {

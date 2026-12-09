@@ -1,7 +1,7 @@
 {
  "min_version": "1.0.0",
- "client_version": "1.26.18",
- "fingerprint": "1d70e48d17f122c8eaba0a3583673cb59d0c1c164b64921b95bd89aff3a3e480",
+ "client_version": "1.26.19",
+ "fingerprint": "08839c14df8dbfccc7d820acc8549a076b3eec657ccbf66df63e1e8bce48d07d",
  "routes": [
   "GET /api/ai/procedures AiTaskController::procedures",
   "GET /api/audit/traces AuditController::traces",
@@ -587,8 +587,9 @@
   "ProverController::list": "18cf6aee0b859f4bd5ac095b55ff00a03b4555ffc9ca64cf3157b4ffe7ff0b26",
   "ProverController::note": "a5a29d9151e39aa3b9ae4d74ff4e5dc09e7c649510b73775ba72068e2bde7aa0",
   "ProverController::notes": "a9c47b10baa28d2f60c1ef33776f5958345bf2814b0b603b53247b7eadbbe7c0",
-  "ProverController::present": "9d712d7a3529531e0cd1f315f9b1f922acd6cfe7daf4b81df7accbec36156a6a",
+  "ProverController::present": "a24ba3f96495674b913ae5d242a20c8d3f5c3cfa5c064f5677719d1ec674d87f",
   "ProverController::rejected": "2744eaea76d2a11c4a6053cf2f6802af5408129df4352218c816a962c6cb43c5",
+  "ProverController::relatedStrategies": "f37438c33e3e45125d2bdb5039807006c345e205bab5d6d5801f3c5a1fb2faf6",
   "ProverController::round": "9e1b08ee70076d93e6a1f03824aa253e2d440236c7aa82fbc763497d3c42dfc7",
   "ProverController::routes": "fe606ad94b28e2cf391996c49e46ce66f5292058bd439ef7e74f5ea268c4bcd2",
   "ProverController::show": "6ca0f97ec81a020d5677f416d99bba391199350825b904bed5d1e74d090dad6f",
@@ -2857,6 +2858,17 @@
     "ConsolidationController::apply",
     "FactController::createCited",
     "+FactController::sameCited"
+   ]
+  },
+  {
+   "date": "2026-12-09",
+   "decision": "compatible",
+   "client_version": "1.26.19",
+   "min_version": "1.0.0",
+   "note": "campaigns add related_strategies; older clients ignore the new field",
+   "changed": [
+    "ProverController::present",
+    "+ProverController::relatedStrategies"
    ]
   }
  ]

@@ -399,6 +399,40 @@ final class ProverController
         return array_map(fn($x) => ['id' => (int)$x['id'], 'title' => $x['title'], 'status' => $x['status'], 'body' => mb_substr(Sanitizer::toText((string)$x['body_html']), 0, 4000)], $rows);
     }
 
+    /**
+     * The strategies written on the questions around the campaign's question: its parent and further ancestors, and its sub-questions at
+     * every depth, prover strategies included. The lead reads them so as not to repeat what was tried there; it follows only those of
+     * its own question. Asked on 9 December 2026: question 12's lead never saw the strategy on its parent question 3.
+     */
+    private static function relatedStrategies(array $c): array
+    {
+        $qid = (int)$c['question_id'];
+        if (!$qid) return [];
+        $related = [];
+        $cur = Db::one('SELECT parent_id FROM open_questions WHERE id = ?', [$qid]);
+        for ($i = 0, $up = (int)($cur['parent_id'] ?? 0); $up && $i < 10 && !isset($related[$up]); $i++) {
+            $q = Db::one('SELECT id, parent_id FROM open_questions WHERE id = ? AND deleted_at IS NULL', [$up]);
+            if (!$q) break;
+            $related[$up] = $i === 0 ? 'parent question' : 'ancestor question';
+            $up = (int)$q['parent_id'];
+        }
+        for ($level = [$qid], $i = 0; $level && $i < 10; $i++) {
+            $marks = implode(',', array_fill(0, count($level), '?'));
+            $level = array_map(fn($x) => (int)$x['id'], Db::all("SELECT id FROM open_questions WHERE parent_id IN ($marks) AND deleted_at IS NULL", $level));
+            $level = array_values(array_filter($level, fn($id) => !isset($related[$id]) && $id !== $qid));
+            foreach ($level as $id) $related[$id] = 'sub-question';
+        }
+        if (!$related) return [];
+        $marks = implode(',', array_fill(0, count($related), '?'));
+        $rows = Db::all("SELECT s.id, s.title, s.status, s.question_id, q.title AS question_title, q.status AS question_status, v.body_html
+                         FROM proof_strategies s JOIN open_questions q ON q.id = s.question_id
+                         JOIN strategy_revisions v ON v.strategy_id = s.id AND v.revision_no = s.current_revision
+                         WHERE s.question_id IN ($marks) AND s.deleted_at IS NULL ORDER BY s.id DESC LIMIT 12", array_keys($related));
+        return array_map(fn($x) => ['id' => (int)$x['id'], 'title' => $x['title'], 'status' => $x['status'], 'question_id' => (int)$x['question_id'],
+            'question' => $x['question_title'], 'question_status' => $x['question_status'], 'relation' => $related[(int)$x['question_id']],
+            'body' => mb_substr(Sanitizer::toText((string)$x['body_html']), 0, 2500)], array_reverse($rows));
+    }
+
     private static function guidance(array $c): array
     {
         return json_decode((string)$c['guidance_json'], true) ?: [];
@@ -412,7 +446,7 @@ final class ProverController
             'status' => $c['status'], 'lead_mode' => $c['lead_mode'] ?? 'periodic', 'strategy_id' => $c['strategy_id'] ? (int)$c['strategy_id'] : null, 'lead_at' => $c['lead_at'], 'created_at' => $c['created_at'],
             'guidance' => $g ?: null, 'checkpoint' => $cp = self::checkpoint((int)$c['id']), 'checkpoints' => (int)Db::value('SELECT COUNT(*) FROM prover_checkpoints WHERE campaign_id = ?', [$c['id']]),
             // The macro audit is due when no checkpoint is recorded since the lead started, or the latest is four hours old.
-            'audit_due' => $g !== [] && (!$cp || strtotime((string)$cp['at']) < time() - self::AUDIT_EVERY), 'team_strategies' => self::teamStrategies($c), 'rounds' => (int)$stats['rounds'], 'running' => (int)$stats['running'], 'seconds' => (int)$stats['seconds'], 'facts' => (int)$stats['facts'], 'rejected' => (int)$stats['rejected']];
+            'audit_due' => $g !== [] && (!$cp || strtotime((string)$cp['at']) < time() - self::AUDIT_EVERY), 'team_strategies' => self::teamStrategies($c), 'related_strategies' => self::relatedStrategies($c), 'rounds' => (int)$stats['rounds'], 'running' => (int)$stats['running'], 'seconds' => (int)$stats['seconds'], 'facts' => (int)$stats['facts'], 'rejected' => (int)$stats['rejected']];
     }
 
     private static function ints(array $row, array $keys): array

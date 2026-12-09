@@ -58,7 +58,7 @@ import webbrowser
 import zipfile
 import zlib
 
-VERSION = "1.26.18"
+VERSION = "1.26.19"
 # The oldest desktop app this engine runs in. Raise it, with the app's version, only when the app itself must change (main.js,
 # engine.js, or a module the packaged build lacks): its users then get the full installer instead of an engine update.
 MIN_SHELL_VERSION = "1.26.0"
@@ -5885,8 +5885,9 @@ It is a complete, fresh record, never a delta, and it cannot be changed later. O
 
 PROVER_LEAD = """You are the lead of the project's prover: you own the strategy and give the workers their lanes; you never create facts.
 Read lead.json: the problem, your previous guidance and route board, the latest checkpoint and whether an audit is due, the notes of the
-workers (findings, dead ends, verification outcomes), the usable facts, the activity of each lane and the strategies the team wrote on the
-question ("team_strategies", which you may follow but never change). Step back from the local threads and
+workers (findings, dead ends, verification outcomes), the usable facts, the activity of each lane, the strategies the team wrote on the
+question ("team_strategies", which you may follow but never change) and those written on its parent, ancestor and sub-questions
+("related_strategies": read them so as not to repeat a dead route, and reuse what worked). Step back from the local threads and
 control the whole search:
 1. Update the route board: every credible approach, parked and dead ones included, graded as below.
 2. Write "summary": the mathematical verdict in a few sentences. "elaboration": the state, citing fact ids for what is established and
@@ -5965,10 +5966,11 @@ PROVER_TOOLS = [
      "inputSchema": {"type": "object", "properties": {"id": {"type": "integer"}}, "required": ["id"]}},
     {"name": "guidance_read", "description": "The lead's current guidance and your lane: read it again after each submission and at least every 20 minutes.",
      "inputSchema": {"type": "object", "properties": {}}},
-    {"name": "cite_result", "description": "Record a result of the literature: its complete statement and its reference (authors, title, year, arxiv or doi, cited_for). It is checked against its source at once; you may cite it unless the source states something else.",
+    {"name": "cite_result", "description": "Record a result of the literature: its complete statement and its reference (authors, title, year, arxiv or doi, cited_for). Search the facts first: the project may already state it. When facts close to it exist, they are returned instead, and nothing is recorded unless you call again with new set to true. It is checked against its source at once; you may cite it unless the source states something else.",
      "inputSchema": {"type": "object", "properties": {"title": {"type": "string"}, "statement": {"type": "string"},
                      "reference": {"type": "object", "properties": {"authors": {"type": "string"}, "title": {"type": "string"}, "year": {"type": "integer"}, "arxiv": {"type": "string"}, "doi": {"type": "string"}, "cited_for": {"type": "string"}}},
-                     "quote": {"type": "string"}}, "required": ["title", "statement", "reference"]}},
+                     "quote": {"type": "string"}, "new": {"type": "boolean", "description": "true only after the facts returned as close were read and none states this result"}},
+                     "required": ["title", "statement", "reference"]}},
     {"name": "state", "description": "What changed since your last call: new notes (findings, dead ends, rejected proofs), new facts, the rounds running on each lane, the current guidance, and the minutes left in your session.",
      "inputSchema": {"type": "object", "properties": {}}},
     {"name": "set_guidance", "description": "Replaces the guidance of the campaign, which workers read: summary, elaboration, guidance, 1 to 8 lanes (each with a title and a task), the route board (routes; leave it out to keep the current one) and, when an audit is due or the picture changed, a checkpoint with write true. Set stop to true only when the goal is established or nothing credible is left.",
@@ -6012,6 +6014,26 @@ def proof_precheck(statement, proof):
     if re.sub(r"[^\w\s]", "", pr.lower()).strip() in VACUOUS_PROOFS:
         return "The proof only says that the result is obvious: write the argument out in full."
     return None
+
+
+STATEMENT_STOP = set("the and for every there with that such then this which are its any all has have not one let be is of in to an by on as or if it we "
+                     "set sets".split())
+
+
+def statement_words(text):
+    return {w for w in re.findall(r"\\[a-z]+|[a-z0-9]+", str(text or "").lower()) if w not in STATEMENT_STOP and len(w) > 1}
+
+
+def close_statements(facts, statement, limit=3, share=0.7):
+    """The facts whose title and statement contain most of the words of a statement: candidates for the same result, worded differently.
+    On 9 December 2026 a worker cited Liu and Patey's Main Theorem 1.5 as a new fact (2044) while fact 1426 already stated it with its
+    proof; a consolidation pass merged them afterwards. On that project the paraphrase shares 88% of its words with 1426 and at most 53%
+    with any other fact."""
+    words = statement_words(statement)
+    if len(words) < 4:
+        return []
+    scored = sorted(((len(words & statement_words(f"{f.get('title') or ''} {f.get('statement') or ''}")) / len(words), f) for f in facts), key=lambda x: -x[0])
+    return [f for score, f in scored[:limit] if score >= share]
 
 
 def ranked(rows, query, text, limit):
@@ -6218,7 +6240,13 @@ class ProverToolbox:
         self.refresh(force=True)
         return {"accepted": ok, "usable": (self.facts.get(f["id"]) or {}).get("usable", False), "repair_hints": None if ok else answer.get("repair_hints")}
 
-    def tool_cite_result(self, title, statement, reference, quote=""):
+    def tool_cite_result(self, title, statement, reference, quote="", new=False):
+        self.refresh()
+        same = [] if new else close_statements(list(self.facts.values()), f"{title} {statement}")
+        if same:
+            return {"recorded": False, "existing": [{**self.brief(f), "statement": f["statement"]} for f in same],
+                    "advice": "These facts of the project already state results close to this one. If one of them says the same thing, use its id in "
+                              "depends_on instead of citing it again. Only if none does, call cite_result again with new set to true."}
         with ai_folder("oq-cite-") as tmp:
             folder = pathlib.Path(os.path.realpath(tmp))
             (folder / "cite.json").write_text(json.dumps({"statement": statement, "reference": reference, "quote": quote}, ensure_ascii=False, indent=1), encoding="utf-8")
@@ -6323,13 +6351,21 @@ def worker_command(provider, gateway, workdir, model, web, role="worker"):
     return out + (["-"] if provider == "codex" else [])
 
 
-def team_strategies_text(strategies):
-    """The strategies the members wrote on the question, for the lead: it may follow them, never change them."""
-    if not strategies:
-        return ""
-    rows = [f"- Strategy {x['id']}: {x['title']} ({x['status']})" + (f"\n  {(x.get('body') or '')[:1500]}" if x.get("body") else "") for x in strategies]
-    return ("## Strategies of the team\n\nThe approaches the members wrote on the question. A route that develops one has origin \"team\" "
-            "and that strategy's id in \"strategy\". You read them; you never change them.\n\n" + "\n".join(rows))
+def team_strategies_text(strategies, related=None):
+    """The strategies the members wrote on the question, for the lead: it may follow them, never change them. Then those of the questions
+    around it (parent, ancestors, sub-questions), which it reads so as not to repeat what was tried there (asked on 9 December 2026)."""
+    out = []
+    if strategies:
+        rows = [f"- Strategy {x['id']}: {x['title']} ({x['status']})" + (f"\n  {(x.get('body') or '')[:1500]}" if x.get("body") else "") for x in strategies]
+        out.append("## Strategies of the team\n\nThe approaches the members wrote on the question. A route that develops one has origin \"team\" "
+                   "and that strategy's id in \"strategy\". You read them; you never change them.\n\n" + "\n".join(rows))
+    if related:
+        rows = [f"- Strategy {x['id']} on the {x.get('relation') or 'related question'} {x.get('question_id')} ({x.get('question_status') or 'open'}: "
+                f"{x.get('question') or ''}): {x['title']} ({x['status']})" + (f"\n  {(x.get('body') or '')[:1200]}" if x.get("body") else "") for x in related]
+        out.append("## Strategies on related questions\n\nWhat was tried on the questions above and below this one, by the members or by other proof "
+                   "searches. Use them to avoid repeating a dead route and to reuse what worked; a route drawn from one has origin \"team\" "
+                   "(or \"lead\") with \"strategy\" null and names the question in its mechanism. You never change them.\n\n" + "\n".join(rows))
+    return "\n\n".join(out)
 
 
 def prover_problem(campaign, toolbox, round_):
@@ -6339,7 +6375,7 @@ def prover_problem(campaign, toolbox, round_):
              f"Question: {toolbox.question}" if getattr(toolbox, "question", None) else "",
              danus_notation(toolbox.notation and [{"symbol": e["symbol"], "meaning": e["meaning"], "note": e.get("note")} for e in toolbox.notation]),
              f"## The lead's guidance\n\n{g.get('summary') or ''}\n\n{g.get('guidance') or ''}" if g else "## The lead's guidance\n\nNone yet: start from the problem.",
-             team_strategies_text(campaign.get("team_strategies")) if getattr(toolbox, "role", "") == "lead" else "",
+             team_strategies_text(campaign.get("team_strategies"), campaign.get("related_strategies")) if getattr(toolbox, "role", "") == "lead" else "",
              f"## Your lane: {lane['title']}\n\n{lane['task']}" if lane else "## Your lane\n\nFree: choose the most useful open direction."]
     return "\n\n".join(x for x in parts if x)
 
@@ -6363,7 +6399,8 @@ def prover_round(api, campaign, round_, opts):
             stats = api.get(f"/api/prover/campaigns/{campaign['id']}").get("recent_rounds") or []
             (workdir / "lead.json").write_text(json.dumps({"problem": prover_problem(campaign, box, {}), "previous": campaign.get("guidance"),
                                                            "checkpoint": campaign.get("checkpoint"), "audit_due": campaign.get("audit_due", False), "notes": box.notes[-300:],
-                                                           "usable_facts": usable, "rounds": stats[:60], "team_strategies": campaign.get("team_strategies") or []},
+                                                           "usable_facts": usable, "rounds": stats[:60], "team_strategies": campaign.get("team_strategies") or [],
+                                                           "related_strategies": campaign.get("related_strategies") or []},
                                                           ensure_ascii=False, indent=1), encoding="utf-8")
             prompt = f"{SAFETY}\n\n" + PROVER_LEAD.format(lanes=max(1, opts.workers * 2), rules=PROVER_RULES, strategy=PROVER_STRATEGY) + "\n\nRead lead.json in the current folder to begin."
             answer, model, seconds = run_ai(opts.provider, prompt, PROVER_SCHEMAS["lead"], workdir, opts.model, True, opts.round_seconds)

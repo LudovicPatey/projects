@@ -38,6 +38,10 @@ and fact graph and redesigns the main agent. Its first improvements are adapted 
   route's status, and the team's strategy shows that the prover follows it. The prover never edits a team strategy. Danus does the
   same: the team's strategies enter its memory as "team strategy N", the agents link their state to the ones they develop
   (`links={"team_strategies": [N]}`, or by that name), and the shared "Proof search with Danus" follows them.
+- **Strategies of related questions.** The native lead also reads the strategies of the question's parent and further ancestors and of
+  its sub-questions at any depth, prover strategies included (`related_strategies`, each with its question and relation, at most 12),
+  so as not to repeat a route tried there. It follows only those of its own question: a route drawn from a related one names its
+  question in its mechanism, with `strategy` null. Siblings and unrelated questions are left out.
 - **Rules of the lead**, from Pharos's main-agent skills: materially different routes; a probe before a standing allocation;
   progress judged by new understanding, a genuinely simpler remaining problem or a key lemma reduced, not by the number of facts;
   a route abandoned only after a counterexample that resists repair or no movement on its central problem; lanes favour genuine
@@ -81,7 +85,7 @@ and fact graph and redesigns the main agent. Its first improvements are adapted 
 | `note_add(kind, claim, evidence)` | Shares a finding |
 | `fact_submit(title, kind, statement, proof, depends_on, glossary)` | Refuses an empty proof; otherwise runs the verifier; accepted, the fact is created on the platform with its review |
 | `fact_verify(id)` | Runs the verifier on an existing fact that is not usable yet; its verdict becomes a review |
-| `cite_result(title, statement, reference, quote)` | Records a result of the literature as a cited result, and checks it against its source |
+| `cite_result(title, statement, reference, quote, new)` | Records a result of the literature as a cited result, and checks it against its source. When facts of the project already state something close (`close_statements`: 70% of its words), it returns them and records nothing, unless the worker calls again with `new: true` |
 
 The client holds the platform key. The tools run in a separate process launched by the AI tool, which reaches the client
 through a local address with a one-round token, limited to this round's campaign.
