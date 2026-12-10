@@ -38,6 +38,53 @@ test('"Automatic" names the model it stands for, for Claude and for ChatGPT', ()
   assert.equal(autoLabel('codex', 'extract'), 'Automatic · your ChatGPT default');
 });
 
+// Asked on 10 December 2026: the Work page named Claude models only "Fable", "Opus"..., aliases that follow each release, so a member
+// could not tell which version runs. Each family now names the version its alias runs now. Fixed versions are not offered, since one
+// would stay behind when a newer one comes out (asked the same day); one saved earlier is named, and marked when it is older.
+const loadClient = async (prefs, code) => {
+  const { spawnSync } = await import('node:child_process');
+  const os = await import('node:os'); const path = await import('node:path');
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'oq-versions-'));
+  fs.writeFileSync(path.join(home, 'prefs.json'), JSON.stringify(prefs));
+  const r = spawnSync('python3', ['-c', `import importlib.util, json, sys
+spec = importlib.util.spec_from_file_location("oq", "client/oq.py"); oq = importlib.util.module_from_spec(spec); spec.loader.exec_module(oq)
+oq.codex_models = lambda wait=False: [{"id": "gpt-6.2-astra", "label": "GPT-6.2-Astra", "default": True}, {"id": "gpt-6.1-sol", "label": "GPT-6.1-Sol", "default": False}]
+${code}`], { encoding: 'utf8', env: { ...process.env, OQ_CONFIG_DIR: home, HOME: home } });
+  fs.rmSync(home, { recursive: true, force: true });
+  assert.equal(r.status, 0, r.stderr);
+  return JSON.parse(r.stdout);
+};
+
+test('Claude models name the version each alias runs now, and an older fixed version says so', async () => {
+  const old = Date.now() / 1000 - 5 * 86400; // an alias seen days ago still names its version
+  const prefs = { model_aliases: { fable: { id: 'claude-fable-5-3', at: old } }, models: { claude: { consolidate: 'claude-opus-5', review: 'claude-fable-5-3' } } };
+  const m = await loadClient(prefs, 'print(json.dumps(oq.models_public()))');
+  const list = m.suggest.claude;
+  assert.deepEqual(list.map((x) => [x.id, x.label]), [['auto', 'Automatic'], ['fable', 'Fable, newest (now 5.3)'], ['opus', 'Opus, newest (now 5.5)'],
+    ['sonnet', 'Sonnet, newest (now 5.5)'], ['haiku', 'Haiku, newest (now 5.5)']], 'no fixed version is offered');
+  assert.deepEqual(m.names, { 'claude-opus-5': 'Opus 5, an older version (newest: 5.5)', 'claude-fable-5-3': 'Fable 5.3, this version only' });
+  const S = { models: { ...m, auto: { claude: { review: 'opus' }, codex: {} }, codex_auto: null, danus_tool: 'claude' } };
+  assert.equal(labels(S)('claude', 'review'), 'Automatic · Opus 5.5');
+  const pick = new Function('S', 'MO', 'e', `${grab('toolName')}\n${grab('short')}\n${grab('autoLabel')}\n${grab('optsHtml')}\n${grab('pickModel')}\nreturn pickModel;`)(S, {}, (x) => String(x));
+  const html = pick('consolidate', 'claude-opus-5', list, 'claude', false);
+  assert.match(html, /<option value="claude-opus-5" selected>Opus 5, an older version \(newest: 5\.5\)<\/option><option value="__other" >Other model…<\/option><\/select>$/);
+  assert.match(html, /<option value="opus" >Opus, newest \(now 5\.5\)<\/option>/);
+});
+
+// Asked on 10 December 2026: Prove new facts warns when the proof search is set to a model weaker than the strongest, with a link to
+// the setting.
+test('Prove new facts warns when the proof search does not use the strongest model, and links to the setting', async () => {
+  const cases = await loadClient({ model_aliases: { fable: { id: 'claude-fable-5-2', at: Date.now() / 1000 } } }, `print(json.dumps([oq.prover_weaker("claude", x) for x in ("opus", "fable", "auto", "", "claude-fable-5-2", "claude-fable-5-1", "claude-sonnet-5-5")] + [oq.prover_weaker("codex", x) for x in ("gpt-6.1-sol", "gpt-6.2-astra")]))`);
+  assert.deepEqual(cases, [['Opus 5.5', 'Fable 5.2'], null, null, null, null, ['Fable 5.1', 'Fable 5.2'], ['Sonnet 5.5', 'Fable 5.2'], ['GPT-6.1-Sol', 'GPT-6.2-Astra'], null]);
+  const note = new Function('S', 'e', `${grab('weakerNote')}\nreturn weakerNote();`);
+  assert.equal(note({ models: { danus_weaker: null } }, String), '');
+  const html = note({ models: { danus_weaker: ['Opus 5.5', 'Fable 5.2'] } }, String);
+  assert.match(html, /Proof searches use <b>Opus 5\.5<\/b>, not the strongest model, <b>Fable 5\.2<\/b>: they find fewer proofs\./);
+  assert.match(html, /<button class=btn data-go=work data-focus=danus>Change the model<\/button>/);
+  assert.match(source, /\$\{weakerNote\(\)\}\$\{runStatus\(r\)\}/, 'on the Prove new facts page');
+  assert.match(source, /if\(b\.dataset\.focus\)\{MP=S\.models\.danus_tool;render\(\);const f=document\.querySelector\('\[data-msel='\+b\.dataset\.focus\+'\]'\)/, 'the link opens the Work page at the proof search model');
+});
+
 test('each tab offers its own AI’s models, and Proof search only under the AI it runs on', () => {
   assert.match(source, /workRow=\(k,l,d,p\)=>.*pickModel\(k,mv\(p,k\),S\.models\.suggest\[p\]/, 'work rows: the tab’s list');
   assert.match(source, /x\.runnable\?pickModel\(x\.id,mv\(p,x\.id\),S\.models\.suggest\[p\]/, 'platform procedures: the tab’s list');

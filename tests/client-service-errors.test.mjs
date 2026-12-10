@@ -86,3 +86,16 @@ print(json.dumps([oq.codex_error(sys.argv[2], sys.argv[3]), oq.codex_error("", s
   assert.equal(event, "The 'gpt-6.2-sol' model is not supported when using Codex with a ChatGPT account. model_not_found");
   assert.match(logs, /failed to refresh available models/, 'with nothing else, the log lines are what there is');
 });
+
+// Regression (10 December 2026): Claude Code says "[claude-code:unrecognized_model]" for a model it does not know, such as a fixed
+// version Anthropic retired. That text was not read as a refused model, so the task failed without saying to choose another model.
+test('a Claude model that Claude Code does not recognize is a refused model, named in the message', () => {
+  const out = execFileSync('python3', ['-c', `import importlib.util
+spec = importlib.util.spec_from_file_location("oq", ${JSON.stringify(CLIENT)}); oq = importlib.util.module_from_spec(spec); spec.loader.exec_module(oq)
+try:
+    oq.check_service_text('[claude-code:unrecognized_model] {"model":"claude-fable-5","query_source":"sdk"}', "claude", "claude-fable-5")
+    print("not refused")
+except oq.LimitReached as e:
+    print(e)`], { encoding: 'utf8', env: { ...process.env, HOME: tmp, OQ_CONFIG_DIR: tmp } });
+  assert.equal(out.trim(), "Claude cannot use the model claude-fable-5 with this account: choose another model in the client's settings.");
+});
