@@ -58,7 +58,7 @@ import webbrowser
 import zipfile
 import zlib
 
-VERSION = "1.26.21"
+VERSION = "1.26.22"
 # The oldest desktop app this engine runs in. Raise it, with the app's version, only when the app itself must change (main.js,
 # engine.js, or a module the packaged build lacks): its users then get the full installer instead of an engine update.
 MIN_SHELL_VERSION = "1.26.0"
@@ -471,7 +471,8 @@ def codex_default_model():
 # ----- which model does which work -----
 
 # Aliases follow each new Claude release. Codex uses the model configured in the user's Codex.
-MODEL_AUTO = {"claude": {"extract": "sonnet", "ask": "sonnet", "bib": "sonnet", "derive": "opus", "review": "opus", "lean": "opus", "notation": "opus", "consolidate": "opus"}, "codex": {}}
+# Extraction and references on Opus (asked on 11 December 2026): they decide what enters the project's facts and bibliography.
+MODEL_AUTO = {"claude": {"extract": "opus", "ask": "sonnet", "bib": "opus", "derive": "opus", "review": "opus", "lean": "opus", "notation": "opus", "consolidate": "opus"}, "codex": {}}
 MODEL_ALIASES = ("fable", "opus", "sonnet", "haiku")
 MODEL_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,79}")
 ALIAS_MEMORY_SECONDS = 86400

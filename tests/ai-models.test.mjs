@@ -118,7 +118,9 @@ test('the progress display handles an empty bibliography', () => {
 test('the client resolves its choices, refuses bad names, and forgets old aliases', () => {
   const env = { HOME: tmp, OQ_CONFIG_DIR: path.join(tmp, 'config') };
   python(env, `
-assert oq.chosen_model("claude", "extract") == "sonnet" and oq.chosen_model("claude", "derive") == "opus" and oq.chosen_model("codex", "extract") is None
+# Extraction and references default to Opus (asked on 11 December 2026), questions to Sonnet.
+assert oq.chosen_model("claude", "extract") == "opus" and oq.chosen_model("claude", "bib") == "opus" and oq.chosen_model("claude", "ask") == "sonnet"
+assert oq.chosen_model("claude", "derive") == "opus" and oq.chosen_model("codex", "extract") is None
 oq.save_models("claude", {"extract": "claude-opus-5-5", "ask": "auto"})
 assert oq.chosen_model("claude", "extract") == "claude-opus-5-5" and oq.chosen_model("claude", "ask") == "sonnet"
 for bad in ("--dangerous", "a b", "x" * 90):
