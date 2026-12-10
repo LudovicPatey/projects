@@ -127,7 +127,9 @@ platform's view of the run are the same:
   refused; a round whose every tool call fails is now recorded as failed, with the reason. A Codex round's summary is its last
   agent message.
 - Limits: the run's own running time, the session and weekly stops, working hours and the AI's own limit messages. The daily caps of
-  background work (tasks, computing minutes, tokens) and the longest task do not apply to a proof search.
+  background work (tasks, computing minutes, tokens) and the longest task do not apply to a proof search. A limit of one Claude model
+  ("You've hit your Fable limit · resets Dec 15 at 3am") holds that family only (`Ledger.model_holds`, `check_model_hold`): a run on it
+  waits until the date given (`danus_block`), or stops as set, and Claude's other models keep working; no call is spent on a held model.
 - **Stop now** records the rounds it interrupts as stopped, not failed. So does the AI's usage limit: a round it cuts is finished
   with "Stopped at a usage limit" and keeps the facts and notes it added.
 - The verifier is the other company's AI when both are signed in. When it is held (its own limit, or the session and weekly caps

@@ -58,7 +58,7 @@ import webbrowser
 import zipfile
 import zlib
 
-VERSION = "1.26.20"
+VERSION = "1.26.21"
 # The oldest desktop app this engine runs in. Raise it, with the app's version, only when the app itself must change (main.js,
 # engine.js, or a module the packaged build lacks): its users then get the full installer instead of an engine update.
 MIN_SHELL_VERSION = "1.26.0"
@@ -1677,6 +1677,7 @@ def checked_run(provider, prompt, schema, workdir, model, web, timeout, path, ch
 
 
 def run_ai_once(provider, prompt, schema, workdir, model, web, timeout):
+    check_model_hold(provider, model)
     schema_path, out_path = workdir / ".schema.json", workdir / ".answer.json"
     schema_path.write_text(json.dumps(schema), encoding="utf-8")
     cmd = provider_command(provider, schema_path, schema, out_path, workdir, model, web)
@@ -2414,6 +2415,17 @@ def work_once(api, opts, name, stop=None):
     for x in extra:
         if x.get("independent") and x["id"] in kinds:
             models[x["id"]] = review_models(opts)
+    # A model at its own limit (one family of Claude's): the kinds set to it wait, and the review lists leave it out, while the
+    # AI's other models keep working.
+    holds = {m: model_hold(tool_of(m), m) for v in models.values() for m in (v if isinstance(v, list) else [v]) if m}
+    models = {k: ([m for m in v if not holds.get(m)] if isinstance(v, list) else v) for k, v in models.items()}
+    waiting = [k for k in kinds if (isinstance(models.get(k), list) and not models[k]) or (isinstance(models.get(k), str) and holds.get(models[k]))]
+    if waiting:
+        kinds = [k for k in kinds if k not in waiting]
+        if not kinds:
+            h = next(h for h in holds.values() if h)
+            opts.hold = (h.get("reason") or "This model's limit is reached.", float(h["until"]))
+            return False
     if other:
         alone = {"review"} | {x["id"] for x in extra if x.get("independent")}
         models = {k: [m for m in v if tool_of(m) == other] for k, v in models.items() if k in alone and isinstance(v, list)}
@@ -2451,6 +2463,13 @@ def work_once(api, opts, name, stop=None):
         safe_release(api, url, task)
     except LimitReached as e:
         tool = e.tool or (tool_of(task.get("ai_model") or "") if task.get("ai_model") else opts.provider)
+        if getattr(e, "family", None):
+            # One model's own limit: its family waits, the AI's other models go on (the kinds set to it are left aside meanwhile).
+            hold_limit(e, tool)
+            say(f"          {e}")
+            outcome, summary = "released", f"On hold: {e}"
+            safe_release(api, url, task)
+            return True
         Ledger().block(str(e), e.until, tool)
         opts.__dict__.setdefault("tool_hold", {})[tool] = e.until or time.time() + 1800
         # The other AI's limit leaves the main one at work: only the main AI's limit puts the client on hold.
@@ -2898,11 +2917,13 @@ DEFAULT_LIMITS = {
 
 
 class LimitReached(Exception):
-    """An AI reached its limit. `tool` is that AI, once known: its limit holds it alone."""
-    def __init__(self, message, until=None, tool=None):
+    """An AI reached its limit. `tool` is that AI, once known: its limit holds it alone. `family`, when the limit is one model's own,
+    such as "You've hit your Fable limit": that family alone is held, and the AI's other models keep working."""
+    def __init__(self, message, until=None, tool=None, family=None):
         super().__init__(message)
         self.until = until
         self.tool = tool
+        self.family = family
 
 
 class ToolBusy(LimitReached):
@@ -3044,6 +3065,9 @@ class Ledger:
         for k in ("blocked_until", "blocked_reason", "blocked_tool"):
             d.pop(k, None)
         d["holds"] = {t: h for t, h in holds.items() if float(h.get("until") or 0) > time.time()}
+        # One model's own limit ("tool:family"): on 10 December 2026 "You've hit your Fable limit · resets Dec 15 at 3am" held all
+        # of Claude, though Opus and Sonnet still worked.
+        d["model_holds"] = {k: h for k, h in (d.get("model_holds") or {}).items() if isinstance(h, dict) and float(h.get("until") or 0) > time.time()}
         return d
 
     def write(self, d):
@@ -3060,12 +3084,19 @@ class Ledger:
             d["tokens"] += int(tokens or 0)
             self.write(d)
 
-    def block(self, reason, until, tool):
-        """Holds one AI until its limit resets. The AI is required: no limit of one AI holds the other."""
+    def block(self, reason, until, tool, family=None):
+        """Holds one AI until its limit resets, or only one family of its models when the limit is that family's own. The AI is
+        required: no limit of one AI holds the other."""
         if tool not in ("claude", "codex"):
             raise ValueError(f"unknown AI {tool!r}")
         with self.lock:
             d = self.read()
+            if family:
+                key = f"{tool}:{family}"
+                if float((d["model_holds"].get(key) or {}).get("until") or 0) < float(until or 0):
+                    d["model_holds"][key] = {"until": until, "reason": reason}
+                    self.write(d)
+                return
             # A limit of the API key, reached while the subscription was on hold, does not shorten the subscription's hold.
             if float((d["holds"].get(tool) or {}).get("until") or 0) > float(until or 0):
                 return
@@ -3079,16 +3110,53 @@ class Ledger:
             self.write(d)
 
 
+def model_family(tool, model):
+    """The family of a Claude model, whose own limit can hold it alone: "fable" for fable or claude-fable-5-2. None otherwise."""
+    m = str(model or "").lower()
+    if tool != "claude" or not m:
+        return None
+    if m in MODEL_ALIASES:
+        return m
+    hit = re.fullmatch(r"claude-([a-z]+)-\d.*", m)
+    return hit.group(1) if hit else None
+
+
+def model_hold(tool, model):
+    """The hold of this model's family, {"until", "reason"}, or None."""
+    family = model_family(tool, model)
+    return (Ledger().read()["model_holds"].get(f"{tool}:{family}") or None) if family else None
+
+
+def check_model_hold(tool, model):
+    """Raises the family's limit before calling a model held by it: no call is spent to learn it again."""
+    h = model_hold(tool, model)
+    if h:
+        raise LimitReached(h.get("reason") or "This model's limit is reached.", float(h["until"]), tool, model_family(tool, model))
+
+
+def hold_limit(e, tool):
+    """Records a limit: the model family's own when the AI said so, else the whole AI's."""
+    Ledger().block(str(e), e.until or time.time() + 1800, tool, getattr(e, "family", None))
+
+
 def next_clock(text, now):
-    """The reset time printed by Claude, such as "resets 3:45pm" or "resets Mon 12:00am"."""
-    m = re.search(r"resets\s+(?:(mon|tue|wed|thu|fri|sat|sun)\w*\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)", text, re.I)
+    """The reset time printed by Claude, such as "resets 3:45pm", "resets Mon 12:00am" or "resets Dec 15 at 3am". The last, a weekly
+    limit of one model (10 December 2026), was not read: the client asked again every hour for five days."""
+    months = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
+    m = re.search(r"resets\s+(?:(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+(\d{1,2}),?\s+(?:at\s+)?)?"
+                  r"(?:(mon|tue|wed|thu|fri|sat|sun)\w*\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)", text, re.I)
     if not m:
         return now + 3600
-    hour = int(m.group(2)) % 12 + (12 if m.group(4).lower() == "pm" else 0)
+    hour = int(m.group(4)) % 12 + (12 if m.group(6).lower() == "pm" else 0)
     local = time.localtime(now)
-    base = time.mktime((local.tm_year, local.tm_mon, local.tm_mday, hour, int(m.group(3) or 0), 0, 0, 0, -1))
     if m.group(1):
-        wanted = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"].index(m.group(1).lower())
+        month, day = months.index(m.group(1).lower()) + 1, int(m.group(2))
+        when = time.mktime((local.tm_year, month, day, hour, int(m.group(5) or 0), 0, 0, 0, -1))
+        # A date already past by more than a day is next year's (a reset on 2 January read on 30 December).
+        return when if when > now - 86400 else time.mktime((local.tm_year + 1, month, day, hour, int(m.group(5) or 0), 0, 0, 0, -1))
+    base = time.mktime((local.tm_year, local.tm_mon, local.tm_mday, hour, int(m.group(5) or 0), 0, 0, 0, -1))
+    if m.group(3):
+        wanted = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"].index(m.group(3).lower())
         base += ((wanted - local.tm_wday) % 7) * 86400
         return base + 7 * 86400 if base <= now else base
     return base + 86400 if base <= now else base
@@ -3103,8 +3171,16 @@ LIMIT_TEXT = re.compile(r"hit your [\w \-]*limit|usage limit (?:reached|exceeded
 BUSY_TEXT = re.compile(r"overloaded_error|\"api_error_status\":\s*529|\b529\b[^\n]{0,40}overloaded", re.I)
 
 
+# A limit of one model family: "You've hit your Fable limit · resets Dec 15 at 3am (Europe/Paris)" (10 December 2026).
+FAMILY_LIMIT_TEXT = re.compile(r"hit your (fable|opus|sonnet|haiku) limit", re.I)
+
+
 def check_limit_text(text, tool=None):
     name = TOOL_NAMES.get(tool, "Your AI subscription")
+    fam = FAMILY_LIMIT_TEXT.search(text or "") if tool == "claude" else None
+    if fam:
+        family = fam.group(1).lower()
+        raise LimitReached(f"Claude reports that its {family.capitalize()} limit is reached: its other models keep working.", next_clock(text, time.time()), tool, family)
     if text and LIMIT_TEXT.search(text):
         raise LimitReached(f"{name} reports that its limit is reached." if tool else "Your AI subscription reports that its limit is reached.", next_clock(text, time.time()), tool)
     if text and BUSY_TEXT.search(text):
@@ -5077,7 +5153,7 @@ class DanusRun:
                         self.step("done", f"Round {r['id']} done in {seconds // 60} min. {said}", role)
                         self.agent(n, state="idle")
                     except LimitReached as e:
-                        Ledger().block(str(e), e.until or time.time() + 1800, provider)
+                        hold_limit(e, provider)
                         # Cut by the AI's limit, a round is not a failure: its facts and notes are kept. Rounds 29 and 30 of
                         # 8 December 2026 added three facts and were recorded as failed.
                         try:
@@ -5573,7 +5649,7 @@ class DanusRun:
                 check_limit_text(error, "claude")
             except LimitReached as e:
                 # Claude's limit holds Claude only: ChatGPT may go on working (a proof search on Claude reported it).
-                Ledger().block(str(e), e.until or time.time() + 1800, "claude")
+                hold_limit(e, "claude")
                 failures = 0
                 continue
             failures += 1
@@ -5856,7 +5932,8 @@ def danus_block(run):
     if project_key(load_config().get("url") or "", run["project_id"]) in read_paused():
         return "This project is paused on this computer.", None, False
     if claude:
-        return None
+        h = model_hold("claude", run.get("model"))
+        return (h["reason"], float(h["until"]), False) if h else None
     if not windows:
         return "Your ChatGPT usage cannot be read, so the proof search does not run.", now + 300, True
     for w in windows:
@@ -6235,7 +6312,7 @@ class ProverToolbox:
                 try:
                     return run_ai(other, prompt, schema, folder, model, web, timeout)
                 except LimitReached as e:
-                    Ledger().block(str(e), e.until or time.time() + 1800, other)
+                    hold_limit(e, other)
                     held = (str(e), e.until)
             if not self.fallback_said:
                 self.fallback_said = True
@@ -6634,7 +6711,7 @@ class ProverRun:
                 self.api.post(f"/api/prover/rounds/{r['id']}/finish", {"seconds": seconds, "summary": said})
                 say(f"{time.strftime('%H:%M:%S')}  Worker {n}: round {r['id']} done in {seconds // 60} min. {said[:200]}")
             except LimitReached as e:
-                Ledger().block(str(e), e.until or time.time() + 1800, self.opts.provider)
+                hold_limit(e, self.opts.provider)
                 self.safe_finish(r, str(e))
             except Exception as e:  # noqa: BLE001 - a round that fails is recorded as failed, and the worker goes on
                 self.safe_finish(r, f"{type(e).__name__}: {e}")
