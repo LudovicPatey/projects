@@ -1914,6 +1914,8 @@ input:focus-visible, select:focus-visible, textarea:focus-visible { outline: non
 .ai-pending-pass { display: block; margin-top: 2px; }
 .ai-pending.compact { margin: 4px 0; padding: 4px 8px; font-size: 12px; }
 .ai-pending.compact .ai-pending-pass { display: inline; margin: 0; }
+.ai-pending-ask { display: block; margin-top: 4px; color: var(--text); }
+.ai-pending-ask:first-child { margin-top: 0; }
 
 /* The wordings of a symbol, in groups of equivalent ones (the symbols sweep): one color per meaning, grey for those not compared yet. */
 .wording-group.grouped { margin: 6px 0; padding: 4px 0 4px 10px; border-left: 3px solid var(--line-2); }
@@ -1932,6 +1934,7 @@ input:focus-visible, select:focus-visible, textarea:focus-visible { outline: non
 .ai-pending-head { display: block; color: var(--muted); font-size: 11px; font-weight: 700; letter-spacing: .03em; text-transform: uppercase; }
 .ai-pending-answer { color: var(--muted); }
 .ai-pending.compact .ai-pending-group, .ai-pending.compact .ai-pending-head { display: inline; }
+.ai-pending.compact .ai-pending-ask .ai-pending-head { display: block; margin-top: 2px; }
 
 /* A fact's state as icons (fact-badges.js): each explains itself on hover; on the fact page, with its word. */
 .fbadges { display: inline-flex; align-items: center; gap: 6px; flex: none; }

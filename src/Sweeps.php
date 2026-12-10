@@ -164,14 +164,14 @@ final class Sweeps
             if (array_intersect_key(array_flip($mine), $w['check'])) $out[] = 'check';
         }
         if (isset($w['source'][$fid])) $out[] = 'source';
-        if (isset($w['review'][$fid])) $out[] = 'review';
+        if (isset($w['review'][$fid])) $out[] = isset($w['paper'][$fid]) ? 'paper_review' : 'review';
         $step = ProofRepair::pendingStep($fid);
         if ($step) $out[] = $step === 'repair' ? 'repair' : 'recheck';
         $fix = StatementFix::pendingStep($fid);
         if ($fix === 'revise' || $fix === 'verify') $out[] = $fix === 'revise' ? 'fix' : 'fixcheck';
         $rel = Relink::pendingStep($fid);
         if ($rel) $out[] = $rel === 'relink' ? 'relink' : 'relcheck';
-        return array_map(fn($s) => ['sweep' => $s, 'open' => self::open($pid, $s) !== null], $out);
+        return array_map(fn($s) => ['sweep' => $s, 'open' => self::open($pid, $s === 'paper_review' ? 'review' : $s) !== null], $out);
     }
 
     /** The project-wide lists pendingForFact reads, kept for the request by readMany(). @var array<int, array<string, array<int, true>>> */
@@ -188,7 +188,7 @@ final class Sweeps
         $source = [];
         foreach (self::sourceCandidates($pid, $graph) as $group) foreach (array_column($group, 0) as $id) $source[(int)$id] = true;
         return ['rewrite' => array_fill_keys(array_map('intval', array_column(self::rewriteCandidates($pid), 0)), true), 'check' => array_fill_keys(self::checkCandidates($pid), true),
-            'source' => $source, 'review' => array_fill_keys(self::reviewCandidates($pid, $graph), true)];
+            'source' => $source, 'review' => array_fill_keys(self::reviewCandidates($pid, $graph), true), 'paper' => array_fill_keys(self::paperReviewCandidates($pid), true)];
     }
 
     /**
@@ -259,13 +259,47 @@ final class Sweeps
             if ($x['level'] === 'same_ai' && !array_diff($around ??= array_merge(Verification::companiesAround($pid), $alsoAround), $x['checked_by'])) continue;
             $out[] = (int)$id;
         }
+        foreach (self::paperReviewCandidates($pid) as $id) if (!in_array($id, $out, true)) $out[] = $id;
         return $out;
+    }
+
+    /**
+     * Facts taken from a paper whose proof an AI found flawed without reading that paper, and that no AI reviewed with it yet: each gets
+     * one review with the paper, which replaces the reviews made without it (ProofRepair::resolvedReviews). Fact 1411 of the Hindman
+     * project: reviewed without its paper, a gap that the paper's Definition 2.4 fills started three rounds of repairs, left disputed.
+     * Not while a repair of it runs, and not once two models read it with the paper without reviewing it. @return list<int>
+     */
+    public static function paperReviewCandidates(int $pid): array
+    {
+        if (!Config::get('sweeps.review', true)) return [];
+        $rows = Db::all("SELECT f.id, f.current_revision FROM facts f WHERE f.project_id = ? AND f.deleted_at IS NULL AND f.retracted_at IS NULL AND f.method = 'extracted'
+              AND EXISTS (SELECT 1 FROM fact_reviews v WHERE v.fact_id = f.id AND v.revision_no = f.current_revision AND v.reviewer_kind <> 'human' AND v.verdict <> 'correct' AND COALESCE(v.with_source, 0) = 0)
+              AND NOT EXISTS (SELECT 1 FROM fact_reviews v WHERE v.fact_id = f.id AND v.revision_no = f.current_revision AND v.reviewer_kind <> 'human' AND v.with_source = 1)
+              AND NOT EXISTS (SELECT 1 FROM proof_repairs r WHERE r.fact_id = f.id AND r.revision_no = f.current_revision AND r.kind = 'proof' AND r.state IN ('repair', 'check'))
+            ORDER BY f.id", [$pid]);
+        if (!$rows) return [];
+        $tried = self::tried($pid, 'proof_review', null);
+        $out = [];
+        foreach ($rows as $r) {
+            if (count(array_unique($tried['paper:' . $r['id'] . ':' . $r['current_revision']] ?? [])) >= self::REVIEW_READERS) continue;
+            if (AiTaskController::readableSource((int)$r['id'])) $out[] = (int)$r['id'];
+        }
+        return $out;
+    }
+
+    /** The paper a fact was taken from, as "bib:14" or "document:3", when it is extracted and its source can be read; else null. */
+    private static function paperOf(array $f): ?string
+    {
+        if (($f['method'] ?? null) !== 'extracted') return null;
+        $s = AiTaskController::readableSource((int)$f['id']);
+        return $s ? $s[0] . ':' . $s[1] : null;
     }
 
     /**
      * The batch a model would review: the candidates, most important first, that it may review. Never a proof it wrote, nor one it
      * already read and left out, nor one an AI of its own company already found correct: that one waits for another company's.
-     * @return array{0: list<array{0: int, 1: int}>, 1: bool} the facts at their revision, and whether more was left
+     * A fact taken from a paper is reviewed with that paper, one paper per batch: facts of no paper join any batch.
+     * @return array{0: list<array{0: int, 1: int}>, 1: bool, 2: ?string} the facts at their revision, whether more was left, and the paper
      */
     public static function reviewBatch(int $pid, string $model): array
     {
@@ -275,18 +309,22 @@ final class Sweeps
         $model = mb_strtolower(trim($model));
         $company = Verification::company($model);
         $readers = self::reviewReaders($pid);
-        $batch = []; $chars = 0; $full = false;
+        $batch = []; $chars = 0; $full = false; $paper = null;
+        $again = array_flip(self::paperReviewCandidates($pid));
         // The client asking is around too: its model may be the first of its company here.
         foreach (self::reviewCandidates($pid, $graph, $rank, array_filter([$company])) as $fid) {
             $f = $byId[$fid]; $rev = (int)$f['current_revision'];
             if ($model !== '' && Verification::sameModel((string)$f['ai_model'], $model)) continue; // "opus" wrote what claude-opus-5-5 wrote
-            if ($model !== '' && in_array($model, $readers[$fid . ':' . $rev] ?? [], true)) continue;
-            if ($company !== null && in_array($company, $rank[$fid]['checked_by'], true)) continue;
+            // Reviewed again with its paper: a model that reviewed it without the paper may, and only reading it with the paper counts.
+            if ($model !== '' && in_array($model, $readers[(isset($again[$fid]) ? 'paper:' : '') . $fid . ':' . $rev] ?? [], true)) continue;
+            if (!isset($again[$fid]) && $company !== null && in_array($company, $rank[$fid]['checked_by'], true)) continue;
+            $from = self::paperOf($f);
+            if ($from !== null && $paper !== null && $from !== $paper) { $full = true; continue; } // the next batch, with its own paper
             $size = (int)Db::value('SELECT LENGTH(statement_html) + LENGTH(COALESCE(proof_html, \'\')) FROM fact_revisions WHERE fact_id = ? AND revision_no = ?', [$fid, $rev]);
             if ($batch && ($chars + $size > self::REVIEW_CHARS || count($batch) >= self::REVIEW_BATCH)) { $full = true; break; }
-            $batch[] = [$fid, $rev]; $chars += $size;
+            $batch[] = [$fid, $rev]; $chars += $size; $paper ??= $from;
         }
-        return [$batch, $full];
+        return [$batch, $full, $paper];
     }
 
     /** The first of a client's models that has proofs to review here, in the client's order: another company's model first. */
@@ -448,7 +486,14 @@ final class Sweeps
             if (in_array($kind, ['rewrite_check', 'second_reading'], true)) { foreach ($snap['items'] ?? [] as $id) $done[(int)$id] = true; continue; }
             // A proof read at one revision: a new revision is read again.
             // The models that read it, at its revision: one that left it out, unable to check it, hands it to another model once.
-            if ($kind === 'proof_review') { foreach ($snap['facts'] ?? [] as [$f, $rev]) $done["$f:$rev"][] = mb_strtolower(trim((string)$t['ai_model'])); continue; }
+            if ($kind === 'proof_review') {
+                $paper = array_flip(array_map('intval', $snap['with_paper'] ?? []));
+                foreach ($snap['facts'] ?? [] as [$f, $rev]) {
+                    $done["$f:$rev"][] = mb_strtolower(trim((string)$t['ai_model']));
+                    if (isset($paper[(int)$f])) $done["paper:$f:$rev"][] = mb_strtolower(trim((string)$t['ai_model'])); // read with its paper
+                }
+                continue;
+            }
             if ($kind === 'consolidate') {
                 if ($t['source_type'] === 'sweep') {
                     foreach ($snap['symbols'] ?? [] as $k) {
@@ -510,13 +555,14 @@ final class Sweeps
         } elseif ($t['kind'] === 'proof_review') {
             // A model never reviews what it wrote, nor what its own company already found correct: those proofs wait for a client
             // running another model, instead of being refused and then counted as read.
-            [$batch, $full] = self::reviewBatch($pid, (string)($t['ai_model'] ?? ''));
+            [$batch, $full, $paper] = self::reviewBatch($pid, (string)($t['ai_model'] ?? ''));
             if (!$batch && self::reviewCandidates($pid)) {
                 // Proofs are left, for another company's model: the sweep waits for its client rather than ending.
                 Db::run("UPDATE ai_tasks SET status = 'pending', lease_hash = NULL, lease_until = NULL, claimed_by = NULL, client_name = NULL, ai_model = NULL, attempts = attempts - 1, started_at = NULL, updated_at = ? WHERE id = ?", [Db::now(), $t['id']]);
                 return null;
             }
-            $snap = ['facts' => $batch, 'full' => $full];
+            // The facts taken from the batch's paper are reviewed with it (AiTaskController::context gives it).
+            $snap = ['facts' => $batch, 'full' => $full] + ($paper !== null ? ['paper' => $paper, 'with_paper' => array_values(array_filter(array_column($batch, 0), fn($fid) => self::paperOf(['id' => $fid, 'method' => Db::value('SELECT method FROM facts WHERE id = ?', [$fid])]) === $paper))] : []);
         } elseif (in_array($t['kind'], ['relink', 'relink_check'], true)) {
             $step = $t['kind'] === 'relink' ? 'relink' : 'relcheck';
             [$batch, $full] = Relink::batch($pid, $step, (string)($t['ai_model'] ?? ''));

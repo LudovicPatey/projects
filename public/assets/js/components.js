@@ -122,7 +122,10 @@ export const AiPending = {
     passes() { return pendingView(this.items); },
     asks() { return (this.questions || []).map(questionView).filter(Boolean); },
   },
-  template: `<div v-if="compact && (passes.length || asks.length)" class="ai-pending compact" role="note" :title="[...passes.map((p) => p.name + ': ' + p.text), ...asks.map((q) => q.who + ': ' + q.text)].join('\\n')"><icon name="clock" :size="13"/><span><b>Not final yet:</b> {{ [...passes.map((p) => p.name), ...asks.length ? ['a question for a person'] : []].join(', ') }}</span></div>
+  // Compact, the passes are named on one line (each explained on hover), but a question for a person is written out in full, with
+  // how to answer it: shown only on hover, nobody saw the question on fact 1852 (10 December 2026), and never on a phone.
+  template: `<div v-if="compact && (passes.length || asks.length)" class="ai-pending compact" role="note"><icon name="clock" :size="13"/><span><span v-if="passes.length" :title="passes.map((p) => p.name + ': ' + p.text).join('\\n')"><b>Not final yet:</b> {{ passes.map((p) => p.name).join(', ') }}</span>
+    <span v-for="q in asks" :key="q.key" class="ai-pending-ask"><span class="ai-pending-head">A question for a person</span><b>{{ q.who }}:</b> <math-text :text="q.text"/> <span class="ai-pending-answer">{{ q.answer }}</span></span></span></div>
   <div v-else-if="passes.length || asks.length" class="ai-pending" role="note"><icon name="clock" :size="13"/><span><b>Not final yet.</b>
     <span v-if="passes.length" class="ai-pending-group"><span class="ai-pending-head">Waiting for {{ passes.length > 1 ? 'AI passes' : 'an AI pass' }}</span>
       <template v-for="p in passes" :key="p.sweep"> <span class="ai-pending-pass" :title="p.text"><b>{{ p.name }}</b><template v-if="!compact">: {{ p.text }}</template></span></template></span>

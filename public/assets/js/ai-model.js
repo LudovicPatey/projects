@@ -60,6 +60,7 @@ export const PENDING_PASSES = {
   check: { name: 'Check of the rewrite', does: 'A second AI compares the rewrite in the project notation with the original, and hides it if it changes the meaning.', meanwhile: 'You can still judge it yourself: your verdict wins.' },
   source: { name: 'Check against the source', does: 'An AI looks for this result in its source and records whether the source states it.', meanwhile: 'You can still accept it yourself if you read the source.' },
   review: { name: 'Proof review', does: 'An AI referees the proof against the facts it relies on: correct, a gap or an error. It runs on clients with Review proofs turned on.', meanwhile: 'People can review it too.' },
+  paper_review: { name: 'Review with the paper', does: 'An AI found a flaw in this proof without reading the paper it was taken from. An AI reviews it again with the paper, whose definitions and earlier results the proof may use; that review then replaces the earlier one.', meanwhile: 'No need to repair the proof by hand: what the paper supplies will be read.' },
   types: { name: 'Notation review', does: 'An AI says what the parameters of this entry stand for, and so what the entry applies to.', meanwhile: 'No need to type them by hand, though Edit lets you.' },
   second: { name: 'Second reading', does: 'Another AI reads this proposal again: it applies it if it agrees, and drops it otherwise.', meanwhile: 'You can still accept or reject it yourself.' },
   repair: { name: 'Proof repair', does: 'A review found a flaw: an AI of another company repairs the proof, says why the review is wrong, or that the gap cannot be fixed.', meanwhile: 'No need to repair it by hand; you can still propose another proof.' },
@@ -86,7 +87,7 @@ export function pendingView(items) {
 export function questionView(q) {
   if (!q?.text) return null;
   return q.kind === 'rewrite'
-    ? { key: `rewrite-${q.fact_id}`, who: 'The AI that wrote it in the project notation asks', text: q.text, answer: 'Answer it by checking that version: Faithful or Unfaithful, under the statement.' }
+    ? { key: `rewrite-${q.fact_id}`, who: 'The AI that wrote it in the project notation asks', text: q.text, answer: 'Answer it by comparing that version with the original: Same meaning or Not the same, on the Project notation label above the statement.' }
     : { key: `source-${q.fact_id}`, who: 'The AI that checked its source asks', text: q.text, answer: 'Answer it by reviewing this cited result once you have read the source.' };
 }
 

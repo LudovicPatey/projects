@@ -29,7 +29,7 @@ before(async () => {
 after(() => app?.stop());
 
 test('the automatic review of new proofs gets them too, and counts an outside reference as cited, not as a gap', async () => {
-  const t = (await app.call(key, 'POST', '/api/ai/tasks/claim', { client_name: 'c', ai_model: 'gpt-6.1-sol', project_id: pid, kinds: ['proof_review'], features: ['procedures', 'review'], capabilities: [] })).data.task;
+  const t = (await app.call(key, 'POST', '/api/ai/tasks/claim', { client_name: 'c', ai_model: 'gpt-6.1-sol', project_id: pid, kinds: ['proof_review'], features: ['procedures', 'review'], capabilities: ['web_search', 'document'] })).data.task;
   assert.ok(t, 'a sweep'); assert.equal(t.recipe.variant, 'proof_review');
   const f = t.context.facts.find((x) => x.fact_id === id.uses);
   assert.ok(f, 'the fact is in the sweep');

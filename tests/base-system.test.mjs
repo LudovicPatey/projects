@@ -63,7 +63,7 @@ test('the proof review reads where each fact was taken from, so that a changed b
   ] });
   assert.equal(r.status, 201, JSON.stringify(r.data));
   const id = Object.fromEntries(r.data.created.map((x) => [x.ref, x.id]));
-  const t = (await app.call(key, 'POST', '/api/ai/tasks/claim', { client_name: 'c', ai_model: 'claude-opus-5-5', project_id: pid, kinds: ['proof_review'], features: ['procedures', 'review'], capabilities: [] })).data.task;
+  const t = (await app.call(key, 'POST', '/api/ai/tasks/claim', { client_name: 'c', ai_model: 'claude-opus-5-5', project_id: pid, kinds: ['proof_review'], features: ['procedures', 'review'], capabilities: ['web_search', 'document'] })).data.task;
   assert.ok(t); assert.equal(t.recipe.variant, 'proof_review');
   const ip = t.context.facts.find((f) => f.fact_id === id.ip);
   assert.deepEqual(ip.sources.map((s) => [s.quote, s.page]), [['(RCA) Every IP set contains an IP set half-matched by a finite set', 7]]);

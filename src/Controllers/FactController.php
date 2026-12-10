@@ -975,7 +975,11 @@ final class FactController
         $old = $kind === 'agent'
             ? Db::value('SELECT id FROM fact_reviews WHERE fact_id = ? AND revision_no = ? AND reviewer_id = ? AND reviewer_kind = ? AND LOWER(ai_model) = ?', [$f['id'], $f['current_revision'], Auth::id(), $kind, mb_strtolower(trim((string)$model))])
             : Db::value('SELECT id FROM fact_reviews WHERE fact_id = ? AND revision_no = ? AND reviewer_id = ? AND reviewer_kind = ?', [$f['id'], $f['current_revision'], Auth::id(), $kind]);
-        $row = Provenance::stamp($model, $r->input('generation_seconds')) + ['verdict' => $verdict, 'statement_verdict' => $statement, 'ai_model' => $model, 'body_html' => $body['html'] ?? null, 'updated_at' => $now];
+        // An AI referee that read the paper the fact was taken from: its review replaces those made without it (ProofRepair::resolvedReviews).
+        $withSource = $kind === 'agent' && $r->input('with_source') === true;
+        // The same model's review of this revision, made without the paper: rewritten now, its repairs answered the first version.
+        $rewritten = $withSource && $old && !Db::value('SELECT with_source FROM fact_reviews WHERE id = ?', [$old]) ? [(int)$old] : [];
+        $row = Provenance::stamp($model, $r->input('generation_seconds')) + ['verdict' => $verdict, 'statement_verdict' => $statement, 'ai_model' => $model, 'body_html' => $body['html'] ?? null, 'with_source' => $withSource ? 1 : null, 'updated_at' => $now];
         if ($old) {
             Db::update('fact_reviews', $row, 'id = :id', ['id' => $old]);
             $rid = (int)$old;
@@ -994,6 +998,7 @@ final class FactController
             }
         }
         Activity::touch((int)$f['project_id'], 'fact', (int)$f['id'], 'review', $rid);
+        if ($withSource) \App\ProofRepair::afterPaperReview((int)$f['id'], (int)$f['current_revision'], $rewritten);
         // An AI found a flaw: an AI of another company tries to repair the proof, and the reviewer's side checks the repair.
         if ($kind === 'agent' && $verdict !== 'correct') \App\ProofRepair::onReview($rid);
         if ($verdict !== 'correct') QuestionController::factChanged((int)$f['project_id'], (int)$f['id'], "{$f['label']} was " . ($statement === 'true' ? 'accepted with a disputed proof' : ($verdict === 'incorrect' ? 'denied' : 'reported with a gap')));
@@ -2074,8 +2079,12 @@ final class FactController
             $c['body_text'] = Sanitizer::toText((string)$c['body_html']);
             return $c;
         }, Db::all('SELECT c.*, au.name AS ai_user_name FROM fact_source_checks c LEFT JOIN users au ON au.id = c.ai_user_id WHERE c.fact_id = ? ORDER BY c.id DESC LIMIT 20', [$id]));
-        $out['reviews'] = array_map(function ($v) use ($f) {
+        // Flaws an AI found without the paper the fact was taken from, once an AI reviewed it with the paper: shown, not counted.
+        $replaced = array_flip(\App\ProofRepair::replacedByPaper($id, (int)$f['current_revision']));
+        $out['reviews'] = array_map(function ($v) use ($f, $replaced) {
             $v['independent'] = $v['reviewer_kind'] === 'human' || !self::sameModel($f, $v['ai_model']);
+            $v['with_source'] = (bool)$v['with_source'];
+            $v['replaced_by_paper'] = isset($replaced[(int)$v['id']]);
             $v['body_text'] = Sanitizer::toText((string)$v['body_html']);
             return $v;
         }, Db::all('SELECT v.*, u.name AS reviewer_name, au.name AS ai_user_name FROM fact_reviews v JOIN users u ON u.id = v.reviewer_id

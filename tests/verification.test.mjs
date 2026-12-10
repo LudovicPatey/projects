@@ -14,7 +14,7 @@ const F = (ref, deps = []) => ({ ref, title: ref, kind: 'lemma', labels: ['concl
 const facts = async (pid, list, model = 'claude-opus-5-5') => Object.fromEntries((await app.call(key, 'POST', `/api/projects/${pid}/facts/batch`, { format: 'native', ai_model: model, facts: list })).data.created.map((x) => [x.ref, x.id]));
 const list = async (pid) => Object.fromEntries((await app.call(ann, 'GET', `/api/projects/${pid}/facts`)).data.facts.map((f) => [f.title, f]));
 const review = (fid, model, verdict = 'correct') => app.call(key, 'POST', `/api/facts/${fid}/reviews`, { verdict, body_text: `Read by ${model}.`, ai_model: model });
-const claim = (pid, models, model = models[0]) => app.call(key, 'POST', '/api/ai/tasks/claim', { client_name: 'c', ai_model: model, project_id: pid, kinds: ['proof_review'], models: { proof_review: models }, features: ['procedures', 'review'], capabilities: [] });
+const claim = (pid, models, model = models[0]) => app.call(key, 'POST', '/api/ai/tasks/claim', { client_name: 'c', ai_model: model, project_id: pid, kinds: ['proof_review'], models: { proof_review: models }, features: ['procedures', 'review'], capabilities: ['web_search', 'document'] });
 
 before(async () => {
   app = await startApp({ config: NOW }); ann = await app.signIn(ANN);

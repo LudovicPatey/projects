@@ -5,6 +5,7 @@ import { spawnSync } from 'node:child_process';
 import { after, before, test } from 'node:test';
 import { startApp } from './harness.mjs';
 import { correctionView, repairStep, repairView } from '../public/assets/js/repair-model.js';
+import { proofDisputed } from '../public/assets/js/fact-proofs.js';
 
 const ANN = '0000-0002-1825-0097';
 const NOW = { sweeps: { quiet_minutes: 0, check_minutes: 0, rewrite_hours: 0, source_hours: 0, check_hours: 0, second_hours: 0, symbols_hours: 0, review_hours: 0, consolidate_hours: 0, repair_hours: 0, recheck_hours: 0 } };
@@ -408,4 +409,64 @@ test('a gap settled by a new proof of the same statement no longer disputes the 
   const f = await fact(id.kept);
   assert.equal(f.corrections[0].state, 'kept');
   assert.notEqual(f.status, 'disputed', 'the review is settled by the new proof');
+});
+
+// Regression (live Hindman, fact 1411, 10 December 2026): a lemma taken from the user's paper, with the paper's proof, was refereed
+// without the paper. The referee called "gap" what the paper's Definition 2.4 and its standing conventions settle; three rounds of AI
+// repairs rewrote the proof and argued over a degenerate case, and the fact was left disputed though the paper is on the platform.
+// Proofs taken from a paper are now refereed with it, and one found flawed without it is reviewed again with it: that review counts,
+// the earlier one stays shown as replaced, and the repair it started closes.
+test('a fact taken from a paper is refereed with the paper; a flaw found without it is reviewed again with it, which replaces it', async () => {
+  const pid = await project('Referee with the paper');
+  const PDF = Buffer.from('%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj 2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj 3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n');
+  const f0 = new FormData(); f0.set('title', 'The paper'); f0.set('origin', 'human'); f0.set('pdf', new Blob([PDF], { type: 'application/pdf' }), 'p.pdf');
+  const doc = (await (await fetch(`${app.base}/api/projects/${pid}/documents`, { method: 'POST', headers: { Cookie: ann.cookie, 'X-CSRF-Token': ann.csrf, Accept: 'application/json' }, body: f0 })).json()).id;
+  for (const x of (await app.call(ann, 'GET', `/api/projects/${pid}/ai`)).data.tasks.filter((x) => x.kind === 'extract')) await app.call(ann, 'POST', `/api/ai/tasks/${x.id}/cancel`, {});
+  const X = (ref) => F(ref, { method: 'extracted', sources: [{ type: 'document', id: doc, quote: `Lemma ${ref}`, covers: 'both', page: 9 }] });
+  const id = await facts(pid, [X('ext'), X('fresh'), F('own')]);
+  // Reviewed without its paper, as before: a gap, and its repair ran out of rounds.
+  await review(id.ext, 'gpt-6-astra', 'gap', 'The tree T(I,X) is not shown to be computable.');
+  spawnSync('php', ['-r', `require "src/bootstrap.php"; App\\Db::run("UPDATE proof_repairs SET state = 'disagree', round = 3 WHERE fact_id = ${id.ext}");`], { cwd: app.dir });
+  let f = await fact(id.ext);
+  assert.equal(f.status, 'disputed');
+  assert.ok(f.ai_pending.some((p) => p.sweep === 'paper_review'), 'the fact says it waits for a review with its paper');
+
+  // The review sweep gives the paper with the facts taken from it, and says how to referee them.
+  await app.call(ann, 'GET', `/api/projects/${pid}/ai`);
+  const t = (await claim(pid, 'proof_review', 'gpt-6-astra')).data.task;
+  assert.ok(t, 'the model that reviewed it without the paper may review it again with it');
+  assert.equal(t.context.document?.title, 'The paper');
+  assert.ok(t.recipe.capabilities.includes('document'));
+  assert.match(t.recipe.instructions, /"from_document": true was taken from the paper/);
+  const byId = Object.fromEntries(t.context.facts.map((x) => [x.fact_id, x]));
+  assert.equal(byId[id.ext]?.from_document, true); assert.equal(byId[id.fresh]?.from_document, true);
+  if (byId[id.own]) assert.equal(byId[id.own].from_document, false, 'a deduced fact has no paper');
+  const res = await answer(t, 'gpt-6-astra', { summary: '', reviews: t.context.facts.map((x) => ({ fact_id: x.fact_id, verdict: 'correct', explanation: x.fact_id === id.ext ? 'Definition 2.4, p. 5, defines the tree; the step holds.' : 'Checked.' })) });
+  assert.ok(res.status < 300, JSON.stringify(res.data));
+
+  f = await fact(id.ext);
+  assert.equal(f.status, 'ai_checked', 'the review with the paper counts');
+  assert.equal(f.reviews.length, 1, 'the same model wrote its review again');
+  assert.equal(f.reviews[0].with_source, true);
+  assert.equal(f.repairs[0].state, 'closed');
+  assert.equal(repairView(f.repairs[0]).head, 'Closed: reviewed again with the paper');
+  assert.ok(!f.ai_pending.some((p) => p.sweep === 'paper_review'), 'once');
+
+  // Another model's flaw, found without the paper, is replaced by a review with it, and shown as such.
+  const g = await facts(pid, [X('other')]);
+  await review(g.other, 'gpt-5.5', 'gap', 'Uses a definition it does not give.');
+  assert.ok(!(await fact(g.other)).ai_pending.some((p) => p.sweep === 'paper_review'), 'not while its repair runs');
+  spawnSync('php', ['-r', `require "src/bootstrap.php"; App\\Db::run("UPDATE proof_repairs SET state = 'gap' WHERE fact_id = ${g.other}");`], { cwd: app.dir });
+  await app.call(ann, 'GET', `/api/projects/${pid}/ai`);
+  const t2 = (await claim(pid, 'proof_review', 'gpt-6-astra')).data.task;
+  assert.ok(t2.context.facts.some((x) => x.fact_id === g.other && x.from_document));
+  await answer(t2, 'gpt-6-astra', { summary: '', reviews: t2.context.facts.map((x) => ({ fact_id: x.fact_id, verdict: 'correct', explanation: 'Definition 2.1 gives it.' })) });
+  f = await fact(g.other);
+  assert.equal(f.status, 'ai_checked');
+  const old = f.reviews.find((v) => v.ai_model === 'gpt-5.5');
+  assert.equal(old.replaced_by_paper, true); assert.equal(old.with_source, false);
+  // The page no longer marks the proof "Disputed" over the replaced review (it did, above an AI-checked fact).
+  assert.equal(proofDisputed(f.reviews), false);
+  assert.equal(proofDisputed([old]), false); assert.equal(proofDisputed([{ ...old, replaced_by_paper: false }]), true);
+  assert.equal(f.repairs[0].state, 'closed', 'the repair of the replaced review closes');
 });

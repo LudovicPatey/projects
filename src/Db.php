@@ -230,6 +230,7 @@ final class Db
         $migrations[] = 'ALTER TABLE ai_tasks ADD COLUMN started_at DATETIME NULL';
         $migrations[] = 'ALTER TABLE ai_clients ADD COLUMN version VARCHAR(20) NULL';
         $migrations[] = 'ALTER TABLE fact_reviews ADD COLUMN statement_verdict VARCHAR(8) NULL';
+        $migrations[] = 'ALTER TABLE fact_reviews ADD COLUMN with_source TINYINT(1) NULL';
         $migrations[] = 'ALTER TABLE fact_rephrasings ADD COLUMN local_json TEXT NULL';
         $migrations[] = 'ALTER TABLE notations ADD COLUMN facts_json TEXT NULL';
         $migrations[] = 'ALTER TABLE facts ADD COLUMN merged_into INT UNSIGNED NULL';

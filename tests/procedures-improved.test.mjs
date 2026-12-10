@@ -11,7 +11,7 @@ let app; let ann; let key;
 const project = async (title) => (await app.call(ann, 'POST', '/api/projects', { title, question_html: '<p>Q</p>' })).data.id;
 const facts = async (pid, list) => Object.fromEntries((await app.call(key, 'POST', `/api/projects/${pid}/facts/batch`, { format: 'native', ai_model: 'claude-sonnet-5-5', facts: list })).data.created.map((x) => [x.ref, x.id]));
 const F = (ref, extra) => ({ ref, title: ref, kind: 'lemma', labels: ['conclusion'], method: 'deduced', statement_text: `S ${ref}.`, proof_text: `Proof of ${ref}.`, ...extra });
-const claimAs = (pid, model, kinds) => app.call(key, 'POST', '/api/ai/tasks/claim', { client_name: 'c', ai_model: model, project_id: pid, kinds, features: ['procedures', 'consolidate', 'review'], capabilities: [] });
+const claimAs = (pid, model, kinds) => app.call(key, 'POST', '/api/ai/tasks/claim', { client_name: 'c', ai_model: model, project_id: pid, kinds, features: ['procedures', 'consolidate', 'review'], capabilities: ['web_search', 'document'] });
 const answerAs = (t, model, ans) => app.call(key, 'POST', `/api/ai/tasks/${t.id}/answer`, { lease: t.lease, ai_model: model, generation_seconds: 2, answer: ans });
 
 before(async () => {

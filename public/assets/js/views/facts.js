@@ -5,7 +5,7 @@ import { FactGraph, STATUS, PROOF_LABEL } from '../factgraph.js';
 import { factBadges, quietLabels, statementAddsToTitle, listedAsUnread } from '../fact-badges.js';
 import { correctionView, relinkView, repairView } from '../repair-model.js';
 import { factTitle, formatFactHtml, kindCounts, kindLabel, kindOf, parseExternalRefs, texLine } from '../fact-format.js';
-import { PROOF_STATE, primaryNote, primaryProof, proofTally, resultOnlyBody, stance } from '../fact-proofs.js';
+import { PROOF_STATE, primaryNote, primaryProof, proofDisputed, proofTally, resultOnlyBody, stance } from '../fact-proofs.js';
 import { asMath, checkedByAi, rephrasingState, shownRephrasing } from '../notation-model.js';
 import { factNotation } from '../notation-marks.js';
 import { NotationPanel } from './notation.js';
@@ -232,7 +232,7 @@ export const FactsView = {
     endorsed() { return this.myReview?.verdict === 'correct'; },
     denied() { return stance(this.myReview)?.key === 'denied'; },
     resultOnlyOn() { return stance(this.myReview)?.key === 'result_only'; },
-    mainFlawed() { return this.fact ? this.currentReviews.some((v) => v.verdict !== 'correct') : false; },
+    mainFlawed() { return this.fact ? proofDisputed(this.currentReviews) : false; },
     proofs() { return (this.fact?.proofs || []).filter((p) => p.revision_no === this.fact.current_revision); },
     // The latest repair of the proof, as one exchange between the reviewer's side and the repairer's (src/ProofRepair.php).
     repair() {
@@ -645,6 +645,8 @@ export const FactsView = {
           <div class="row-gap"><span class="tag" :class="stance(v).cls">{{ stance(v).label }}</span>
             <by-line :name="v.reviewer_name" :model="v.ai_model" :user="v.ai_user_name" :ms="v.ai_generation_ms"/>
             <span v-if="!v.independent" class="tag amber" title="Same model as the author: recorded, but not counted as an independent check">same model as author</span>
+            <span v-if="v.with_source" class="tag" title="This AI referee read the paper the fact was taken from: what the paper defines or proves earlier counts as justified">read the paper</span>
+            <span v-else-if="v.replaced_by_paper" class="tag" title="Made without the paper the fact was taken from. An AI reviewed the fact again with the paper: that review counts, this one is kept for the record">replaced by a review with the paper</span>
             <span class="grow"></span><span class="muted small">{{ timeAgo(v.updated_at) }}</span>
             <button v-if="v.reviewer_id === me && v.reviewer_kind === 'human'" class="icon-btn xs" title="Withdraw" @click="withdraw(v)"><icon name="trash" :size="13"/></button></div>
           <rich-content v-if="v.body_html" :html="v.body_html"/>

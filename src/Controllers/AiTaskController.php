@@ -1362,11 +1362,14 @@ final class AiTaskController
             // Each proof with what it may rely on: its dependencies, assumed as stated, and the outside results it still uses.
             $graph = array_column(FactController::graph($pid)['facts'], null, 'id');
             $ctx['facts'] = [];
+            $snap = self::snapshot($t);
+            $withPaper = array_flip(array_map('intval', $snap['with_paper'] ?? []));
             foreach (self::batchFacts($t) as $fid) {
                 $f = Db::one('SELECT f.id, f.label, f.title, f.kind, r.statement_html, r.proof_html, r.external_refs_json FROM facts f JOIN fact_revisions r ON r.fact_id = f.id AND r.revision_no = f.current_revision WHERE f.id = ? AND f.project_id = ?', [$fid, $pid]);
                 if (!$f) continue;
                 $built = self::constructionsUsed((string)$f['statement_html'], (string)$f['proof_html']);
-                $ctx['facts'][] = ['fact_id' => (int)$f['id'], 'label' => $f['label'], 'title' => $f['title'], 'kind' => $f['kind'],
+                // Taken from the paper in "document": its proof is that paper's proof, read with the paper (Sweeps::reviewBatch).
+                $ctx['facts'][] = ['fact_id' => (int)$f['id'], 'label' => $f['label'], 'title' => $f['title'], 'kind' => $f['kind'], 'from_document' => isset($withPaper[$fid]),
                     'statement' => Sanitizer::toText((string)$f['statement_html']), 'proof' => Sanitizer::toText((string)$f['proof_html']),
                     'definitions' => FactController::definitions($pid, (int)$f['id'], (int)$graph[$fid]['current_revision']),
                     'external_refs' => json_decode((string)$f['external_refs_json'], true),
@@ -1378,6 +1381,12 @@ final class AiTaskController
                         'basis' => $graph[(int)$d['id']]['basis'] ?? null, 'status' => $graph[(int)$d['id']]['status'] ?? null]
                         + (isset($built[(int)$d['id']]) && $d['proof_html'] ? ['proof' => mb_substr(Sanitizer::toText((string)$d['proof_html']), 0, 60000)] : []), Db::all(
                         'SELECT f.id, f.label, f.title, r.statement_html, r.proof_html FROM fact_deps d JOIN facts f ON f.id = d.depends_on_id JOIN fact_revisions r ON r.fact_id = f.id AND r.revision_no = f.current_revision WHERE d.fact_id = ? LIMIT 50', [$fid]))];
+            }
+            // The paper those facts were taken from, as a repair gets it: a referee without it reported as gaps what the paper sets up.
+            if ($withPaper && !empty($snap['paper'])) {
+                [$paperType, $paperId] = explode(':', (string)$snap['paper']);
+                $doc = $paperType === 'document' ? self::documentContext((int)$paperId, null) : self::referenceDocument((int)$paperId);
+                if ($doc) $ctx['document'] = $doc;
             }
         }
         if ($t['kind'] === 'extract') {

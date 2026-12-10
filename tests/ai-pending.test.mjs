@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { after, before, test } from 'node:test';
 import { startApp } from './harness.mjs';
-import { PENDING_PASSES, pendingView } from '../public/assets/js/ai-model.js';
+import { PENDING_PASSES, pendingView, questionView } from '../public/assets/js/ai-model.js';
 
 const ANN = '0000-0002-1825-0097';
 let app; let ann; let key; let pid;
@@ -47,4 +47,21 @@ test('an agreed entry nobody typed waits for the notation review', async () => {
   assert.deepEqual((await entry()).ai_pending, [{ sweep: 'types', open: false }]);
   await app.call(ann, 'PATCH', `/api/notation/${e.id}`, { params: [{ name: 'X', type: 'block sequences' }, { name: 'Y', type: 'block sequences' }] });
   assert.deepEqual((await entry()).ai_pending, []);
+});
+
+// Regression (fact 1852, 10 December 2026): the AI that wrote the fact in the project notation asked a person a question. The fact page
+// uses the compact notice, which said only "a question for a person" and kept the question in a tooltip, so nobody saw it, never on a
+// phone; and it said to answer with "Faithful or Unfaithful", buttons that are called Same meaning and Not the same.
+test('the compact notice writes out a question for a person, and how to answer it with the buttons the page has', () => {
+  const src = fs.readFileSync('public/assets/js/components.js', 'utf8');
+  const compact = src.slice(src.indexOf('export const AiPending'), src.indexOf('export const AiAction')).split('v-else-if')[0];
+  assert.match(compact, /v-for="q in asks"[^]*<math-text :text="q\.text"\/>[^]*q\.answer/, 'the question and its answer are in the text, not in a tooltip');
+  assert.doesNotMatch(compact, /'a question for a person'\]/);
+  const q = questionView({ kind: 'rewrite', fact_id: 1852, text: 'Is entry 536 the intended way?' });
+  const facts = fs.readFileSync('public/assets/js/views/facts.js', 'utf8');
+  for (const label of ['Same meaning', 'Not the same']) {
+    assert.ok(q.answer.includes(label), label);
+    assert.ok(facts.includes(`${label}</button>`), `the page has a button ${label}`);
+  }
+  assert.doesNotMatch(q.answer, /Faithful|Unfaithful/);
 });

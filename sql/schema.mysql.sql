@@ -350,6 +350,7 @@ CREATE TABLE IF NOT EXISTS fact_reviews (
   ai_generation_ms INT UNSIGNED NULL,     -- generation time, when the client measured it
   verdict VARCHAR(12) NOT NULL,           -- the proof: correct, gap, incorrect
   statement_verdict VARCHAR(8) NULL,      -- the result itself: true, false, unsure (NULL: not stated)
+  with_source TINYINT(1) NULL,            -- an AI referee read the paper the fact was taken from (NULL: not, or not known)
   body_html MEDIUMTEXT NULL,
   created_at DATETIME NOT NULL,
   updated_at DATETIME NOT NULL,

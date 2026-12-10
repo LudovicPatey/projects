@@ -17,7 +17,7 @@ const VERDICT = { correct: 'found it correct', gap: 'found a gap', incorrect: 'f
 /** One step: who, what they said, and the proof it produced. */
 export function repairStep(s, proofNumber = () => null) {
   const who = s.model || s.person || 'A member';
-  if (s.step === 'note') return { icon: 'restore', tone: 'muted', who: 'The platform', what: { reopened_with_paper: 'Reopened the repair, with the paper', reopened_paper_missing: 'Reopened the repair: the paper was missing' }[s.outcome] || 'Note', text: s.text || '' };
+  if (s.step === 'note') return { icon: 'restore', tone: 'muted', who: 'The platform', what: { reopened_with_paper: 'Reopened the repair, with the paper', reopened_paper_missing: 'Reopened the repair: the paper was missing', replaced_by_paper_review: 'Closed the repair: the fact was reviewed again with its paper' }[s.outcome] || 'Note', text: s.text || '' };
   if (s.step === 'review') return { icon: s.verdict === 'incorrect' ? 'x' : 'help', tone: 'warn', who, what: `Reviewed the proof and ${VERDICT[s.verdict] || 'found a flaw'}`, text: s.text || '' };
   if (s.step === 'repair') {
     if (s.outcome === 'repaired') { const n = proofNumber(s.proof_id); return { icon: 'edit', tone: 'ai', who, what: `Repaired it${n ? `: ${typeof n === 'number' ? `proof ${n}` : n}` : ''}`, text: s.text || '', proof: s.proof_id || null }; }
@@ -30,8 +30,12 @@ export function repairStep(s, proofNumber = () => null) {
 
 /** The whole repair as the page shows it. `proofNumber(id)` gives the number of a proof among the fact's proofs, or words naming it. */
 export function repairView(r, proofNumber) {
-  const st = REPAIR_STATE[r?.state];
+  let st = REPAIR_STATE[r?.state];
   if (!st) return null;
+  // Closed because the review it answered, made without the fact's paper, was replaced by a review with the paper (fact 1411).
+  if (r.state === 'closed' && r.steps?.at(-1)?.outcome === 'replaced_by_paper_review') {
+    st = { ...st, head: 'Closed: reviewed again with the paper', text: 'The review this repair answered was made without the paper the fact was taken from. The review with the paper now counts, and these steps are kept for the record.' };
+  }
   const open = r.state === 'repair' || r.state === 'check';
   return { ...st, open, round: open ? `Round ${r.round} of ${r.rounds}` : `${r.round} round${r.round === 1 ? '' : 's'}`, asked: r.asked_by ? `Asked by ${r.asked_by}` : null,
     counterexample: r.counterexample || null,

@@ -28,7 +28,7 @@ final class Procedures
             'notation' => ['label' => 'Project notation', 'description' => 'Propose a common notation for the project, and write facts again in it, when a member asks.', 'tier' => 'strong', 'capabilities' => []],
             'consolidate' => ['label' => 'Consolidate the facts', 'description' => 'After extractions, read the whole facts database and propose merges of duplicates, links across sources, open questions, subject tags, the cited results behind the outside references of proofs, and the project\'s notation.', 'tier' => 'strong', 'capabilities' => []],
             'rewrite_check' => ['label' => 'Check rewrites', 'description' => 'Compare each fact an AI rewrote in the project notation with its original, and say whether it states exactly the same. A rewrite found unfaithful is not shown. People can overrule the verdict.', 'tier' => 'strong', 'capabilities' => []],
-            'proof_review' => ['label' => 'Review proofs', 'description' => 'Referee the proofs nobody reviewed yet, a few at a time, as an independent reader: correct, a gap, or an error. Each review is shown with its model, like any AI review, and people can review the fact too. A client that can use another company\'s AI reviews with it: its check is the more independent.', 'tier' => 'strong', 'capabilities' => [], 'independent' => true],
+            'proof_review' => ['label' => 'Review proofs', 'description' => 'Referee the proofs nobody reviewed yet, a few at a time, as an independent reader: correct, a gap, or an error. Each review is shown with its model, like any AI review, and people can review the fact too. A fact taken from a paper is reviewed with the paper, whose definitions and earlier results its proof may use; one found flawed without its paper is reviewed again with it, and that review replaces the earlier one. A client that can use another company\'s AI reviews with it: its check is the more independent.', 'tier' => 'strong', 'capabilities' => ['document'], 'independent' => true],
             'proof_repair' => ['label' => 'Repair proofs', 'description' => 'When an AI review finds a gap or an error, an AI of another company repairs the proof, says why the review is wrong, or that the gap cannot be fixed. A fact taken from a paper is repaired with the paper, whose claims and definitions may fill the gap. A repaired proof is added as another proof: the reviewed text never changes.', 'tier' => 'strong', 'capabilities' => ['document'], 'independent' => true],
             'repair_check' => ['label' => 'Check repairs', 'description' => 'An AI of the reviewer\'s side checks a repaired proof, or the answer that the review was wrong, with the paper when the fact comes from one. Rounds go on until both sides agree on a proof or on a gap, or ' . ProofRepair::ROUNDS . ' rounds have passed: then people decide, with both sides\' arguments.', 'tier' => 'strong', 'capabilities' => ['document'], 'independent' => true],
             'statement_fix' => ['label' => 'Correct statements', 'description' => 'When a member says a statement is wrong (its base system, a hypothesis, a quantifier), an AI proposes up to ' . StatementFix::PROPOSALS . ' corrected statements, each with a proof, checking the source, or says the statement is right as it is. Nothing changes until another company\'s AI accepts a proposal and a member chooses.', 'tier' => 'strong', 'capabilities' => ['document'], 'independent' => true],
@@ -205,8 +205,8 @@ both; for a faithful one, an empty string or a short remark. Answer in "checks",
 a rewrite you cannot judge, rather than guess. An unfaithful rewrite is not shown, and the original stays as it is.
 TXT,
         'proof_review' => <<<'TXT'
-TASK: "facts" in task.json lists facts of the project whose proofs nobody reviewed yet. Act as a strict, independent referee of each one.
-Another AI wrote them, from papers or its own work, so assume nothing. First read its "definitions": the meaning of its terms and
+TASK: "facts" in task.json lists facts of the project whose proofs need a review. Act as a strict, independent referee of each one.
+An AI wrote them, from papers or its own work, so assume nothing. First read its "definitions": the meaning of its terms and
 symbols, from the fact itself and from the project notation. A term defined there is not a gap; a term used but defined nowhere, nor
 standard, is one. An empty list of "dependencies" means the proof relies only on standard facts. Check the statement and every step of the proof, relative to its
 "dependencies": assume that each dependency holds as stated, including a "cited" one, a result of another work that people check
@@ -216,6 +216,15 @@ that proof is not under review. Do not search the web: a proof may rely only on 
 of other works in the fact's "outside_refs". The platform follows each of those: it becomes a cited result that people check against its
 source. Assume such a result says what the proof quotes, check that the proof uses it that way, and name it in "explanation": it is not a
 gap. If it uses a result of another work that is in neither list, report a gap that names it.
+A fact with "from_document": true was taken from the paper in "document", and its proof is that paper's proof, as the extraction wrote
+it down. Find its passage ("sources" gives the page) and read the paper before it: its definitions, its standing conventions and
+hypotheses (a fixed coloring, "every condition is arithmetic", a base theory), and its earlier numbered results. Referee the fact in
+that context: a step that uses what the paper defines or proves earlier is justified, as if that were a dependency. Name it in
+"explanation" with its page and number ("Definition 2.4, p. 5"), so that the project can add it. A gap is a step the paper itself does
+not justify: one it leaves to the reader without an easy argument, a "similar argument" sketch, or a claim nothing supports. Say whether
+the paper's proof has that gap too, or only the extraction does: an extraction that left out what the paper proves is a gap in the fact,
+named with the passage that fills it. The paper's own conventions can make a degenerate case the paper ignores harmless: read the
+statement as the paper means it, and report such a case as a gap only if the paper's conventions do not exclude it.
 A proof that only says the source proves it, or "follows at once from Lemma 3.1", is correct when the dependencies it names give the
 result at once; otherwise it is a gap.
 "sources" quotes the passages the fact was taken from. Compare the statement's base theory, axioms and hypotheses with them: when the statement
@@ -800,13 +809,16 @@ TXT,
             case 'proof_review':
                 // Only the facts of this batch, once each, at the revision it read. A model never reviews what it wrote: that one is skipped.
                 $mine = array_flip(AiTaskController::batchFacts($t)); $ids = []; $by = ['correct' => 0, 'gap' => 0, 'incorrect' => 0]; $refused = 0;
+                $snap = json_decode((string)($t['snapshot_json'] ?? ''), true) ?: [];
+                $paper = !empty($snap['paper']) ? array_flip(array_map('intval', $snap['with_paper'] ?? [])) : [];
                 $each = is_numeric($seconds) ? $seconds / max(1, count($answer['reviews'])) : null;
                 foreach ($answer['reviews'] as $v) {
                     $fid = (int)$v['fact_id'];
                     if (!isset($mine[$fid]) || in_array($fid, $ids, true)) continue;
                     $text = trim((string)$v['explanation']) ?: ($v['verdict'] === 'correct' ? 'No issue found.' : '');
                     if ($text === '') continue;
-                    try { FactController::recordReview(Request::internal(['verdict' => $v['verdict'], 'body_text' => $text, 'ai_model' => $model, 'generation_seconds' => $each], ['id' => $fid])); }
+                    // Reviewed with the paper it was taken from (Sweeps::reviewBatch): this review replaces those made without it.
+                    try { FactController::recordReview(Request::internal(['verdict' => $v['verdict'], 'body_text' => $text, 'ai_model' => $model, 'generation_seconds' => $each, 'with_source' => isset($paper[$fid])], ['id' => $fid])); }
                     catch (HttpError $e) { if (!in_array($e->status, [403, 409, 422], true)) throw $e; $refused++; continue; }
                     $ids[] = $fid; $by[$v['verdict']]++;
                 }

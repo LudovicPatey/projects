@@ -10,6 +10,14 @@ export function stance(v) {
   return { key: 'gap', label: v.verdict === 'gap' ? 'Gap' : 'Proof wrong', cls: 'amber' };
 }
 
+/**
+ * Whether a review of the fact's own proof still disputes it: one that found a flaw, unless a review made with the fact's paper
+ * replaced it (`replaced_by_paper`, src/ProofRepair.php). Fact 1411 showed "Disputed" over a proof the review with the paper accepted.
+ */
+export function proofDisputed(reviews) {
+  return (reviews || []).some((v) => v.verdict !== 'correct' && !v.replaced_by_paper);
+}
+
 export const PROOF_STATE = {
   accepted: { label: 'Accepted', cls: 'green' },
   flawed: { label: 'Disputed', cls: 'amber' },

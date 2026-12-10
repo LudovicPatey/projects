@@ -67,8 +67,9 @@ final class ProofRepair
     {
         $open = Db::value("SELECT id FROM proof_repairs WHERE kind = 'proof' AND fact_id = ? AND revision_no = ? AND state IN ('repair', 'check')", [$v['fact_id'], $v['revision_no']]);
         if ($open) return (int)$open;
-        // One repair per review: a settled one is not started again by the same review.
-        $done = Db::value("SELECT id FROM proof_repairs WHERE kind = 'proof' AND review_id = ? AND revision_no = ?", [$v['id'], $v['revision_no']]);
+        // One repair per review: a settled one is not started again by the same review. A review its model wrote again with the paper
+        // closed the repairs of its first version (afterPaperReview): it is a new objection.
+        $done = Db::value("SELECT id FROM proof_repairs WHERE kind = 'proof' AND review_id = ? AND revision_no = ? AND state <> 'closed'", [$v['id'], $v['revision_no']]);
         if ($done && $by === null) return (int)$done;
         // Both sides already agreed this statement is false, with a counterexample: the review that says so is that repair's conclusion,
         // not a new objection. Repairing again wrote the same counterexample twice (facts 1861 and 1862 against 1853).
@@ -439,7 +440,38 @@ final class ProofRepair
     {
         // Regression: after a gap, a correction that found the statement right and proved it anew (its proof added to the fact, with the
         // check as its review: StatementFix::sameAsProofs) settles the review too, as an agreed repair does. It used to stay disputed (1374).
-        return array_fill_keys(array_map('intval', array_column(Db::all("SELECT review_id FROM proof_repairs WHERE project_id = ? AND ((kind = 'proof' AND state = 'proof')
-            OR (kind = 'statement' AND state = 'kept' AND proposal_json LIKE '%\"as_proof\":%'))", [$pid]), 'review_id')), true);
+        $settled = array_column(Db::all("SELECT review_id FROM proof_repairs WHERE project_id = ? AND ((kind = 'proof' AND state = 'proof')
+            OR (kind = 'statement' AND state = 'kept' AND proposal_json LIKE '%\"as_proof\":%'))", [$pid]), 'review_id');
+        // A flaw an AI found without the paper the fact was taken from, once an AI reviewed it with that paper: the later review counts.
+        // Without the paper, a referee reported as gaps what the paper sets up earlier (fact 1411, Definition 2.4 of its paper).
+        $replaced = array_column(Db::all("SELECT v.id FROM fact_reviews v JOIN facts f ON f.id = v.fact_id WHERE f.project_id = ? AND v.reviewer_kind <> 'human' AND v.verdict <> 'correct' AND COALESCE(v.with_source, 0) = 0
+            AND EXISTS (SELECT 1 FROM fact_reviews w WHERE w.fact_id = v.fact_id AND w.revision_no = v.revision_no AND w.reviewer_kind <> 'human' AND w.with_source = 1)", [$pid]), 'id');
+        return array_fill_keys(array_map('intval', array_merge($settled, $replaced)), true);
+    }
+
+    /** The reviews of a fact that a review with its paper replaced: AI reviews of its revision that found a flaw without the paper. */
+    public static function replacedByPaper(int $fid, int $revision): array
+    {
+        if (!Db::value("SELECT 1 FROM fact_reviews WHERE fact_id = ? AND revision_no = ? AND reviewer_kind <> 'human' AND with_source = 1", [$fid, $revision])) return [];
+        return array_map('intval', array_column(Db::all("SELECT id FROM fact_reviews WHERE fact_id = ? AND revision_no = ? AND reviewer_kind <> 'human' AND verdict <> 'correct' AND COALESCE(with_source, 0) = 0", [$fid, $revision]), 'id'));
+    }
+
+    /**
+     * An AI reviewed a fact with its paper. The repairs that answered a review made without it close with a note: those of reviews it
+     * replaced, unless they agreed on a proof or a counterexample, and every one of the review its model just wrote again with the
+     * paper (`$rewritten`), whose first version they answered. A proof they agreed on stays among the fact's proofs, with its reviews.
+     * If the review with the paper finds a flaw, it starts its own repair.
+     */
+    public static function afterPaperReview(int $fid, int $revision, array $rewritten = []): void
+    {
+        $replaced = self::replacedByPaper($fid, $revision);
+        foreach (Db::all("SELECT * FROM proof_repairs WHERE kind = 'proof' AND fact_id = ? AND revision_no = ? AND state NOT IN ('refuted', 'closed')", [$fid, $revision]) as $r) {
+            $rid = (int)$r['review_id'];
+            if (!in_array($rid, $rewritten, true) && !(in_array($rid, $replaced, true) && $r['state'] !== 'proof')) continue;
+            $steps = json_decode((string)$r['steps_json'], true) ?: [];
+            $steps[] = ['step' => 'note', 'model' => null, 'person' => null, 'outcome' => 'replaced_by_paper_review', 'at' => Db::now(),
+                'text' => 'Closed: the review this repair answered was made without the paper the fact was taken from. An AI has reviewed it again with the paper, and that review now counts.'];
+            Db::update('proof_repairs', ['state' => 'closed', 'steps_json' => json_encode($steps), 'updated_at' => Db::now()], 'id = :id', ['id' => $r['id']]);
+        }
     }
 }

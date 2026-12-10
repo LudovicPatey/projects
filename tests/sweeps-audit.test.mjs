@@ -93,7 +93,7 @@ test('a proof is never put in the batch of the model that wrote it: it waits for
   const r = await app.call(key, 'POST', `/api/projects/${p}/facts/batch`, { format: 'native', ai_model: 'claude-sonnet-5-5', facts: [
     { ref: 'own', title: 'own', kind: 'lemma', labels: ['conclusion'], method: 'deduced', statement_text: 'S.', proof_text: 'P.' }] });
   const fid = r.data.created[0].id;
-  const claimAs = (model) => app.call(key, 'POST', '/api/ai/tasks/claim', { client_name: 'c', ai_model: model, project_id: p, kinds: ['proof_review'], features: ['procedures', 'review'], capabilities: [] });
+  const claimAs = (model) => app.call(key, 'POST', '/api/ai/tasks/claim', { client_name: 'c', ai_model: model, project_id: p, kinds: ['proof_review'], features: ['procedures', 'review'], capabilities: ['web_search', 'document'] });
   assert.equal((await claimAs('claude-sonnet-5-5')).data.task, null, 'its own proof is not offered to the model that wrote it');
   const t = (await claimAs('claude-opus-5-5')).data.task;
   assert.ok(t, 'another model still gets it'); assert.deepEqual(t.context.facts.map((f) => f.fact_id), [fid]);
