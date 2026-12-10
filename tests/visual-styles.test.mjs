@@ -50,3 +50,14 @@ test('the layout auditor is valid and checks what AGENTS.md promises', () => {
   const agents = fs.readFileSync('AGENTS.md', 'utf8');
   assert.match(agents, /scripts\/visual-audit\.js/);
 });
+
+// Regression (10 December 2026): suggested references on the AI page showed their model in a span of class "badge", the rail's unread
+// counter, absolutely placed: every model name left its card and piled up at the top right of the page, a red "claude-opus-5-5" pill
+// under the header. The class is the rail's alone.
+test('the rail\'s absolutely placed "badge" class is used by the rail only', () => {
+  const files = ['public/assets/js/main.js', 'public/assets/js/components.js', 'public/assets/js/search.js', ...fs.readdirSync('public/assets/js/views').map((f) => `public/assets/js/views/${f}`)];
+  const uses = files.flatMap((f) => [...fs.readFileSync(f, 'utf8').matchAll(/class="badge(?:[\s"])[^>]*>/g)].map((m) => `${f}: ${m[0]}`));
+  assert.ok(uses.length >= 2, 'the rail uses it');
+  assert.deepEqual(uses.filter((u) => !u.startsWith('public/assets/js/main.js')), []);
+  assert.match(rules(appCss).find((r) => r.selector === '.badge')?.body || '', /position:\s*absolute/, 'the rule this guards');
+});

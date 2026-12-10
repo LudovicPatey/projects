@@ -146,7 +146,7 @@ export const AiView = {
               <div class="ai-sugg-main"><b><math-text :text="s.title"/></b>
                 <small>{{ [s.authors, s.year, s.venue].filter(Boolean).join(' · ') }}</small>
                 <p>{{ s.reason_text }}</p>
-                <div class="ai-sugg-meta"><a v-if="suggestionLink(s)" :href="suggestionLink(s).href" target="_blank" rel="noopener noreferrer">{{ suggestionLink(s).label }} ↗</a><span class="badge ai">{{ s.ai_model }}</span><span v-if="s.ai_user_name">via {{ s.ai_user_name }}</span></div>
+                <div class="ai-sugg-meta"><a v-if="suggestionLink(s)" :href="suggestionLink(s).href" target="_blank" rel="noopener noreferrer">{{ suggestionLink(s).label }} ↗</a><ai-meta :model="s.ai_model" :user="s.ai_user_name"/></div>
               </div>
               <div class="ai-sugg-actions"><button class="btn sm primary" :title="explain('suggestion.accept')" @click="decide(s, 'accept')"><icon name="check" :size="13"/> Accept</button><button class="btn sm" :title="explain('suggestion.reject')" @click="decide(s, 'reject')">Reject</button></div>
             </article>
