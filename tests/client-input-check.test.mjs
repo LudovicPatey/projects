@@ -24,6 +24,8 @@ if len(prompt) > 1048576:  # Codex's own limit
 m = re.search(r'"input_check": "(\\w+)"', prompt)
 if os.environ.get("FAKE_MODE") == "reads" and not m:  # a codex that can open its folder
     m = re.search(r'"input_check": "(\\w+)"', open(os.path.join(a[a.index("-C") + 1], "task.json")).read())
+if os.environ.get("FAKE_MODE") == "partial" and m:
+    assert os.path.getsize(os.path.join(a[a.index("-C") + 1], "document.txt")) == 1_200_000
 check = m.group(1) if m and os.environ.get("FAKE_MODE") != "never" else ""
 open(a[a.index("-o") + 1], "w").write(json.dumps({"summary": "Rewrote it." if check else "I could not read task.json.", "input_check": check}))
 `;
@@ -81,7 +83,7 @@ try:
     print("accepted")
 except RuntimeError as e:
     print(str(e))`);
-  assert.match(out, /The AI could not read the data of its task \(task\.json\): nothing was recorded, and the task will be tried again\./);
+  assert.match(out, /The AI did not confirm it read task\.json\. It also missed the check with the JSON in its prompt\./);
 });
 
 // The cause, found in codex's source: its elevated Windows sandbox lets commands read the folders directly in the user's home,
@@ -124,4 +126,24 @@ print(json.dumps([answer, oq.prompt_fits("codex", "y" * 1_100_000), oq.prompt_fi
   assert.doesNotMatch(sent[0], /BEGIN FILE/, 'the paper stays in the folder');
   assert.ok(sent[0].length < 1048576);
   assert.equal(big, false); assert.equal(small, true);
+});
+
+// A large paper used to rule out the fallback even when the task JSON itself was small.
+test('a missing input receipt retries with just the task JSON if the paper is too large to inline', () => {
+  const { dir, env } = fresh('partial');
+  const out = python(env, `
+with tempfile.TemporaryDirectory() as t:
+    work = pathlib.Path(t)
+    (work / "task.json").write_text(json.dumps({"task": {"kind": "statement_fix"}, "corrections": [1]}), encoding="utf-8")
+    (work / "document.txt").write_text("x" * 1_200_000, encoding="utf-8")
+    answer = oq.run_ai("codex", "Do it.\\n\\nRead task.json in the current folder to begin.", schema, work, "m", False, 60)[0]
+    assert (work / "document.txt").stat().st_size == 1_200_000
+print(json.dumps(answer))`);
+  assert.deepEqual(JSON.parse(out.trim().split('\n').pop()), { summary: 'Rewrote it.' });
+  const sent = prompts(dir);
+  assert.equal(sent.length, 2);
+  assert.doesNotMatch(sent[0], /BEGIN FILE/);
+  assert.match(sent[1], /BEGIN FILE task\.json/);
+  assert.match(sent[1], /Read any other files the task needs from the current folder/);
+  assert.doesNotMatch(sent[1], /BEGIN FILE document\.txt/);
 });
