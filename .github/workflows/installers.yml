@@ -93,7 +93,20 @@ jobs:
         run: |
           npm ci --no-audit --no-fund
           npm run engine
-          npx electron-builder --mac dmg --${{ matrix.arch }} --publish never
+          set -o pipefail
+          log=$(mktemp)
+          trap 'rm -f "$log"' EXIT
+          for attempt in 1 2 3; do
+            rm -f dist/open-questions-ai-mac-${{ matrix.arch }}.dmg
+            if npx electron-builder --mac dmg --${{ matrix.arch }} --publish never 2>&1 | tee "$log"; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ] || ! grep -q "Unable to detach device cleanly: hdiutil: couldn't eject .*Resource busy" "$log"; then
+              exit 1
+            fi
+            echo "DMG device is busy; retrying the image build ($attempt/3)."
+            sleep 15
+          done
       - name: Check the engine
         working-directory: client/desktop
         run: build/engine/oq --version
