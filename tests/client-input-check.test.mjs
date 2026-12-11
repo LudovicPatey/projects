@@ -19,7 +19,11 @@ import json, os, re, sys
 a = sys.argv[1:]
 prompt = sys.stdin.read()
 with open(os.environ["FAKE_LOG"], "a") as f: f.write(json.dumps(prompt) + "\\n")
+if len(prompt) > 1048576:  # Codex's own limit
+    sys.stderr.write('Error: turn/start failed: Input exceeds the maximum length of 1048576 characters. "input_too_large"'); sys.exit(1)
 m = re.search(r'"input_check": "(\\w+)"', prompt)
+if os.environ.get("FAKE_MODE") == "reads" and not m:  # a codex that can open its folder
+    m = re.search(r'"input_check": "(\\w+)"', open(os.path.join(a[a.index("-C") + 1], "task.json")).read())
 check = m.group(1) if m and os.environ.get("FAKE_MODE") != "never" else ""
 open(a[a.index("-o") + 1], "w").write(json.dumps({"summary": "Rewrote it." if check else "I could not read task.json.", "input_check": check}))
 `;
@@ -98,4 +102,26 @@ print(json.dumps([oq.ai_work_root("nt", {"USERPROFILE": "C:\\\\Users\\\\lu"}), o
     const at = src.indexOf(entry);
     assert.match(src.slice(at, at + 900), /prepare_work_root\(\)/, `${entry} makes the folder at startup`);
   }
+});
+
+// Regression (task 2367, 11 December 2026): codex on a Mac was once taken for unable to read its folder, so from then on its files
+// came in the prompt. A repair of a fact taken from a paper wrote the paper's text there: 1,689,924 characters, refused by codex
+// ("Input exceeds the maximum length of 1048576 characters"), three times. Files that do not fit stay in the folder.
+test('files too long for the prompt are read in the folder, even by a tool that got its files in the prompt', () => {
+  const { dir, env } = fresh('reads');
+  const out = python(env, `
+oq.INLINE_INPUT.add("codex")
+with tempfile.TemporaryDirectory() as t:
+    work = pathlib.Path(t)
+    (work / "task.json").write_text(json.dumps({"task": {"kind": "proof_repair"}, "repairs": [1]}), encoding="utf-8")
+    (work / "document.txt").write_text("x" * 1_200_000, encoding="utf-8")
+    answer = oq.run_ai("codex", "Do it.\\n\\nRead task.json in the current folder to begin.", schema, work, "m", False, 60)[0]
+print(json.dumps([answer, oq.prompt_fits("codex", "y" * 1_100_000), oq.prompt_fits("codex", "y" * 900_000)]))`);
+  const [answer, big, small] = JSON.parse(out.trim().split('\n').pop());
+  assert.deepEqual(answer, { summary: 'Rewrote it.' });
+  const sent = prompts(dir);
+  assert.equal(sent.length, 1, 'asked once');
+  assert.doesNotMatch(sent[0], /BEGIN FILE/, 'the paper stays in the folder');
+  assert.ok(sent[0].length < 1048576);
+  assert.equal(big, false); assert.equal(small, true);
 });
