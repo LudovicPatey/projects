@@ -72,7 +72,7 @@ const App = {
       return `#/help?a=${r.name === 'profile' ? 'account' : r.name === 'feedback' ? 'feedback' : 'create-project'}`;
     },
     listViews() { return ['questions', 'conversations', 'facts', 'files', 'bib']; },
-    itemOpen() { const r = store.route; return !!(r.id || r.query?.compose || r.query?.upload); },
+    itemOpen() { const r = store.route; return !!(r.id || r.query?.compose || r.query?.upload || (r.view === 'questions' && r.query?.overview === '1')); },
     backLink() { return link(store.route.view, null, store.route.query?.mode ? { mode: store.route.query.mode } : null); },
     unreadTotal() { return Object.values(store.counters.totals || {}).reduce((a, b) => a + b, 0); },
     projectInitials() {

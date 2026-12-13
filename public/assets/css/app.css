@@ -1165,6 +1165,15 @@ input:focus-visible, select:focus-visible, textarea:focus-visible { outline: non
 .q-link { display: inline-flex; align-items: center; max-width: 100%; border: 1px solid var(--line); border-radius: 7px; background: var(--panel-2); }
 .q-link a { display: inline-flex; align-items: center; gap: 5px; min-width: 0; padding: 3px 3px 3px 8px; color: var(--text); font-size: 12.5px; overflow-wrap: anywhere; }
 .q-section { margin-top: 24px; padding-top: 16px; border-top: 1px solid var(--line); }
+.q-mobile-overview { display: none; }
+@media (max-width: 640px) {
+  .q-mobile-overview { display: flex; align-items: center; gap: 8px; padding: 9px 14px; border-bottom: 1px solid var(--line); font-size: 13px; }
+}
+.q-project-searches { display: grid; gap: 12px; min-width: 0; }
+.q-project-searches .panel { min-width: 0; }
+.q-project-searches .panel > header { margin-bottom: 10px; }
+.q-project-searches summary { cursor: pointer; }
+.q-plan-text { white-space: pre-line; overflow-wrap: anywhere; }
 .q-section > header { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
 .qf-intro { margin: 0 0 10px; }
 .qf-intro .icon { vertical-align: -2px; color: #d97706; }
@@ -1200,7 +1209,7 @@ input:focus-visible, select:focus-visible, textarea:focus-visible { outline: non
 .q-s-head > b:not(.ios-badge) { min-width: 0; font-size: 13.5px; overflow-wrap: anywhere; }
 .q-s-head small { margin-left: auto; flex: none; color: var(--muted); }
 .q-chev { flex: none; color: var(--muted); font-size: 16px; transition: transform .12s; }
-.q-strategy.on .q-chev { transform: rotate(90deg); }
+.q-strategy.on .q-chev, .q-strategy[open] .q-chev { transform: rotate(90deg); }
 .q-s-body { padding: 2px 14px 14px; border-top: 1px solid var(--line-2); }
 .q-follow { display: flex; align-items: flex-start; gap: 8px; margin: 10px 0 0; padding: 8px 10px; border-radius: 6px; background: var(--panel-2); color: var(--text); font-size: 13px; line-height: 1.45; }
 .q-follow > .icon, .q-follow > svg { flex: none; margin-top: 2px; color: var(--muted); }

@@ -42,7 +42,7 @@ final class AiTaskController
     private const MAX_CONVERSATION_MESSAGES = 1000;
     private const MAX_CONVERSATION_CHARS = 600000;
     /** Raise it when a client release needs new server features: older platforms are then not offered that release. */
-    public const API_LEVEL = 3;
+    public const API_LEVEL = 4;
 
     /** Every kind of work: the client's own, and the platform's procedures. */
     public static function kinds(): array
@@ -169,6 +169,12 @@ final class AiTaskController
         foreach (Db::all(self::listSql() . " WHERE t.project_id = ? AND t.status = 'failed' AND (t.created_at >= ? OR t.finished_at >= ?) AND " . self::visibleSql('t') . ' ORDER BY t.id DESC LIMIT 200', [$pid, $week, $week, $me]) as $t) {
             if (!isset($listed[(int)$t['id']])) $tasks[] = $t;
         }
+        // A run linked from Questions can be older than the AI page's general history.
+        $selected = (int)($_GET['task'] ?? 0);
+        if ($selected && !in_array($selected, array_map('intval', array_column($tasks, 'id')), true)) {
+            $task = Db::one(self::listSql() . ' WHERE t.project_id = ? AND t.id = ? AND ' . self::visibleSql('t'), [$pid, $selected, $me]);
+            if ($task) $tasks[] = $task;
+        }
         $counts = ['pending' => 0, 'running' => 0, 'done' => 0, 'failed' => 0, 'cancelled' => 0];
         foreach (Db::all('SELECT t.status, COUNT(*) AS n FROM ai_tasks t WHERE t.project_id = ? AND ' . self::visibleSql('t') . ' GROUP BY t.status', [$pid, $me]) as $c) {
             $counts[$c['status']] = (int)$c['n'];
@@ -189,8 +195,9 @@ final class AiTaskController
         $pid = $r->int('id');
         Access::member($pid);
         $kind = $r->str('kind');
-        // A person's own client may record the Danus run they just launched, and nothing else.
-        if (Auth::isAi() && !(Auth::isClient() && $kind === 'derive')) throw new HttpError(403, 'Only a person can do this.');
+        // Only a member's client records a proof search it is launching.
+        if ($kind === 'derive' && !Auth::isClient()) throw new HttpError(403, 'Start proof searches manually from your AI client.');
+        if (Auth::isAi() && $kind !== 'derive') throw new HttpError(403, 'Only a person can do this.');
         if (!in_array($kind, self::kinds(), true)) throw new HttpError(422, 'Choose what the AI should do.');
         if (in_array($kind, ['rewrite_check', 'second_reading', 'proof_review', 'proof_repair', 'repair_check', 'statement_fix', 'fix_check', 'relink', 'relink_check', 'instruct'], true)) throw new HttpError(422, 'The platform queues this on its own, whenever there is work for it.');
         $usage = self::usage((int)Auth::id());
@@ -263,7 +270,7 @@ final class AiTaskController
     public static function queueFor(int $pid, string $kind, string $type, int $id, int $by, string $note): string
     {
         $names = ['review' => 'Independent review', 'lean' => 'Lean proof', 'source_check' => 'Source check', 'notation' => 'Rewrite in the project notation',
-            'extract' => 'Extraction of facts', 'derive' => 'Search for new facts', 'bib' => 'Search for references'];
+            'extract' => 'Extraction of facts', 'bib' => 'Search for references'];
         if (!isset($names[$kind])) throw new HttpError(422, 'Unknown action.');
         $versionId = null; $blobId = null; $snapshot = null;
         if ($type === 'fact') {
@@ -280,8 +287,7 @@ final class AiTaskController
                 if (self::outsideMembers($pid, $id) > 0) throw new HttpError(422, 'this conversation is private: ask for the extraction on its page, where you confirm that its results may be shared with the project.');
                 $snapshot = self::conversationSnapshot($pid, $id, false);
             } else throw new HttpError(422, 'Only a file, a reference or a conversation has facts to extract.');
-        } elseif ($kind === 'derive' && !in_array($type, ['question', 'strategy'], true)) throw new HttpError(422, 'A search for new facts works toward a question or a strategy.');
-        elseif ($kind === 'bib' && !in_array($type, ['question', 'strategy', 'bib'], true)) throw new HttpError(422, 'Not an action here.');
+        } elseif ($kind === 'bib' && !in_array($type, ['question', 'strategy', 'bib'], true)) throw new HttpError(422, 'Not an action here.');
         $usage = self::usage($by);
         if ($usage['used'] >= $usage['limit']) throw new HttpError(429, "the member has used their {$usage['limit']} AI requests of the last 24 hours.");
         // A reference search about a reference reads it as its subject's context; the queue knows it as a search for the project.
@@ -636,6 +642,7 @@ final class AiTaskController
         self::humanOnly();
         $t = self::visible($r->int('id'));
         self::mayManage($t);
+        if ($t['kind'] === 'derive') throw new HttpError(403, 'Start proof searches manually from your AI client.');
         if (!in_array($t['status'], ['failed', 'cancelled'], true)) throw new HttpError(409, 'Only a failed or cancelled task can be retried.');
         Db::update('ai_tasks', ['status' => 'pending', 'attempts' => 0, 'not_before' => null, 'error_text' => null, 'finished_at' => null, 'updated_at' => Db::now()], 'id = :id', ['id' => $t['id']]);
         Response::json(self::present(self::row((int)$t['id'])));
@@ -826,7 +833,7 @@ final class AiTaskController
         $steps = array_slice($steps, -12);
         return ['state' => in_array($state, ['starting', 'running', 'waiting', 'finishing', 'stopping', 'stopped', 'failed', 'cancelled'], true) ? $state : null,
             'reason' => $str($p['reason'] ?? null, 600), 'retry_at' => $num($p['retry_at'] ?? null), 'active_seconds' => $num($p['active_seconds'] ?? null),
-            'facts' => $num($p['facts'] ?? null), 'engine' => $str($p['engine'] ?? null, 20), 'billing' => in_array($p['billing'] ?? null, ['api', 'subscription'], true) ? $p['billing'] : null,
+            'facts' => $num($p['facts'] ?? null), 'campaign_id' => $num($p['campaign_id'] ?? null), 'engine' => $str($p['engine'] ?? null, 20), 'billing' => in_array($p['billing'] ?? null, ['api', 'subscription'], true) ? $p['billing'] : null,
             'agents' => $agents, 'steps' => $steps, 'at' => $num($p['at'] ?? null)];
     }
 
@@ -1231,7 +1238,7 @@ final class AiTaskController
     }
 
     /** The author of answers to "@AI". It is not a member of any project and has no credential. */
-    private static function assistantId(): int
+    public static function assistantId(): int
     {
         $id = Db::value('SELECT id FROM users WHERE orcid = ?', [self::ASSISTANT]);
         if ($id) return (int)$id;

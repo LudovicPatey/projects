@@ -196,7 +196,7 @@ const AI_WORK_NAME = { prover: 'Native prover', derive: 'Proof search', ask: 'Qu
  * or what waits and for whom, and what the page will show once it has worked. A Danus proof search shares its state as a strategy
  * only after its first round, so meanwhile the question would look untouched.
  */
-export function aiWorkRows(work, strategies = []) {
+export function aiWorkRows(work, strategies = [], projectWide = false) {
   // A proof search started from the client app runs the native prover: its request says where it stands, and its campaign is not listed
   // a second time while it runs.
   const fromApp = (work || []).some((w) => w.kind === 'derive' && w.status === 'running' && /\(prover\)/i.test(w.client || ''));
@@ -216,8 +216,8 @@ export function aiWorkRows(work, strategies = []) {
     }
     const on = w.strategy_id ? (strategies.find((s) => s.id === w.strategy_id)?.title ?? null) : null;
     // A run that ended stays listed a while with why it stopped and its last steps (QuestionController::RUN_SHOWN_HOURS).
-    if (w.status === 'done' || w.status === 'failed') {
-      return { id: w.id, href: w.id, running: false, ended: true, head: `${name} ${w.status === 'failed' ? 'stopped on an error' : 'ended'}`, on,
+    if (['done', 'failed', 'cancelled'].includes(w.status)) {
+      return { id: w.id, href: w.id, running: false, ended: true, head: `${name} ${w.status === 'failed' ? 'stopped on an error' : w.status === 'cancelled' ? 'cancelled' : 'ended'}`, on,
         who: [w.client || 'An AI client', w.ai_model, w.owner && `for ${w.owner}`].filter(Boolean).join(' · '), at: w.finished_at, when: 'ended',
         // Its last state already gives the reason it stopped: said once.
         text: w.progress?.reason ? '' : w.status === 'failed' ? (w.error || 'It stopped on an error.') : (w.summary || ''), progress: w.progress, status: w.status };
@@ -226,6 +226,7 @@ export function aiWorkRows(work, strategies = []) {
       const danus = w.kind === 'derive' && /\(danus\)/i.test(w.client || '');
       const prover = w.kind === 'derive' && /\(prover\)/i.test(w.client || '');
       const text = w.kind !== 'derive' ? 'Its result appears on the AI page when it is done.'
+        : projectWide ? (prover ? 'The lead’s plan appears under Project-wide strategies after its first successful lead round.' : '')
         : prover ? 'Its strategy, Proof search with the native prover, is revised below after each lead round. The facts its verifier accepts are added as they come, and linked to this question when it stops.'
         : danus ? 'Its strategy appears below after its first round, once its agents write where the search stands, and is revised as the search goes. The facts it proves are linked to this question when it stops.'
           : 'The facts it proves are linked to this question when it stops.';

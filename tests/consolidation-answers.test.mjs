@@ -51,7 +51,7 @@ test('facts from Prove new facts start a consolidation', async () => {
   const p2 = (await app.call(ann, 'POST', '/api/projects', { title: 'Derived', question_html: '<p>Q</p>' })).data.id;
   const F = (ref) => ({ ref, title: ref, kind: 'lemma', labels: ['conclusion'], method: 'deduced', statement_text: `${ref}.`, proof_text: 'Clear.' });
   await app.call(key, 'POST', `/api/projects/${p2}/facts/batch`, { format: 'native', ai_model: 'gpt-5.5', facts: [F('x'), F('y')] });
-  const asked = (await app.call(ann, 'POST', `/api/projects/${p2}/ai/tasks`, { kind: 'derive' })).data;
+  const asked = (await app.call(key, 'POST', `/api/projects/${p2}/ai/tasks`, { kind: 'derive' })).data;
   const t = (await app.call(key, 'POST', '/api/ai/tasks/claim', { client_name: 'c', ai_model: 'gpt-5.5', project_id: p2, kinds: ['derive'] })).data.task;
   assert.equal(t.id, asked.id);
   const made = (await app.call(key, 'POST', `/api/projects/${p2}/facts/batch`, { format: 'native', ai_model: 'gpt-5.5', facts: [F('z')] })).data.created;

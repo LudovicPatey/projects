@@ -20,7 +20,7 @@ test('a proof search sees statements, proofs, what it may build on, and the prop
   ] })).data.created;
   await app.call(key, 'POST', `/api/facts/${made[0].id}/reviews`, { verdict: 'correct', body_text: 'Checked.', ai_model: 'gpt-5.6-sol' });
   assert.equal((await app.call(ann, 'POST', `/api/questions/${q.id}/answers`, { answer: 'positive', fact_id: made[0].id, body_text: 'Almost: proved over ACA_0 only.' })).status, 201);
-  assert.equal((await app.call(ann, 'POST', `/api/projects/${pid}/ai/tasks`, { kind: 'derive', source_type: 'question', source_id: q.id })).status, 201);
+  assert.equal((await app.call(key, 'POST', `/api/projects/${pid}/ai/tasks`, { kind: 'derive', source_type: 'question', source_id: q.id })).status, 201);
   const t = (await app.call(key, 'POST', '/api/ai/tasks/claim', { client_name: 'c', ai_model: 'x', kinds: ['derive'], project_id: pid })).data.task;
   const a = t.context.facts.find((f) => f.id === made[0].id); const b = t.context.facts.find((f) => f.id === made[1].id);
   assert.match(a.statement, /computes/); assert.match(a.proof, /coding lemma/);

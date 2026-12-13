@@ -934,6 +934,16 @@ CREATE TABLE IF NOT EXISTS prover_campaigns (
   FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+-- One Mail thread for an app-launched proof run. The pending message supports retrying a failed reply.
+CREATE TABLE IF NOT EXISTS prover_run_mail (
+  task_id INT UNSIGNED PRIMARY KEY,
+  conversation_id INT UNSIGNED NOT NULL UNIQUE,
+  pending_id INT UNSIGNED NULL,
+  FOREIGN KEY (task_id) REFERENCES ai_tasks(id) ON DELETE CASCADE,
+  FOREIGN KEY (conversation_id) REFERENCES conversations(id) ON DELETE CASCADE,
+  FOREIGN KEY (pending_id) REFERENCES messages(id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 -- One session of one client: a worker on a lane, or the lead.
 CREATE TABLE IF NOT EXISTS prover_rounds (
   id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,

@@ -82,7 +82,7 @@ test('time is split between standard tasks and proving new facts, per project', 
   assert.equal(aiTimeSummary({ standard: { ms: 0 }, proving: { ms: 0, facts: 0 } }), 'No AI computing yet');
   assert.equal(aiTimeSummary({ standard: { ms: 120000 }, proving: { ms: 3600000, facts: 1 } }), '2 min standard · 1 h 00 min proving, 1 new fact');
   const before_ = (await app.call(ann, 'GET', `/api/projects/${pid}/dashboard`)).data.ai_time;
-  const derive = async () => (await app.call(ann, 'POST', `/api/projects/${pid}/ai/tasks`, { kind: 'derive', prompt_text: `d${Math.random()}` })).data;
+  const derive = async () => (await app.call(annKey, 'POST', `/api/projects/${pid}/ai/tasks`, { kind: 'derive', prompt_text: `d${Math.random()}` })).data;
   await derive();
   const run = (await asClient(bobKey, '/api/ai/tasks/claim', { client_name: 'Bob server', ai_model: 'claude-opus-5-5', kinds: ['derive'], project_id: pid, features: [] })).task;
   const fact = (await asClient(bobKey, `/api/projects/${pid}/facts/batch`, { format: 'native', ai_model: 'claude-opus-5-5', facts: [{ ref: 'n', title: 'New', kind: 'lemma', labels: ['conclusion'], method: 'deduced', statement_text: 'A new statement.', proof_text: 'A proof.' }] })).created[0].id;
@@ -140,7 +140,7 @@ test('a client on hold says why and until when, and so does a proof search waiti
   assert.equal((await bobServer()).hold, null, 'a hold whose time has passed is over');
   await state({ state: 'working' });
 
-  const run = (await app.call(ann, 'POST', `/api/projects/${pid}/ai/tasks`, { kind: 'derive', prompt_text: `h${Math.random()}` })).data;
+  const run = (await app.call(annKey, 'POST', `/api/projects/${pid}/ai/tasks`, { kind: 'derive', prompt_text: `h${Math.random()}` })).data;
   const t = (await asClient(bobKey, '/api/ai/tasks/claim', { client_name: 'Bob server', ai_model: 'claude-opus-5-5', kinds: ['derive'], project_id: pid, task_id: run.id, features: [] })).task;
   await asClient(bobKey, `/api/ai/tasks/${t.id}/heartbeat`, { lease: t.lease, progress: { state: 'waiting', reason: 'Claude: the weekly limit is reached.', retry_at: 4070944800, facts: 0, active_seconds: 60 } });
   const w = (await bobServer()).working;

@@ -109,19 +109,24 @@ The **Prove new facts** page runs the native prover unless the member chose Danu
 `client/oq.py`), so that the page, Home, the time and usage stops, waiting through a limit, resuming after a restart and the
 platform's view of the run are the same:
 
-- it claims the `derive` request of its goal as `<computer> (prover)`, and sends with each heartbeat where it stands
+- a member starts it manually in the client or CLI. The desktop client creates a `derive` task (or takes an older waiting request explicitly selected by the member), claims it as `<computer> (prover)`, and sends with each heartbeat where it stands
   (`prover_progress`: its agents, their rounds, its facts, its latest steps); its facts are linked to its question when it stops;
+- whole-project runs and the latest lead plan, routes and lanes are shown in the **Questions** overview from the saved campaign data;
 - it joins the campaign of the question (or of the project) and runs its agents as workers; the first takes the lead round, and on a campaign with no plan yet the others wait for that first plan (at most the lead's time limit) so that none works without a lane;
 - rounds last at most 30 minutes; at the time limit, the agents finish their round when the member chose so, otherwise they stop;
   **Stop now** stops the rounds in progress;
 - the member accepts once, for each AI, that its agents run on the computer: Claude's read only their folder, Codex's run in the
   read-only sandbox, which can read the account's files.
 - On Windows, a Codex worker gets its problem in the prompt, since Codex's sandbox there could not read its folder.
-- Models: the member's choice on the Work page, otherwise the strongest (`PROVER_MODELS`): Claude `fable`, resolved to the exact
-  model before the run; with ChatGPT `gpt-6.2-astra`, or the strongest Astra the account lists (some ChatGPT accounts refuse 6.2
-  Astra in Codex), else the account's default. The verifier uses the member's Independent review model; on Automatic, from
-  1.26.18, the next model down (`VERIFIER_MODELS`): Claude `opus`, ChatGPT the strongest Sol the account lists, since checking a
-  proof takes less than finding one. This holds also when the same AI checks its own agents (before, it used the agents' model).
+- Set the two models and their reasoning efforts on **Prove new facts** before starting. The main agent defaults to Claude Opus
+  or the strongest ChatGPT Sol the account offers. The sub-agents default to Claude Fable or the strongest Astra the account
+  offers, starting with GPT-6.3 Astra. Both default to High effort. A ChatGPT sign-in needs Codex CLI 0.177.1 or later for GPT-6.3 Astra.
+  The verifier still uses the **Independent review** setting, with Opus or Sol on Automatic.
+- **Conversation with the main agent** answers using its configured model and effort, the latest saved plan, worker notes and
+  recent rounds. Each reply is a separate AI call that can describe the work. The research agents keep running independently.
+  The first question creates a private Mail conversation for the person running the search. Questions survive a failed AI call,
+  and **Retry reply** uses the saved question. Open **Mail** to read the entire conversation after the run.
+- The CLI accepts `--lead-model`, `--lead-effort`, `--model` (sub-agents) and `--worker-effort` with the same defaults.
 - Codex asks before every call of an MCP tool, and `codex exec` can ask nobody, so the prover's server is declared with
   `default_tools_approval_mode="approve"`. Without it, on 8 December 2026, nine ChatGPT rounds ended in 30 seconds each, every call
   refused; a round whose every tool call fails is now recorded as failed, with the reason. A Codex round's summary is its last

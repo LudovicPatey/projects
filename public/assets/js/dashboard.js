@@ -127,6 +127,7 @@ export const SectionHome = {
     <template v-if="kind === 'questions'">
       <header><span class="sh-icon"><icon name="target" :size="22"/></span><div><h2>Research questions</h2><p>Big questions, their sub-questions, and the strategies to settle them.</p></div></header>
       <div class="sh-kpis"><div><b>{{ d.questions.big }}</b><span>big questions</span></div><div><b>{{ d.questions.total }}</b><span>questions in all</span></div><div><b>{{ d.questions.settled }}</b><span>settled</span></div><div><b>{{ d.questions.strategies }}</b><span>strategies</span></div></div>
+      <slot name="proof-searches"/>
       <section class="panel"><h3>Questions by status</h3><stack-bar :counts="d.questions.by_status" :segments="seg.QUESTION_SEGMENTS" label="Questions by status"/></section>
       <section class="panel"><h3>Strategies by status</h3><stack-bar :counts="d.questions.strategy_by_status" :segments="seg.STRATEGY_SEGMENTS" label="Strategies by status"/></section>
       <section class="panel"><h3>Big questions</h3><a v-for="q in d.questions.roots" :key="q.id" class="d-row" :href="link('questions', q.id)"><pill :status="q.status"/><span class="d-title"><math-text :text="q.title"/></span><small v-if="q.total">{{ q.done }}/{{ q.total }}</small><span class="chev">›</span></a><div v-if="!d.questions.roots.length" class="d-empty">No question yet.</div></section>

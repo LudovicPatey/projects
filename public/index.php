@@ -108,6 +108,7 @@ $routes = [
     // open questions and proof strategies
     ['GET',    '/api/projects/{pid}/questions',           [QuestionController::class, 'list']],
     ['POST',   '/api/projects/{pid}/questions',           [QuestionController::class, 'create']],
+    ['GET',    '/api/projects/{pid}/questions/proof-searches', [QuestionController::class, 'projectProofSearches']],
     ['GET',    '/api/questions/{id}',                     [QuestionController::class, 'show']],
     ['PATCH',  '/api/questions/{id}',                     [QuestionController::class, 'update']],
     ['DELETE', '/api/questions/{id}',                     [QuestionController::class, 'delete']],
@@ -130,6 +131,8 @@ $routes = [
     ['POST',   '/api/projects/{pid}/prover/campaigns',    [ProverController::class, 'start']],
     ['GET',    '/api/projects/{pid}/prover/campaigns',    [ProverController::class, 'list']],
     ['GET',    '/api/projects/{pid}/prover/stats',        [ProverController::class, 'stats']],
+    ['GET',    '/api/prover/runs/{id}/chat',             [ProverController::class, 'chat']],
+    ['POST',   '/api/prover/runs/{id}/chat',             [ProverController::class, 'writeChat']],
     ['GET',    '/api/prover/campaigns/{id}',              [ProverController::class, 'show']],
     ['POST',   '/api/prover/campaigns/{id}/status',       [ProverController::class, 'setStatus']],
     ['POST',   '/api/prover/campaigns/{id}/rounds',       [ProverController::class, 'claim']],

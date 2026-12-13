@@ -16,14 +16,14 @@ before(async () => {
 after(() => app?.stop());
 
 test('a question shows the AI work on it: what waits and who asked, what runs on which client and model', async () => {
-  await app.call(ann, 'POST', `/api/projects/${pid}/ai/tasks`, { kind: 'derive', source_type: 'question', source_id: qid });
+  await app.call(key, 'POST', `/api/projects/${pid}/ai/tasks`, { kind: 'derive', source_type: 'question', source_id: qid });
   let q = (await app.call(ann, 'GET', `/api/questions/${qid}`)).data;
   assert.equal(q.ai_work.length, 1);
   assert.deepEqual([q.ai_work[0].kind, q.ai_work[0].status, q.ai_work[0].client, q.ai_work[0].ai_model], ['derive', 'pending', null, null]);
   assert.ok(q.ai_work[0].requested_by, 'who asked');
   const t = (await app.call(key, 'POST', '/api/ai/tasks/claim', { client_name: 'macbook-pro-de-ann.home (danus)', ai_model: 'fable', kinds: ['derive'], project_id: pid })).data.task;
   const other = (await app.call(ann, 'POST', `/api/projects/${pid}/questions`, { title: 'Another' })).data.id;
-  await app.call(ann, 'POST', `/api/projects/${pid}/ai/tasks`, { kind: 'derive', source_type: 'question', source_id: other });
+  await app.call(key, 'POST', `/api/projects/${pid}/ai/tasks`, { kind: 'derive', source_type: 'question', source_id: other });
   q = (await app.call(ann, 'GET', `/api/questions/${qid}`)).data;
   assert.equal(q.ai_work.length, 1, 'only the work on this question');
   const w = q.ai_work.find((x) => x.id === t.id);
@@ -75,7 +75,7 @@ test('the page says what each piece of work will show, and when a Danus search p
 // heartbeat; the question and the AI page show it while it runs, and the question for a while after it ended.
 test('a run sends where it stands: the question shows its state, agents and latest steps, and keeps them once it stopped', async () => {
   const q2 = (await app.call(ann, 'POST', `/api/projects/${pid}/questions`, { title: 'A long search' })).data.id;
-  const id = (await app.call(ann, 'POST', `/api/projects/${pid}/ai/tasks`, { kind: 'derive', source_type: 'question', source_id: q2 })).data.id;
+  const id = (await app.call(key, 'POST', `/api/projects/${pid}/ai/tasks`, { kind: 'derive', source_type: 'question', source_id: q2 })).data.id;
   const t = (await app.call(key, 'POST', '/api/ai/tasks/claim', { client_name: 'mac (danus)', ai_model: 'claude-fable-5-2', kinds: ['derive'], project_id: pid, task_id: id })).data.task;
   const steps = Array.from({ length: 15 }, (_, i) => ({ kind: i === 14 ? 'error' : 'tool', text: `fact_search: step ${i}`, role: 'worker', at: 1796393000 + i }));
   const progress = { state: 'running', reason: null, active_seconds: 4500, facts: 2, engine: 'claude', billing: 'subscription', secret: 'dropped',

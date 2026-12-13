@@ -5,7 +5,6 @@ export const AI_KINDS = {
   extract: { label: 'Extract facts', short: 'Extraction', icon: 'files', hint: 'Read a file, the PDF of a reference or a conversation, and add the results it states, with exact quotations.', needs: 'document' },
   ask: { label: 'Ask a question', short: 'Question', icon: 'comment', hint: 'Get the opinion of the AI. You can also write @AI in any message or comment.', needs: 'prompt' },
   bib: { label: 'Find references', short: 'References', icon: 'book', hint: 'Search the literature. A reference whose DOI or arXiv record confirms it is added at once; a person validates the others.', needs: null },
-  derive: { label: 'Prove new facts', short: 'Proof search', icon: 'graph', hint: 'Waits until a member starts a proof search from their AI client, with their own time and usage limits. Results arrive unchecked.', needs: null },
   review: { label: 'Independent review', short: 'Review', icon: 'check-circle', hint: 'A model independent of the author checks the proof and records a verdict.', needs: 'fact' },
   notation: { label: 'Review the notation', short: 'Notation', icon: 'book', hint: 'Looks at the notation every fact defines for itself, and proposes making shared symbols global, with one meaning per symbol. The consolidation settles them, and people can confirm or undo its choices.', needs: null },
   consolidate: { label: 'Consolidate the facts', short: 'Consolidation', icon: 'layers', hint: 'Reads the whole facts database and proposes what no single extraction sees: the same result in two sources, missing dependencies, remarks that are open questions, subject tags, and the cited results that proofs use. Queued after each round of extractions. People decide.', needs: null },
@@ -92,7 +91,9 @@ export function questionView(q) {
 }
 
 /** What the interface says about a kind of task, requestable or not. */
-export const kindInfo = (kind) => AI_KINDS[kind] || SWEEP_KINDS[kind] || null;
+export const kindInfo = (kind) => kind === 'derive'
+  ? { label: 'Prove new facts', short: 'Proof search', icon: 'graph' }
+  : AI_KINDS[kind] || SWEEP_KINDS[kind] || null;
 
 export const TASK_STATUS = {
   pending: { label: 'Waiting for an AI client', short: 'Waiting', tone: 'neutral' },
@@ -124,7 +125,6 @@ export function requestBody(d) {
     else Object.assign(b, ref ? { source_type: 'bib', source_id: +ref[2] } : { source_type: 'document', source_id: +d.document });
   }
   else if (AI_KINDS[d.kind]?.needs === 'fact') Object.assign(b, { source_type: 'fact', source_id: +d.fact });
-  else if (d.kind === 'derive' && d.question) Object.assign(b, { source_type: 'question', source_id: +d.question });
   return b;
 }
 
@@ -176,7 +176,7 @@ export function taskTitle(t) {
 
 export const taskActions = (t, { me, owner }) => {
   const mine = owner || t.requested_by === me;
-  return { cancel: mine && ['pending', 'running'].includes(t.status), retry: mine && ['failed', 'cancelled'].includes(t.status) };
+  return { cancel: mine && ['pending', 'running'].includes(t.status), retry: mine && t.kind !== 'derive' && ['failed', 'cancelled'].includes(t.status) };
 };
 
 /** Where a finished task put its result. */

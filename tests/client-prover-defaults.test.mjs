@@ -67,16 +67,19 @@ print(json.dumps([a, b, oq.verifier_model_for("codex")]))`);
 });
 
 test('the strongest models are the defaults of a proof search', () => {
-  const [claude, astra, older, none] = python(`oq.codex_models = lambda wait=False: [{"id": "gpt-6.1-sol", "default": True}, {"id": "gpt-6.2-astra", "default": False}]
+  const [claude, astra, previous, older, none] = python(`oq.codex_models = lambda wait=False: [{"id": "gpt-6.2-astra", "default": True}, {"id": "gpt-6.3-astra", "default": False}]
 a = oq.prover_default_model("codex")
+oq.codex_models = lambda wait=False: [{"id": "gpt-6.1-sol", "default": True}, {"id": "gpt-6.2-astra", "default": False}]
+p = oq.prover_default_model("codex")
 oq.codex_models = lambda wait=False: [{"id": "gpt-6.1-sol", "default": True}, {"id": "gpt-6-astra", "default": False}]
 b = oq.prover_default_model("codex")
 oq.codex_models = lambda wait=False: [{"id": "gpt-6.1-sol", "default": True}]
 oq.codex_default_model = lambda: None
-print(json.dumps([oq.prover_default_model("claude"), a, b, oq.prover_default_model("codex")]))`);
+print(json.dumps([oq.prover_default_model("claude"), a, p, b, oq.prover_default_model("codex")]))`);
   assert.equal(claude, 'fable', 'Claude: Fable, the latest one');
-  assert.equal(astra, 'gpt-6.2-astra');
-  assert.equal(older, 'gpt-6-astra', 'an account without 6.2 Astra gets the strongest it offers');
+  assert.equal(astra, 'gpt-6.3-astra', 'the prover should move to 6.3 even if the account defaults to 6.2');
+  assert.equal(previous, 'gpt-6.2-astra');
+  assert.equal(older, 'gpt-6-astra', 'an account without 6.3 Astra gets the strongest it offers');
   assert.equal(none, 'gpt-6.1-sol', 'or its default model');
 });
 
@@ -189,4 +192,21 @@ print(json.dumps([lead, oq.prover_problem(camp, box, {})]))`);
   assert.match(lead, /## Strategies on related questions[\s\S]*Strategy 2 on the parent question 3 \(open: Arithmetic solutions\?\): Full-matches for other notions of largeness \(idea\)\n  Try largeness\./);
   assert.match(lead, /## Strategies of the team[\s\S]*Strategy 4: Own/);
   assert.doesNotMatch(worker, /Strategies on related questions/);
+});
+
+// Prove new facts used the same model for both roles and left effort to the CLI configuration.
+test('lead and sub-agents have separate high-effort defaults and pass their chosen effort to each CLI', () => {
+  const [claude, codex, custom, claudeLead, codexWorker] = python(`oq.codex_models = lambda wait=False: [{"id": "gpt-6.3-astra", "default": True}, {"id": "gpt-6.2-sol", "default": False}]
+a = oq.prover_settings("claude")
+b = oq.prover_settings("codex")
+c = oq.prover_settings("codex", {"lead_model": "gpt-6.3-astra", "lead_effort": "low", "worker_effort": "xhigh"})
+oq.tools_command = lambda *a: ["python3", "tools.py"]
+lead = oq.provider_command("claude", pathlib.Path("schema"), {}, pathlib.Path("output"), pathlib.Path("."), a["lead_model"], False, effort=a["lead_effort"])
+worker = oq.worker_command("codex", None, pathlib.Path("."), c["model"], False, effort=c["worker_effort"])
+print(json.dumps([a,b,c,lead,worker]))`);
+  assert.deepEqual(claude, { lead_model: 'opus', model: 'fable', lead_effort: 'high', worker_effort: 'high' });
+  assert.deepEqual(codex, { lead_model: 'gpt-6.2-sol', model: 'gpt-6.3-astra', lead_effort: 'high', worker_effort: 'high' });
+  assert.equal(custom.lead_effort, 'low'); assert.equal(custom.worker_effort, 'xhigh');
+  assert.deepEqual(claudeLead.slice(-4), ['--model', 'opus', '--effort', 'high']);
+  assert.deepEqual(codexWorker.slice(-5), ['--model', 'gpt-6.3-astra', '-c', 'model_reasoning_effort="xhigh"', '-']);
 });

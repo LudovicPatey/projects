@@ -33,11 +33,12 @@ final class ProverController
 
     // ----- campaigns -----
 
-    /** Starts a campaign, or joins the active one on the same question. People and AI clients may start one. */
+    /** Starts a campaign, or joins the active one on the same question. A member starts it from their AI client. */
     public static function start(Request $r): never
     {
         $pid = $r->int('pid');
         Access::member($pid);
+        if (!Auth::isClient()) throw new HttpError(403, 'Start proof searches manually from your AI client.');
         $qid = (int)$r->input('question_id') ?: null;
         if ($qid && !Db::value('SELECT 1 FROM open_questions WHERE id = ? AND project_id = ? AND deleted_at IS NULL', [$qid, $pid])) throw new HttpError(422, 'This question is not in the project.');
         $c = Db::one('SELECT * FROM prover_campaigns WHERE project_id = ? AND ' . ($qid ? 'question_id = ?' : 'question_id IS NULL') . " AND status = 'active' ORDER BY id DESC LIMIT 1",
@@ -64,6 +65,17 @@ final class ProverController
         Response::json(['campaigns' => array_map([self::class, 'present'], Db::all('SELECT * FROM prover_campaigns WHERE project_id = ? ORDER BY id DESC LIMIT 100', [$pid]))]);
     }
 
+    /** The Questions overview shows the saved guidance of campaigns with no question. The caller checked membership. */
+    public static function projectCampaigns(int $pid): array
+    {
+        return array_map(function (array $c) {
+            $stats = self::roundStats((int)$c['id']);
+            return ['id' => (int)$c['id'], 'goal' => $c['goal_text'], 'guidance' => self::guidance($c) ?: null,
+                'created_by' => $c['owner'], 'created_at' => $c['created_at'], 'rounds' => (int)$stats['rounds'], 'facts' => (int)$stats['facts']];
+        }, Db::all('SELECT c.*, u.name AS owner FROM prover_campaigns c LEFT JOIN users u ON u.id = c.created_by
+                    WHERE c.project_id = ? AND c.question_id IS NULL ORDER BY c.updated_at DESC, c.id DESC LIMIT 50', [$pid]));
+    }
+
     public static function show(Request $r): never
     {
         $c = self::campaign($r->int('id'));
@@ -84,6 +96,83 @@ final class ProverController
         Response::json(self::present(Db::one('SELECT * FROM prover_campaigns WHERE id = ?', [$c['id']])));
     }
 
+    // ----- conversation with the lead of an app run -----
+
+    public static function chat(Request $r): never
+    {
+        $run = self::chatRun($r->int('id'));
+        Response::json(self::chatState((int)$run['id']));
+    }
+
+    public static function writeChat(Request $r): never
+    {
+        $id = $r->int('id');
+        $kind = $r->str('kind');
+        $text = $r->str('text');
+        if (!in_array($kind, ['question', 'reply'], true) || $text === '' || mb_strlen($text) > ($kind === 'question' ? 4000 : 20000)) {
+            throw new HttpError(422, 'Send a nonempty question or reply within its text limit.');
+        }
+        Db::tx(function () use ($r, $id, $kind, $text) {
+            $run = self::chatRun($id, true);
+            $pid = (int)$run['project_id'];
+            $me = (int)Auth::id();
+            $mail = Db::one('SELECT conversation_id, pending_id FROM prover_run_mail WHERE task_id = ?', [$id]);
+            $now = Db::now();
+            if (!$mail && $kind === 'question') {
+                $cid = Db::insert('conversations', ['project_id' => $pid, 'subject' => "Proof search #$id · Conversation with the main agent",
+                    'visibility' => 'chosen', 'created_by' => $me, 'created_at' => $now, 'last_message_at' => $now]);
+                Db::insert('conversation_participants', ['conversation_id' => $cid, 'user_id' => $me, 'last_read_at' => $now]);
+                Db::insert('prover_run_mail', ['task_id' => $id, 'conversation_id' => $cid]);
+                $mail = ['conversation_id' => $cid, 'pending_id' => null];
+            }
+            if (!$mail) throw new HttpError(409, 'Send a question first.');
+            $cid = (int)$mail['conversation_id'];
+            Access::conversation($cid);
+            if ($kind === 'question' && $mail['pending_id'] !== null) throw new HttpError(409, 'Retry the outstanding reply before asking another question.');
+            if ($kind === 'reply' && (!$mail['pending_id'] || (int)$mail['pending_id'] !== (int)$r->input('question_id'))) {
+                throw new HttpError(409, 'This question is no longer waiting for a reply.');
+            }
+            $model = $kind === 'reply' ? Provenance::agentModel($r) : null;
+            $html = Sanitizer::clean(Sanitizer::textToHtml($text, $pid))['html'];
+            $mid = Db::insert('messages', Provenance::stamp($model, $r->input('generation_seconds')) + ['conversation_id' => $cid,
+                'author_id' => $model ? AiTaskController::assistantId() : $me, 'ai_model' => $model, 'body_html' => $html, 'created_at' => $now]);
+            Activity::touch($pid, 'conversation', $cid, 'message', $mid);
+            Db::update('conversations', ['last_message_at' => $now], 'id = :id', ['id' => $cid]);
+            Db::run('UPDATE conversation_participants SET archived = 0 WHERE conversation_id = ?', [$cid]);
+            if ($kind === 'question') Db::update('conversation_participants', ['last_read_at' => $now], 'conversation_id = :cid AND user_id = :me', ['cid' => $cid, 'me' => $me]);
+            Db::update('prover_run_mail', ['pending_id' => $kind === 'question' ? $mid : null], 'task_id = :id', ['id' => $id]);
+        });
+        Response::json(self::chatState($id));
+    }
+
+    private static function chatRun(int $id, bool $lock = false): array
+    {
+        if (!Auth::isClient()) throw new HttpError(403, 'Use the AI client to talk to the main agent.');
+        $run = Db::one("SELECT id, project_id, claimed_by, progress_json FROM ai_tasks WHERE id = ? AND kind = 'derive'"
+            . ($lock && !Db::isSqlite() ? ' FOR UPDATE' : ''), [$id]);
+        if (!$run) throw new HttpError(404, 'Proof search not found.');
+        Access::member((int)$run['project_id']);
+        if ((int)$run['claimed_by'] !== (int)Auth::id()) throw new HttpError(403, 'Only the member running this proof search can use its chat.');
+        $campaign = (int)((json_decode((string)$run['progress_json'], true) ?: [])['campaign_id'] ?? 0);
+        if (!$campaign || !Db::value('SELECT 1 FROM prover_campaigns WHERE id = ? AND project_id = ?', [$campaign, $run['project_id']])) {
+            throw new HttpError(409, 'This run has no saved native prover campaign yet.');
+        }
+        return $run;
+    }
+
+    private static function chatState(int $task): array
+    {
+        $mail = Db::one('SELECT conversation_id, pending_id FROM prover_run_mail WHERE task_id = ?', [$task]);
+        if (!$mail) return ['conversation_id' => null, 'pending_id' => null, 'pending_text' => null, 'messages' => []];
+        $cid = (int)$mail['conversation_id'];
+        Access::conversation($cid);
+        $messages = array_reverse(Db::all('SELECT id, author_id, body_html, ai_model FROM messages WHERE conversation_id = ? ORDER BY id DESC LIMIT 24', [$cid]));
+        return ['conversation_id' => $cid, 'pending_id' => $mail['pending_id'] === null ? null : (int)$mail['pending_id'],
+            'pending_text' => $mail['pending_id'] === null ? null : Sanitizer::toText((string)Db::value('SELECT body_html FROM messages WHERE id = ? AND conversation_id = ?', [$mail['pending_id'], $cid])),
+            'messages' => array_map(fn($m) => ['id' => (int)$m['id'], 'text' => Sanitizer::toText($m['body_html']),
+                'model' => $m['ai_model'], 'speaker' => $m['ai_model'] ? 'Main agent' : ((int)$m['author_id'] === (int)Auth::id() ? 'You' : 'Participant')], $messages)];
+    }
+
     // ----- rounds -----
 
     /**
@@ -93,12 +182,14 @@ final class ProverController
      */
     public static function claim(Request $r): never
     {
+        if (!Auth::isClient()) throw new HttpError(403, 'Start proof searches manually from your AI client.');
         $c = self::campaign($r->int('id'));
         if ($c['status'] !== 'active') throw new HttpError(409, 'This campaign is ' . $c['status'] . '.');
         $engine = $r->str('engine');
         if (!in_array($engine, ['claude', 'codex'], true)) throw new HttpError(422, 'engine must be claude or codex.');
-        $model = Provenance::agentModel($r);
-        $round = Db::tx(function () use ($c, $engine, $model, $r) {
+        $workerModel = Provenance::agentModel($r);
+        $leadModel = $r->str('lead_model') !== '' ? Provenance::model($r->str('lead_model')) : $workerModel;
+        $round = Db::tx(function () use ($c, $engine, $workerModel, $leadModel, $r) {
             $cid = (int)$c['id'];
             $now = Db::now();
             Db::run("UPDATE prover_rounds SET status = 'failed', finished_at = ?, summary_text = 'Abandoned: the client stopped answering.' WHERE campaign_id = ? AND status = 'running' AND started_at < ?",
@@ -116,6 +207,7 @@ final class ProverController
                 usort($order, fn($a, $b) => ($last[$a] ?? [0, 0]) <=> ($last[$b] ?? [0, 0]));
                 $lane = $order[0];
             }
+            $model = $kind === 'lead' ? $leadModel : $workerModel;
             $id = Db::insert('prover_rounds', ['ai_user_id' => Provenance::stamp($model, null)['ai_user_id'], 'campaign_id' => $cid, 'kind' => $kind, 'lane' => $lane, 'engine' => $engine, 'ai_model' => $model,
                 'user_id' => Auth::id(), 'client_name' => mb_substr($r->str('client_name'), 0, 120) ?: null, 'status' => 'running', 'started_at' => $now]);
             if ($kind === 'lead') Db::update('prover_campaigns', ['lead_at' => $now], 'id = :id', ['id' => $cid]);
@@ -441,12 +533,17 @@ final class ProverController
     private static function present(array $c): array
     {
         $g = self::guidance($c);
-        $stats = Db::one("SELECT COUNT(*) AS rounds, COALESCE(SUM(seconds), 0) AS seconds, COALESCE(SUM(facts), 0) AS facts, COALESCE(SUM(rejected), 0) AS rejected, SUM(status = 'running') AS running FROM prover_rounds WHERE campaign_id = ?", [$c['id']]);
+        $stats = self::roundStats((int)$c['id']);
         return ['id' => (int)$c['id'], 'project_id' => (int)$c['project_id'], 'question_id' => $c['question_id'] ? (int)$c['question_id'] : null, 'goal' => $c['goal_text'],
             'status' => $c['status'], 'lead_mode' => $c['lead_mode'] ?? 'periodic', 'strategy_id' => $c['strategy_id'] ? (int)$c['strategy_id'] : null, 'lead_at' => $c['lead_at'], 'created_at' => $c['created_at'],
             'guidance' => $g ?: null, 'checkpoint' => $cp = self::checkpoint((int)$c['id']), 'checkpoints' => (int)Db::value('SELECT COUNT(*) FROM prover_checkpoints WHERE campaign_id = ?', [$c['id']]),
             // The macro audit is due when no checkpoint is recorded since the lead started, or the latest is four hours old.
             'audit_due' => $g !== [] && (!$cp || strtotime((string)$cp['at']) < time() - self::AUDIT_EVERY), 'team_strategies' => self::teamStrategies($c), 'related_strategies' => self::relatedStrategies($c), 'rounds' => (int)$stats['rounds'], 'running' => (int)$stats['running'], 'seconds' => (int)$stats['seconds'], 'facts' => (int)$stats['facts'], 'rejected' => (int)$stats['rejected']];
+    }
+
+    private static function roundStats(int $cid): array
+    {
+        return Db::one("SELECT COUNT(*) AS rounds, COALESCE(SUM(seconds), 0) AS seconds, COALESCE(SUM(facts), 0) AS facts, COALESCE(SUM(rejected), 0) AS rejected, SUM(status = 'running') AS running FROM prover_rounds WHERE campaign_id = ?", [$cid]);
     }
 
     private static function ints(array $row, array $keys): array

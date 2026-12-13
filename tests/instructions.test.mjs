@@ -92,7 +92,7 @@ test('correct, repair and review actions start their own loops; an unclear instr
   assert.match((await thread(id.b)), /not sure what you would like/);
 });
 
-test('on a question: strategies and sub-questions written by the AI, a search, a check of the answers; an action of another object is refused', async () => {
+test('on a question: strategies and sub-questions written by the AI, a check of the answers; proof searches and actions of another object are refused', async () => {
   const pid = await project('Questions');
   const q = (await app.call(ann, 'POST', `/api/projects/${pid}/questions`, { title: 'Does RCA_0 prove HT for sums of two?' })).data;
   const id = await facts(pid, [F('half')]);
@@ -101,7 +101,7 @@ test('on a question: strategies and sub-questions written by the AI, a search, a
   const t = (await claim(pid, 'instruct', 'gpt-5.5')).data.task;
   assert.equal(t.context.commented_on.type, 'oquestion');
   assert.equal(t.context.question.title, 'Does RCA_0 prove HT for sums of two?');
-  assert.ok(t.context.actions_allowed.strategy && !t.context.actions_allowed.variant, 'the actions of a question');
+  assert.ok(t.context.actions_allowed.strategy && !t.context.actions_allowed.variant && !t.context.actions_allowed.derive, 'the actions of a question');
   assert.equal(t.context.facts.length, 1);
   const r = await answer(t, 'gpt-5.5', { summary: '', reply: 'Here is how I read it.', actions: [
     { action: 'strategy', text: '', items: [{ title: 'Code the jump with apartness', statement: 'Encode the halting set in the colors.', proof: '', why: '' }] },
@@ -114,9 +114,9 @@ test('on a question: strategies and sub-questions written by the AI, a search, a
   const sub = (await app.call(ann, 'GET', `/api/projects/${pid}/questions`)).data;
   assert.match(JSON.stringify(sub), /Does it hold for three colors\?/);
   const queue = JSON.stringify((await app.call(ann, 'GET', `/api/projects/${pid}/ai`)).data.tasks);
-  assert.match(queue, /"kind":"derive"/); assert.match(queue, /Use apartness/); assert.match(queue, /"kind":"review"/);
+  assert.doesNotMatch(queue, /"kind":"derive"/); assert.match(queue, /"kind":"review"/);
   const replies = await thread(q.id, 'oquestion');
-  assert.match(replies, /1 strategy added as an idea/); assert.match(replies, /1 sub-question added/); assert.match(replies, /Search for new facts queued/); assert.match(replies, /Answers checked: Independent review queued/);
+  assert.match(replies, /1 strategy added as an idea/); assert.match(replies, /1 sub-question added/); assert.match(replies, /Not started: Start proof searches manually from your AI client/); assert.match(replies, /Answers checked: Independent review queued/);
   // An action that belongs to a fact is refused here, and said so.
   await comment(ann, q.id, '@AI make a variant', 'oquestion');
   const u = (await claim(pid, 'instruct', 'gpt-5.5')).data.task;

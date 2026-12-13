@@ -96,8 +96,8 @@ test('API: a chip naming an AI agent is not a request', async () => {
 });
 
 test('API: an abandoned task returns to the queue, and failures stop after three attempts', async () => {
-  const q = (await app.call(ann, 'POST', `/api/projects/${pid}/ai/tasks`, { kind: 'derive', prompt_text: 'Try' })).data;
-  assert.equal((await app.call(ann, 'POST', `/api/projects/${pid}/ai/tasks`, { kind: 'derive', prompt_text: 'Try' })).status, 409);
+  const q = (await app.call(ann, 'POST', `/api/projects/${pid}/ai/tasks`, { kind: 'ask', prompt_text: 'Try' })).data;
+  assert.equal((await app.call(ann, 'POST', `/api/projects/${pid}/ai/tasks`, { kind: 'ask', prompt_text: 'Try' })).status, 409);
   let t = (await claim(bobKey)).data.task;
   assert.equal(t.id, q.id);
   assert.equal((await app.call(bobKey, 'POST', `/api/ai/tasks/${t.id}/heartbeat`, { lease: t.lease })).status, 200);
@@ -189,7 +189,7 @@ for (const provider of ['claude', 'codex']) {
     const doc = await upload(ann, `Paper ${provider}`, `Lemma. For $n$, every integer equals itself. ${provider}`);
     const q = (await app.call(ann, 'POST', `/api/projects/${pid}/questions`, { title: `Goal ${provider}` })).data;
     await app.call(ann, 'POST', '/api/comments', { target_type: 'oquestion', target_id: q.id, body_text: '@AI thoughts?' });
-    await app.call(ann, 'POST', `/api/projects/${pid}/ai/tasks`, { kind: 'derive', source_type: 'question', source_id: q.id });
+    await app.call(annKey, 'POST', `/api/projects/${pid}/ai/tasks`, { kind: 'derive', source_type: 'question', source_id: q.id });
     if (provider === 'claude') await app.call(ann, 'POST', `/api/projects/${pid}/ai/tasks`, { kind: 'bib' });
     oq(['limits', '--only', 'extract,ask,bib,derive'], env);
     const run = oq(['run', '--once', '--provider', provider, '--project', String(pid), '--model', provider === 'codex' ? 'gpt-test' : ''], env);
@@ -255,7 +255,7 @@ test('client: danus serve turns a derivation task into new facts', async () => {
   const graph = path.join(tmp, 'serve/fact_graph'); fs.mkdirSync(path.join(graph, 'facts'), { recursive: true });
   const script = path.join(tmp, 'fake_danus.py');
   fs.writeFileSync(script, `import json,sys,pathlib\ntask=json.load(open(sys.argv[1]))\npathlib.Path(sys.argv[2],'facts','cccccccccccccccc.md').write_text('---\\nfact_id: cccccccccccccccc\\npredecessors: []\\n---\\n\\n## statement\\n\\nFrom Danus.\\n\\n## proof\\n\\nDone.\\n')\n`);
-  const t = (await app.call(ann, 'POST', `/api/projects/${pid}/ai/tasks`, { kind: 'derive', prompt_text: 'Serve' })).data;
+  const t = (await app.call(annKey, 'POST', `/api/projects/${pid}/ai/tasks`, { kind: 'derive', prompt_text: 'Serve' })).data;
   const r = oq(['danus', 'serve', graph, '--project', String(pid), '--model', 'dm', '--once', '--command', `python3 ${script} {task} {graph}`], { OQ_URL: base, OQ_KEY: annKey.token });
   assert.equal(r.status, 0, r.stdout + r.stderr);
   const done = (await app.call(ann, 'GET', `/api/projects/${pid}/ai`)).data.tasks.find((x) => x.id === t.id);
@@ -435,7 +435,7 @@ test('Danus: installed in isolation, and never started by the ordinary client', 
   const vm = fs.readFileSync(log, 'utf8');
   assert.match(vm, /run -d --name oq-danus/); assert.match(vm, /--cap-drop ALL/); assert.ok(!/ -v | --volume /.test(vm), 'no folder of the computer is mounted');
   assert.ok(!vm.includes(annKey.token), 'the platform key never enters the machine');
-  const t = (await app.call(ann, 'POST', `/api/projects/${pid}/ai/tasks`, { kind: 'derive', prompt_text: 'must wait for Run' })).data;
+  const t = (await app.call(annKey, 'POST', `/api/projects/${pid}/ai/tasks`, { kind: 'derive', prompt_text: 'must wait for Run' })).data;
   fs.writeFileSync(log, '');
   assert.equal(oq(['run', '--once', '--provider', 'codex', '--project', String(pid)], env).status, 0);
   assert.equal((await taskById(t.id)).status, 'pending', 'a derivation request waits for a person to press Run');
@@ -504,7 +504,7 @@ test('Danus run: at a usage stop it ends, or waits and continues after the reset
 test('Danus run: a cancellation on the platform stops it', async () => {
   await drain(annKey); useFake('codex'); const log = fakeMachine('eee5'); const env = danusEnv('cancel');
   usageCodex(path.join(tmp, 'u-cancel')); fs.mkdirSync(env.OQ_CONFIG_DIR, { recursive: true }); fs.writeFileSync(path.join(env.OQ_CONFIG_DIR, 'danus.json'), '{"ready":true}');
-  const waiting2 = (await app.call(ann, 'POST', `/api/projects/${pid}/ai/tasks`, { kind: 'derive', prompt_text: 'from the web' })).data;
+  const waiting2 = (await app.call(annKey, 'POST', `/api/projects/${pid}/ai/tasks`, { kind: 'derive', prompt_text: 'from the web' })).data;
   const started = launch(env, ['--task', String(waiting2.id), '--minutes', '0']);
   assert.ok(await until(() => { try { return runState(env).status === 'running'; } catch { return false; } }));
   assert.equal(runState(env).task_id, waiting2.id, 'it takes the chosen request');

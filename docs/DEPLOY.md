@@ -156,3 +156,5 @@ It shows the preview, then runs the action after you type `APPLY`.
 
 To go back to an earlier version, check out that commit and run `npm run deploy`. If the schema changed in between, restore the backup
 made before the deployment.
+
+The role-specific prover and its Mail chat in client 1.26.26 require server API level 4. Deploy the server and run its usual database install or migration before publishing the client release with `requires-api: 4`. Earlier clients can still run proof searches.

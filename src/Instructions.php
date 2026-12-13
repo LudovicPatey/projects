@@ -29,14 +29,12 @@ final class Instructions
             'notation' => 'Write the fact again in the project\'s agreed notation.',
         ],
         'oquestion' => [
-            'derive' => 'Search for new facts toward the question: put what to try, in the member\'s words, in "text". The facts found are marked unchecked.',
             'references' => 'Search for works on the question: put what to look for in "text". References confirmed by their DOI or arXiv record are added; members accept the others.',
             'strategy' => 'Add a strategy to the question, as an idea: give it in "items", with a "title" and its description in "statement". Members develop it, or drop it.',
             'subquestion' => 'Add sub-questions to the question: give each in "items", with a "title" and its precise statement in "statement". Members can delete them.',
             'check_answers' => 'Check the answers proposed to the question: a review of each fact they rest on, or a check of its source for a cited result.',
         ],
         'strategy' => [
-            'derive' => 'Search for new facts that develop the strategy: put what to try in "text". The facts found are marked unchecked.',
             'references' => 'Search for works the strategy could use: put what to look for in "text".',
         ],
         'document' => [
@@ -147,6 +145,7 @@ final class Instructions
         foreach (array_slice((array)($answer['actions'] ?? []), 0, 4) as $a) {
             $kind = (string)($a['action'] ?? ''); $text = trim((string)($a['text'] ?? '')); $items = (array)($a['items'] ?? []);
             try {
+                if ($kind === 'derive') throw new HttpError(403, 'Start proof searches manually from your AI client.');
                 if (!isset(self::ACTIONS[$type][$kind])) throw new HttpError(422, "\"$kind\" is not an action here.");
                 $done[] = self::act($type, $kind, $pid, $id, $by, $text, $request, $items, $model, $seconds);
             } catch (HttpError $e) {

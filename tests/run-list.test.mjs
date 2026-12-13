@@ -35,7 +35,7 @@ test('the search finds a run by its model, its reason or one of its steps', () =
 
 test('the question page lists the runs apart from the strategies, with tabs, a search and paging', () => {
   const view = fs.readFileSync('public/assets/js/views/questions.js', 'utf8');
-  const runs = view.indexOf('<h2>{{ rTitle }}'); const strategies = view.indexOf('<h2>Proof strategies');
+  const runs = view.indexOf('<proof-runs :rows="aiWork" :title="rTitle"/>'); const strategies = view.indexOf('<h2>Proof strategies');
   assert.ok(runs > 0 && runs < strategies, 'a section of its own, before the strategies');
   assert.ok(!view.slice(strategies).includes('class="q-ai-work"'), 'no run left among the strategies');
   for (const t of ['v-for="w in rPage"', 'aria-label="Search the proof runs"', 'v-for="o in rPhases"', 'No run matches.', '@click="rShown += 10"']) assert.ok(view.includes(t), t);

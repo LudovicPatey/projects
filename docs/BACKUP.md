@@ -32,6 +32,8 @@ python3 oq.py backup --if-due                       # for cron or another schedu
 
 These are the same member copies as **Download project**. They protect a member's readable data, including files, but **cannot be restored with `bin/restore.php`** and exclude other people's private conversations (whole-project conversations are included for every member). They do not replace the administrator's full backup below.
 
+Proof-search chats are ordinary Mail conversations and follow the same visibility rules in member copies. Administrator backups also include `prover_run_mail`, which links each chat to its run and records the question awaiting a reply.
+
 ## Create a backup
 
 ```bash

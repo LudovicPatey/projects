@@ -13,8 +13,9 @@ const toggle = (checked, changed) => {
   return draft.kinds;
 };
 
-test('every kind of work has a checkbox', () => {
-  for (const k of KINDS) assert.ok(source.includes(`['${k}','`), k);
+test('every kind of background work has a checkbox', () => {
+  for (const k of KINDS.filter(k => k !== 'derive')) assert.ok(source.includes(`['${k}','`), k);
+  assert.doesNotMatch(source, /Prove new facts without asking/);
 });
 
 test('changing one checkbox keeps review and Lean', () => {
@@ -28,12 +29,11 @@ const grab = (name) => source.match(new RegExp(`^const ${name}=.*;$`, 'm'))[0];
 const labels = new Function('S', `${grab('toolName')}\n${grab('short')}\n${grab('autoLabel')}\nreturn autoLabel;`);
 
 test('"Automatic" names the model it stands for, for Claude and for ChatGPT', () => {
-  const S = { models: { auto: { claude: { review: 'opus' }, codex: {} }, codex_auto: 'gpt-6-astra', danus_tool: 'codex', danus_default: null,
+  const S = { models: { auto: { claude: { review: 'opus' }, codex: {} }, codex_auto: 'gpt-6-astra',
     suggest: { claude: [{ id: 'opus', label: 'Opus (latest)' }], codex: [{ id: 'gpt-6-astra', label: 'GPT-6-Astra' }] } } };
   const autoLabel = labels(S);
   assert.equal(autoLabel('claude', 'review'), 'Automatic · Opus');
   assert.equal(autoLabel('codex', 'review'), 'Automatic · GPT-6-Astra', 'the model set for ChatGPT, not "your default"');
-  assert.equal(autoLabel('codex', 'danus'), 'Automatic · GPT-6-Astra');
   S.models.codex_auto = null;
   assert.equal(autoLabel('codex', 'extract'), 'Automatic · your ChatGPT default');
 });
@@ -63,7 +63,7 @@ test('Claude models name the version each alias runs now, and an older fixed ver
   assert.deepEqual(list.map((x) => [x.id, x.label]), [['auto', 'Automatic'], ['fable', 'Fable, newest (now 5.3)'], ['opus', 'Opus, newest (now 5.5)'],
     ['sonnet', 'Sonnet, newest (now 5.5)'], ['haiku', 'Haiku, newest (now 5.5)']], 'no fixed version is offered');
   assert.deepEqual(m.names, { 'claude-opus-5': 'Opus 5, an older version (newest: 5.5)', 'claude-fable-5-3': 'Fable 5.3, this version only' });
-  const S = { models: { ...m, auto: { claude: { review: 'opus' }, codex: {} }, codex_auto: null, danus_tool: 'claude' } };
+  const S = { models: { ...m, auto: { claude: { review: 'opus' }, codex: {} }, codex_auto: null } };
   assert.equal(labels(S)('claude', 'review'), 'Automatic · Opus 5.5');
   const pick = new Function('S', 'MO', 'e', `${grab('toolName')}\n${grab('short')}\n${grab('autoLabel')}\n${grab('optsHtml')}\n${grab('pickModel')}\nreturn pickModel;`)(S, {}, (x) => String(x));
   const html = pick('consolidate', 'claude-opus-5', list, 'claude', false);
@@ -71,24 +71,11 @@ test('Claude models name the version each alias runs now, and an older fixed ver
   assert.match(html, /<option value="opus" >Opus, newest \(now 5\.5\)<\/option>/);
 });
 
-// Asked on 10 December 2026: Prove new facts warns when the proof search is set to a model weaker than the strongest, with a link to
-// the setting.
-test('Prove new facts warns when the proof search does not use the strongest model, and links to the setting', async () => {
-  const cases = await loadClient({ model_aliases: { fable: { id: 'claude-fable-5-2', at: Date.now() / 1000 } } }, `print(json.dumps([oq.prover_weaker("claude", x) for x in ("opus", "fable", "auto", "", "claude-fable-5-2", "claude-fable-5-1", "claude-sonnet-5-5")] + [oq.prover_weaker("codex", x) for x in ("gpt-6.1-sol", "gpt-6.2-astra")]))`);
-  assert.deepEqual(cases, [['Opus 5.5', 'Fable 5.2'], null, null, null, null, ['Fable 5.1', 'Fable 5.2'], ['Sonnet 5.5', 'Fable 5.2'], ['GPT-6.1-Sol', 'GPT-6.2-Astra'], null]);
-  const note = new Function('S', 'e', `${grab('weakerNote')}\nreturn weakerNote();`);
-  assert.equal(note({ models: { danus_weaker: null } }, String), '');
-  const html = note({ models: { danus_weaker: ['Opus 5.5', 'Fable 5.2'] } }, String);
-  assert.match(html, /Proof searches use <b>Opus 5\.5<\/b>, not the strongest model, <b>Fable 5\.2<\/b>: they find fewer proofs\./);
-  assert.match(html, /<button class=btn data-go=work data-focus=danus>Change the model<\/button>/);
-  assert.match(source, /\$\{weakerNote\(\)\}\$\{runStatus\(r\)\}/, 'on the Prove new facts page');
-  assert.match(source, /if\(b\.dataset\.focus\)\{MP=S\.models\.danus_tool;render\(\);const f=document\.querySelector\('\[data-msel='\+b\.dataset\.focus\+'\]'\)/, 'the link opens the Work page at the proof search model');
-});
-
-test('each tab offers its own AI’s models, and Proof search only under the AI it runs on', () => {
+test('Work offers its own AI’s models and leaves prover models to the proof search form', () => {
   assert.match(source, /workRow=\(k,l,d,p\)=>.*pickModel\(k,mv\(p,k\),S\.models\.suggest\[p\]/, 'work rows: the tab’s list');
   assert.match(source, /x\.runnable\?pickModel\(x\.id,mv\(p,x\.id\),S\.models\.suggest\[p\]/, 'platform procedures: the tab’s list');
-  assert.match(source, /g==='Proving'&&\(!both\|\|p===S\.models\.danus_tool\)\?danusRow\(\)/);
+  assert.doesNotMatch(source.slice(source.indexOf('const work='), source.indexOf('const PRESETS=')), /proofModels|danusRow/);
+  assert.match(source, /\$\{proofModels\(\)\}<h3>How long/);
   assert.match(source, /Here only the models that check its work are used/, 'the other AI’s tab says which rows it serves');
 });
 
