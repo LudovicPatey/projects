@@ -58,7 +58,7 @@ import webbrowser
 import zipfile
 import zlib
 
-VERSION = "1.26.27"
+VERSION = "1.26.28"
 # The oldest desktop app this engine runs in. Raise it, with the app's version, only when the app itself must change (main.js,
 # engine.js, or a module the packaged build lacks): its users then get the full installer instead of an engine update.
 MIN_SHELL_VERSION = "1.26.0"
@@ -6995,11 +6995,39 @@ def tool_signed_in(name):
 
 # ----- the graphic interface: a local page served to this computer only -----
 
+def project_summary(api):
+    """Old platforms either ignore the query parameter or only handle the exact URL."""
+    try:
+        return api.get("/api/projects?client=1")
+    except ApiError as exc:
+        if exc.status not in (404, 405, 500):
+            raise
+        return api.get("/api/projects")
+
+
+def client_projects(api):
+    data = project_summary(api)
+    rows = project_list(data)
+    if isinstance(data, dict) and data.get("client_summary"):
+        return [{k: p[k] for k in ("id", "title", "waiting", "running", "review")} for p in rows]
+    projects = []
+    for p in rows:
+        try:
+            d = api.get(f"/api/projects/{p['id']}/ai")
+            projects.append({"id": p["id"], "title": p["title"], "waiting": d["counts"]["pending"], "running": d["counts"]["running"],
+                             "review": sum(1 for s in d["suggestions"] if s["status"] == "proposed")})
+        except (ApiError, OSError, ValueError, KeyError, TypeError):
+            projects.append({"id": p["id"], "title": p["title"], "waiting": 0, "running": 0, "review": 0, "unavailable": True})
+    return projects
+
+
 class Service:
     def __init__(self):
         self.log, self.thread, self.stop_flag = collections.deque(maxlen=200), None, threading.Event()
         self.provider, self.busy, self.block, self.jobs = None, None, None, {}
         self.danus = DanusRun()
+        self.page_lock = threading.Lock()
+        self.snapshots = {}
         SINKS.append(self.write)
 
     def write(self, msg):
@@ -7048,63 +7076,131 @@ class Service:
                 say(str(e)[:500])
         threading.Thread(target=run, daemon=True).start()
 
-    def state(self):
+    def invalidate(self, *names):
+        with self.page_lock:
+            for name in names:
+                self.snapshots.pop(name, None)
+
+    def snapshot(self, name, key, ttl, read, quick):
+        """One reader per source. Only reuse a previous result for the very same account and settings.
+        These snapshots are for display only. Workers and actual start requests still run their own guards.
+        """
+        with self.page_lock:
+            slot = self.snapshots.get(name)
+            if slot is None or slot["key"] != key:
+                slot = self.snapshots[name] = {"key": key, "value": None, "until": 0, "done": None}
+            if time.monotonic() < slot["until"]:
+                return slot["value"]
+            start = slot["done"] is None
+            if start:
+                slot["done"] = threading.Event()
+            done = slot["done"]
+            previous = slot["value"]
+
+        def update():
+            try:
+                value = read()
+                with self.page_lock:
+                    # An invalidation replaces the slot. A late reply cannot populate its replacement.
+                    slot["value"] = value
+                    slot["until"] = time.monotonic() + ttl
+            finally:
+                with self.page_lock:
+                    slot["done"] = None
+                    done.set()
+
+        if start:
+            if quick:
+                threading.Thread(target=update, daemon=True).start()
+            else:
+                update()
+        if quick:
+            return previous
+        done.wait()
+        return slot["value"]
+
+    def state(self, quick=False):
         cfg = load_config()
-        cached_tools = getattr(self, "tools_cache", None)
-        busy = any(k.startswith(("install-", "login-")) and v.get("running") for k, v in self.jobs.items())
-        if cached_tools and time.time() - cached_tools[0] < 20 and not busy:
-            tools = cached_tools[1]
-        else:
-            extend_path()  # Claude for Mac may have been installed or updated meanwhile
-            tools = {n: {"installed": bool(shutil.which(n)), "signed_in": tool_signed_in(n)} for n in ("claude", "codex")}
-            tools["claude"]["via_app"] = str(shutil.which("claude") or "").startswith(str(claude_app_root()) + os.sep)
-            self.tools_cache = (time.time(), tools)
-        provider = self.provider or load_prefs().get("provider") or next((n for n in ("claude", "codex") if tools[n]["installed"]), None)
-        windows = UsageReader.read(provider) if provider else None
         limits = load_limits()
+        jobs = self.jobs.copy()
+        busy = any(k.startswith(("install-", "login-")) and v.get("running") for k, v in jobs.items())
+        identity = (cfg.get("url"), cfg.get("key"))
+
+        def read_projects():
+            try:
+                return client_projects(Api(*identity)), None
+            except (ApiError, OSError) as exc:
+                return [], str(exc)
+            except (ValueError, KeyError, TypeError):
+                return [], "The platform gave an unexpected answer."
+
+        def read_procedures():
+            try:
+                refresh_procedures(Api(*identity))
+            except (ApiError, OSError, ValueError):
+                pass
+            return True
+
+        def read_tools():
+            extend_path()
+            tools = {n: {"installed": bool(shutil.which(n)), "signed_in": False} for n in ("claude", "codex")}
+
+            def check(name):
+                tools[name]["signed_in"] = tool_signed_in(name)
+
+            # A slow answer from one CLI must not postpone the other CLI's check.
+            other = threading.Thread(target=check, args=("codex",), daemon=True)
+            other.start()
+            check("claude")
+            other.join()
+            tools["claude"]["via_app"] = str(shutil.which("claude") or "").startswith(str(claude_app_root()) + os.sep)
+            return tools
+
+        project_state = ([], None)
+        if all(identity):
+            project_state = self.snapshot("projects", identity, 15, read_projects, quick)
+            self.snapshot("procedures", identity, 60, read_procedures, True)
+        projects, error = project_state or ([], None)
+        tools = self.snapshot("tools", (busy, limits["ai_billing"]), 20, read_tools, quick)
+        checking_tools = tools is None
+        if checking_tools:
+            tools = {n: {"installed": bool(shutil.which(n)), "signed_in": False} for n in ("claude", "codex")}
+        provider = self.provider or load_prefs().get("provider") or next((n for n in ("claude", "codex") if tools[n]["installed"]), None)
+
+        # The CLI may take seconds to answer. Its own caches and billing checks are unchanged.
+        def probe(tool):
+            return self.snapshot("usage-" + tool, (limits["ai_billing"], limits["claude_api_cap_usd"]), 3,
+                                 lambda: (UsageReader.read(tool), billing_problem(tool, limits)), quick)
+
+        status = probe(provider) if provider else (None, None)
+        windows, problem = status or (None, None)
         day = Ledger().read()
         allowed, reason, retry = evaluate_limits(limits, day_for(day, provider), windows, time.localtime().tm_hour) if provider else evaluate_limits(limits, day, windows, time.localtime().tm_hour)
-        problem = billing_problem(provider, limits)
-        if problem:
+        if status is None:
+            allowed, reason, retry = False, "Checking subscription usage…", None
+        elif problem:
             allowed, reason, retry = False, problem, time.time() + 300
         elif not allowed and provider:
             # Held by this AI's own limit: the other one signed in here keeps doing the independent reviews and checks.
             if evaluate_limits(limits, {**day, "blocked_until": 0}, None, time.localtime().tm_hour)[0]:
                 for tool in ("claude", "codex"):
-                    if tool != provider and tools.get(tool, {}).get("signed_in") and guard(tool)[0]:
+                    if tool == provider or not tools.get(tool, {}).get("signed_in"):
+                        continue
+                    other = probe(tool)
+                    if other and not other[1] and evaluate_limits(limits, day_for(day, tool), other[0], time.localtime().tm_hour)[0]:
                         reason = f"{reason} Meanwhile {TOOL_NAMES[tool]} keeps doing the independent reviews and checks."
                         break
-        projects, error = [], None
-        cached = getattr(self, "projects_cache", None)
-        if cached and cached[0] == cfg.get("key") and time.time() - cached[1] < 15:
-            projects = cached[2]
-        elif cfg.get("url") and cfg.get("key"):
-            try:
-                a = Api(cfg["url"], cfg["key"])
-                try:
-                    refresh_procedures(a)
-                except (ApiError, OSError, ValueError):
-                    pass
-                for p in project_list(a.get("/api/projects")):
-                    try:  # one project that cannot be read must not disconnect the others
-                        d = a.get(f"/api/projects/{p['id']}/ai")
-                        projects.append({"id": p["id"], "title": p["title"], "waiting": d["counts"]["pending"], "running": d["counts"]["running"], "review": sum(1 for s in d["suggestions"] if s["status"] == "proposed")})
-                    except (ApiError, ValueError, KeyError, TypeError):
-                        projects.append({"id": p["id"], "title": p["title"], "waiting": 0, "running": 0, "review": 0, "unavailable": True})
-                self.projects_cache = (cfg.get("key"), time.time(), projects)
-            except ApiError as e:
-                error = str(e)
-            except (ValueError, KeyError, TypeError):
-                error = "The platform gave an unexpected answer."
         paused = read_paused()
         projects = [{**p, "paused": project_key(cfg.get("url") or "", p["id"]) in paused} for p in projects]
         if allowed and projects and all(p["paused"] for p in projects):
             allowed, reason, retry = False, "All your projects are paused.", None
         dm = DanusManager()
         procedures = [{**x, "on": procedure_on(limits, x["id"]), "default_on": x["id"] in PROCEDURES_ON} for x in new_procedures(cfg.get("url"))] if cfg.get("url") else []
-        return {"procedures": procedures, "lean": lean_public(), "models": models_public(), "backup": backup_public(projects), "update": read_update(), "danus_run": DanusRun().public(), "version": VERSION, "connected": bool(cfg.get("key")) and not error, "url": cfg.get("url", ""), "error": error, "projects": projects, "tools": tools, "provider": provider,
+        return {"refreshing": checking_tools or project_state is None or status is None, "checking_tools": checking_tools,
+                "loading_projects": project_state is None, "checking_usage": status is None,
+                "procedures": procedures, "lean": lean_public(), "models": models_public(), "backup": backup_public(projects), "update": read_update(), "danus_run": DanusRun().public(), "version": VERSION, "connected": bool(cfg.get("key")) and not error, "url": cfg.get("url", ""), "error": error, "projects": projects, "tools": tools, "provider": provider,
                 "running": self.running(), "stopping": self.running() and self.stop_flag.is_set(), "allowed": allowed, "reason": reason, "retry_at": retry, "limits": limits, "day": day, "windows": windows, "claude_api": claude_api_public(limits), "debug": debug_public(),
-                "current": dict(NOW) if NOW and self.running() else None, "recent": list(RECENT)[-12:][::-1], "log": list(self.log)[-60:], "jobs": self.jobs, "danus": {**dm.state(), "engine": danus_engine(), "prover": proof_engine(), "prover_accepted": load_prefs().get("prover_accepted") or {}, "claude_accepted": danus_claude_accepted(), "claude_ready": danus_claude_ready(), "claude_token": read_claude_token() is not None, "api_only": claude_api_only(limits), "mode": danus_mode(), "can_native": native_possible(), "here": here(), "isolated_installed": sys.platform == "darwin" and danus_mode() == "native" and LimaVm().exists(), "unavailable": dm.unavailable_reason()}}
+                "current": dict(NOW) if NOW and self.running() else None, "recent": list(RECENT)[-12:][::-1], "log": list(self.log)[-60:], "jobs": jobs, "danus": {**dm.state(), "engine": danus_engine(), "prover": proof_engine(), "prover_accepted": load_prefs().get("prover_accepted") or {}, "claude_accepted": danus_claude_accepted(), "claude_ready": danus_claude_ready(), "claude_token": read_claude_token() is not None, "api_only": claude_api_only(limits), "mode": danus_mode(), "can_native": native_possible(), "here": here(), "isolated_installed": sys.platform == "darwin" and danus_mode() == "native" and LimaVm().exists(), "unavailable": dm.unavailable_reason()}}
 
 
 def load_prefs():
@@ -7163,7 +7259,7 @@ def make_handler(service, token, port):
                     return self.reply(403, b"Open this page from the Open Questions app.", "text/plain; charset=utf-8")
                 return self.reply(200, client_page(token).encode("utf-8"), "text/html; charset=utf-8")
             if u.path == "/api/state" and self.authorized():
-                return self.reply(200, service.state())
+                return self.reply(200, service.state(quick=self.headers.get("X-OQ-Quick") == "1"))
             self.reply(404, {"error": "Not found"})
 
         def do_POST(self):
@@ -7190,7 +7286,7 @@ def make_handler(service, token, port):
                 if not key.startswith(("ouk_", "oq_")):
                     raise Stop("Paste the personal key from your profile page. It starts with ouk_.")
                 try:
-                    Api(url, key).get("/api/projects")
+                    project_summary(Api(url, key))
                 except ApiError as e:
                     raise Stop(f"The connection failed: {e}")
                 except ValueError:
@@ -7215,13 +7311,13 @@ def make_handler(service, token, port):
                 if name not in TOOL_INSTALL:
                     raise Stop("Unknown tool.")
                 cmd = tool_install_cmd(name)
-                service.tools_cache = None
+                service.invalidate("tools", "usage-" + name)
                 service.job(f"install-{name}", lambda: check_run(cmd, f"Installing {name}"))
             elif path == "/api/tool/login":
                 name = b.get("tool")
                 if name not in TOOL_LOGIN or not shutil.which(name):
                     raise Stop("Install this tool first.")
-                service.tools_cache = None
+                service.invalidate("tools", "usage-" + name)
                 if name == "claude":
                     open_login_terminal(name)
                 else:
@@ -7231,7 +7327,6 @@ def make_handler(service, token, port):
                 if pid <= 0:
                     raise Stop("Choose a project.")
                 set_paused(load_config().get("url") or "", [pid], bool(b.get("paused")))
-                service.projects_cache = None
             elif path == "/api/backup/settings":
                 save_backup_settings({k: b[k] for k in ("enabled", "every_days", "keep", "folder") if k in b})
             elif path == "/api/backup/run":
@@ -7307,7 +7402,11 @@ def make_handler(service, token, port):
                 return danus_options(int(b.get("project_id") or 0))
             else:
                 raise Stop("Unknown action.")
-            UsageReader.cache.clear() if path in ("/api/tool/login", "/api/start") else None
+            if path in ("/api/connect", "/api/disconnect"):
+                service.invalidate("projects", "procedures")
+            if path in ("/api/tool/login", "/api/start", "/api/claude-api-key"):
+                UsageReader.cache.clear()
+                service.invalidate("usage-codex", "usage-claude", "tools")
             return {"ok": True}
 
     return Handler
@@ -7315,12 +7414,22 @@ def make_handler(service, token, port):
 
 def danus_options(project):
     api, _ = connect()
-    questions = api.get(f"/api/projects/{project}/questions").get("questions", [])
-    tasks = api.get(f"/api/projects/{project}/ai").get("tasks", [])
-    requests = [{"id": t["id"], "label": (t.get("prompt_text") or t.get("subject") or f"Request #{t['id']}")[:90]} for t in tasks if t["kind"] == "derive" and t["status"] == "pending"]
+    try:
+        data = api.get(f"/api/projects/{project}/questions?client=1")
+    except ApiError as exc:
+        if exc.status not in (404, 405, 500):
+            raise
+        data = {}
+    if "questions" not in data:
+        data = api.get(f"/api/projects/{project}/questions")
+    questions = data.get("questions", [])
+    requests = data.get("requests")
+    if requests is None:  # Older platforms return the ordinary questions list.
+        tasks = api.get(f"/api/projects/{project}/ai").get("tasks", [])
+        requests = [{"id": t["id"], "label": (t.get("prompt_text") or t.get("subject") or f"Request #{t['id']}")[:90]} for t in tasks if t["kind"] == "derive" and t["status"] == "pending"]
     # Open questions with their open sub-questions: how the work of a proof search can be shared out (danusAdvice in the window).
     open_q = [q for q in questions if q.get("status", "open") == "open"]
-    subs = {q["id"]: sum(1 for x in open_q if x.get("parent_id") == q["id"]) for q in questions}
+    subs = collections.Counter(q.get("parent_id") for q in open_q)
     return {"questions": [{"id": q["id"], "title": q["title"], "open": q.get("status", "open") == "open", "open_subs": subs.get(q["id"], 0)} for q in questions],
             "open_questions": len(open_q), "requests": requests}
 
@@ -8203,18 +8312,22 @@ def backup_folder(settings, url):
     return base / site_name(url)
 
 
+def backup_index(folder, projects):
+    """Read the directory once, grouping this site's backups by project, oldest first."""
+    found = {int(pid): [] for pid in projects}
+    if found:
+        try:
+            for f in folder.iterdir():
+                m = BACKUP_NAME.match(f.name)
+                if m and int(m.group(1)) in found and not f.is_symlink() and f.is_file():
+                    found[int(m.group(1))].append((m.group(2), f))
+        except OSError:
+            return {}
+    return {pid: [f for _, f in sorted(files, key=lambda x: x[0])] for pid, files in found.items()}
+
+
 def backup_files(folder, project):
-    """This project's backups, oldest first. Any other file in the folder is ignored."""
-    found = []
-    try:
-        entries = list(folder.iterdir())
-    except OSError:
-        return found
-    for f in entries:
-        m = BACKUP_NAME.match(f.name)
-        if m and int(m.group(1)) == int(project) and f.is_file() and not f.is_symlink():
-            found.append((m.group(2), f))
-    return [f for _, f in sorted(found, key=lambda x: x[0])]
+    return backup_index(folder, [project]).get(int(project), [])
 
 
 def prune_backups(folder, project, keep):
@@ -8388,9 +8501,10 @@ def backup_public(projects=()):
         if key.startswith(site + ":") and entry.get("id") is not None:
             rows.setdefault(int(entry["id"]), {"id": int(entry["id"]), "title": entry.get("title") or f"Project {entry['id']}", "left": bool(projects)})
     out = []
+    by_project = backup_index(folder, rows)
     for pid, row in sorted(rows.items()):
         entry = state["projects"].get(f"{site}:{pid}", {})
-        files = backup_files(folder, pid)
+        files = by_project.get(pid, [])
         size = 0
         for f in files:
             try:
@@ -8855,11 +8969,33 @@ main.chat-page{max-width:none;padding:0;background:var(--panel);height:100vh;hei
 const T='__TOKEN__';const VIEWS=['home','work','limits','danus','backup','account'];let OP={},CTR=0,AKR=0,AKE='',CTE='',S=null,view=VIEWS.includes(location.hash.slice(1))?location.hash.slice(1):'home',draft=null,msg='',paint=0,R=null,O={},checking=false,updating=false,BD=null,CF={},connectErr='',connecting=false,pressing=false;
 const e=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const call=async(p,b={})=>{msg='';try{const r=await fetch(p,{method:'POST',headers:{'Content-Type':'application/json','X-OQ-Token':T},body:JSON.stringify(b)});const d=await r.json();if(!r.ok)msg=d.error||'Error';}catch{msg='The app is not responding.'}await load()};
-const load=async(poll=false)=>{try{const r=await fetch('/api/state',{headers:{'X-OQ-Token':T}});S=await r.json();if(!draft)draft={...S.limits};render(poll)}catch{document.getElementById('m').innerHTML=updating?'<div class=note role=status>The new version is starting…</div>':'<div class=err>The app stopped. Close this window and open it again.</div>'}};
+// Never let an older poll overwrite the result of a user action.
+let stateRequest=0,statePending=false,followUp,delay=150;
+const load=async(poll=false)=>{
+  if(poll&&(document.hidden||statePending))return;
+  clearTimeout(followUp);
+  const request=++stateRequest;statePending=true;
+  try{
+    const r=await fetch('/api/state',{headers:{'X-OQ-Token':T,'X-OQ-Quick':'1'}});
+    if(!r.ok)throw Error();
+    const next=await r.json();
+    if(request!==stateRequest)return;
+    S=next;if(!draft)draft={...S.limits};render(poll);
+    if(S.refreshing){
+      followUp=setTimeout(()=>load(true),delay);
+      delay=Math.min(3000,delay*2)
+    }else delay=150
+  }catch{
+    if(request!==stateRequest)return;
+    document.getElementById('m').innerHTML=updating?'<div class=note role=status>The new version is starting…</div>':'<div class=err>The app stopped. Close this window and open it again.</div>'
+  }finally{if(request===stateRequest)statePending=false}
+};
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)load(true)});
 const when=t=>{if(!t)return'';const d=new Date(t*1000);return d.toDateString()===new Date().toDateString()?d.toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'}):d.toLocaleString([],{weekday:'short',hour:'2-digit',minute:'2-digit'})};
 const meter=(l,v,max,txt,cap)=>{const p=max?Math.min(100,100*v/max):0;return`<div class=meter><header><b>${e(l)}</b><small>${e(txt)}</small></header><div class=bar role=img aria-label="${e(l)}: ${e(txt)}"><i class="${p>=100?'high':''}" style="width:${p}%"></i>${cap!=null?`<u style="left:${cap}%"></u>`:''}</div></div>`};
 const hero=()=>{if(!S.connected)return`<section class="panel hero hold"><span class=dot></span><div><b>Connect your account</b><span>Three short steps, no command needed.</span></div><button class="btn primary" data-go=account>Set up</button></section>`;
  if(S.running&&S.stopping)return`<section class="panel hero hold" aria-live=polite><span class=dot></span><div><b>Stopping</b><span>The task under way finishes first, so that its work is not lost. The client takes no new task, and stops as soon as it is done.</span></div><button class=btn disabled title="Stop was pressed: the client stops after the task under way">Stopping…</button></section>`;
+ if(S.running&&S.checking_usage)return`<section class="panel hero" role=status><span class=dot></span><div><b>Checking subscription usage…</b></div><button class=btn data-a=stop>Stop</button></section>`;
  if(S.running&&S.allowed){const c=S.current,pj=c&&(S.projects||[]).find(p=>p.id===c.project_id),mins=c?Math.max(1,Math.round((Date.now()/1000-c.started)/60)):0;return`<section class="panel hero on" aria-live=polite><span class=dot></span><div><b>Working for your projects</b><span>Using ${e(toolName(S.provider))}. ${c?'Your limits are checked before each task.':'Between tasks: it checks the queue every minute, within your limits.'}</span>${c?`<div class=now><small>Now</small><b title="${e(c.kind+(c.subject?': '+c.subject:''))}">${e(c.kind)}${c.subject?': '+e(c.subject):''}</b><span>${pj?e(pj.title)+' · ':''}for ${mins} min${c.model?' · '+e(c.model):''}</span></div>`:''}</div><button class=btn data-a=stop>Stop</button></section>`}
  if(S.running)return`<section class="panel hero hold"><span class=dot></span><div><b>On hold</b><span>${e(S.reason)}${S.retry_at?' Resumes around '+e(when(S.retry_at))+'.':''}</span></div>${limitLink(S.reason)}<button class=btn data-a=stop>Stop</button></section>`;
  return`<section class="panel hero"><span class=dot></span><div><b>Not running</b><span>Background tasks are stopped.</span></div><button class="btn primary" data-a=start ${S.provider?'':'disabled'}>Start</button></section>`};
@@ -8882,15 +9018,15 @@ const versionBox=()=>{const u=S.update||{};const label=u.available?`Version ${u.
 const OUT={done:['Done','good'],failed:['Failed','bad'],released:['Handed back','warn']};
 const fmtSec=x=>x>=3600?fmtMin(x/60):x>=60?Math.round(x/60)+' min':Math.max(1,x|0)+' s';
 const recent=()=>`<section class=panel><h2>Recent work</h2>${(S.recent||[]).map(x=>{const o=OUT[x.outcome]||[x.outcome,'muted'],p=(S.projects||[]).find(q=>q.id===x.project_id);return`<div class=row><div><b>${e(x.kind)}${x.subject?': '+e(x.subject):''}</b><small>${p?e(p.title)+' · ':''}${e(when(x.at))} · took ${fmtSec(x.seconds)}${x.model?' · '+e(x.model):''}</small>${x.summary?`<small class=clamp title="${e(x.summary)}">${e(x.summary)}</small>`:''}</div><span class="pill ${o[1]}" title="${x.outcome==='released'?'Given back to the queue for another computer or a later try':''}">${o[0]}</span></div>`}).join('')||'<div class=empty>Nothing yet since this app opened. Each finished task appears here, with its result.</div>'}</section>`;
-const projects=()=>`<section class=panel><h2>Your projects</h2>${S.projects.map(p=>`<div class="row ${p.paused?'off':''}"><div><b>${e(p.title)}</b><small>${p.unavailable?'Could not read its work queue':p.paused?'Paused here: this computer takes none of its work':(p.waiting?p.waiting+' task'+(p.waiting>1?'s':'')+' waiting':'Nothing waiting')+(p.running?' · '+p.running+' under way':'')}${p.review?' · '+p.review+' reference'+(p.review>1?'s':'')+' to validate on the platform':''}</small></div><button class=toggle role=switch aria-checked=${!p.paused} title="${p.paused?'Let this computer take work from this project again':'This computer stops taking work from this project; computers of other members still do'}" aria-label="${e(p.title)}: ${p.paused?'paused':'active'}" data-pswitch=${p.id}>${p.paused?'Paused':'Active'}<i></i></button></div>`).join('')||'<div class=empty>You are in no project yet. Join one on the platform: it appears here.</div>'}</section>`;
+const projects=()=>`<section class=panel><h2>Your projects</h2>${S.loading_projects?'<div class=empty role=status>Loading projects…</div>':S.projects.map(p=>`<div class="row ${p.paused?'off':''}"><div><b>${e(p.title)}</b><small>${p.unavailable?'Could not read its work queue':p.paused?'Paused here: this computer takes none of its work':(p.waiting?p.waiting+' task'+(p.waiting>1?'s':'')+' waiting':'Nothing waiting')+(p.running?' · '+p.running+' under way':'')}${p.review?' · '+p.review+' reference'+(p.review>1?'s':'')+' to validate on the platform':''}</small></div><button class=toggle role=switch aria-checked=${!p.paused} title="${p.paused?'Let this computer take work from this project again':'This computer stops taking work from this project; computers of other members still do'}" aria-label="${e(p.title)}: ${p.paused?'paused':'active'}" data-pswitch=${p.id}>${p.paused?'Paused':'Active'}<i></i></button></div>`).join('')||'<div class=empty>You are in no project yet. Join one on the platform: it appears here.</div>'}</section>`;
 const onboard=()=>{const ai=['claude','codex'].some(n=>S.tools?.[n]?.signed_in),done=[ai,S.connected,S.running],next=done.indexOf(false);return`<section class="panel start"><h2>Get started</h2><p class=hint>Three short steps, with no command to type.</p><ol class=steps>${[['Sign in to Claude or ChatGPT','Your own subscription does the work, on this computer.'],['Connect to the platform','Paste the personal key from your profile page.'],['Choose your AI and start','Select a provider in Accounts. You can start or stop background work from Home.']].map(([l,d],i)=>`<li class="${done[i]?'ok':i===next?'next':''}"><i>${done[i]?'✓':i+1}</i><span><b>${l}</b><small>${d}</small></span></li>`).join('')}</ol><button class="btn primary" data-go=account>Open Accounts</button></section>`};
 const danusLine=()=>{const r=S.danus_run||{};if(!r.active)return'';const w=r.status==='waiting';return`<section class="panel row ${w?'':'on'}" style="align-items:center"><div><b>${w?(r.retry_at?`Proof search paused until ${e(when(r.retry_at))}`:'Proof search paused until the limit resets'):'Proof search running'}</b><small>${w?'It continues by itself after the reset. Keep this app open.':`${r.fact_count||0} new fact${r.fact_count===1?'':'s'} so far.`}</small></div><button class=btn data-go=danus>Open</button></section>`};
 // Each AI signed in here has its own status: one at its subscription limit leaves the other one at work, as the main AI or as the
 // independent checker of the other one's work.
 const aiStatus=()=>{const H=(S.day&&S.day.holds)||{},on=['claude','codex'].filter(t=>S.tools?.[t]?.signed_in);if(on.length<2&&!on.some(t=>H[t]))return'';return`<section class="panel ai-status" aria-label="Status of each AI">${on.map(t=>{const h=H[t],n=t==='claude'?'Claude':'ChatGPT',main=t===S.provider;const k=t==='claude'&&S.claude_api?.active;return`<div class="row ${h&&!k?'hold':'on'}"><span class=dot></span><b>${n}</b><small>${main?'main AI':'checks the other one'}</small><span class=grow></span><span>${k?(h?`Subscription on hold until ${e(when(h.until))}: working with your API key`:'Working with your API key')+` (${money(S.claude_api.spent)}${S.claude_api.cap?' of '+money(S.claude_api.cap):''} this month)`:h?`On hold until ${e(when(h.until))}: ${e(h.reason)}`:'Available'}</span></div>`}).join('')}</section>`};
-const home=()=>`<h1>Home</h1><p class=sub>Background work, usage and active projects on this computer.</p>${updateBanner()}${danusLine()}${debugLine()}${!S.connected||!S.provider?onboard():hero()+aiStatus()+usage()+`<div class=grid>${projects()}${recent()}</div>`+setupBox()}<details class=panel data-keep=log ${OPEN.has('log')?'open':''}><summary>Full activity log</summary><div class=log tabindex=0>${S.log.slice().reverse().map(x=>`<div><span>${e(x.at)}</span>${e(x.text)}</div>`).join('')||'<div class=empty>Nothing yet.</div>'}</div></details>`;
+const home=()=>`<h1>Home</h1><p class=sub>Background work, usage and active projects on this computer.</p>${updateBanner()}${danusLine()}${debugLine()}${S.checking_tools&&!S.provider?'<section class=panel role=status>Checking accounts…</section>':!S.connected||!S.provider?onboard():hero()+aiStatus()+usage()+`<div class=grid>${projects()}${recent()}</div>`+setupBox()}<details class=panel data-keep=log ${OPEN.has('log')?'open':''}><summary>Full activity log</summary><div class=log tabindex=0>${S.log.slice().reverse().map(x=>`<div><span>${e(x.at)}</span>${e(x.text)}</div>`).join('')||'<div class=empty>Nothing yet.</div>'}</div></details>`;
 // On every page but Home: where the client stands, in one line.
-const topbar=()=>{if(view==='home'||!S)return'';const c=S.current,[t,x]=!S.connected?['hold','Not connected']:S.running&&S.stopping?['hold','Stopping after the task under way']:S.running&&S.allowed?['on',c?'Working: '+c.kind+(c.subject?': '+c.subject:''):'Working: between tasks']:S.running?['hold','On hold: '+S.reason]:['','Not running'];return`<div class="top ${t}" role=status><span class=dot></span><span title="${e(x)}">${e(t==='on'?'Working · '+toolName(S.provider):S.connected&&S.running&&S.stopping?'Stopping':t==='hold'&&S.connected?'On hold':x)}</span><button class=link data-go=home title="See background work and status on Home">Home</button></div>`};
+const topbar=()=>{if(view==='home'||!S)return'';const c=S.current,[t,x]=!S.connected?['hold','Not connected']:S.running&&S.stopping?['hold','Stopping after the task under way']:S.running&&S.checking_usage?['','Checking usage…']:S.running&&S.allowed?['on',c?'Working: '+c.kind+(c.subject?': '+c.subject:''):'Working: between tasks']:S.running?['hold','On hold: '+S.reason]:['','Not running'];return`<div class="top ${t}" role=status><span class=dot></span><span title="${e(x)}">${e(t==='on'?'Working · '+toolName(S.provider):S.connected&&S.running&&S.stopping?'Stopping':t==='hold'&&S.connected?'On hold':x)}</span><button class=link data-go=home title="See background work and status on Home">Home</button></div>`};
 const num=(k,l,h,min,max)=>`<label class=f>${e(l)}<small>${e(h)}</small><input type=number required data-l=${k} min=${min} max=${max} value="${e(draft[k])}"></label>`;
 let MD=null,MO={},MP=null;const modelTool=()=>MP||(S.provider==='codex'?'codex':'claude');
 const short=l=>String(l||'').replace(/ \(latest\)$/,'');const shortOf=o=>o.short||short(o.label);
@@ -8915,7 +9051,7 @@ function syncPreset(current=preset(draft)){
   }
 }
 const refreshBar=()=>{const b=document.getElementById('savebar');if(b)b.outerHTML=saveBar()};
-const work=()=>{const m=S.models;if(!m)return'<h1>Work</h1><p class=sub>Loading…</p>';const p=modelTool(),both=S.tools?.claude?.signed_in&&S.tools?.codex?.signed_in,other=S.provider==='claude'?'codex':'claude';
+const work=()=>{const m=S.models;if(!m||S.checking_tools)return'<h1>Work</h1><p class=sub role=status>Checking accounts…</p>';const p=modelTool(),both=S.tools?.claude?.signed_in&&S.tools?.codex?.signed_in,other=S.provider==='claude'?'codex':'claude';
  return`<h1>Work</h1><p class=sub>Choose which tasks this computer accepts and which models handle them.${p==='claude'?' <b>Automatic</b> chooses a suitable model for each kind of work and follows new releases.':''}</p>${both?`<div class=seg role=group aria-label="Models for"><span>Models for</span>${['claude','codex'].map(x=>`<button class="${x===p?'on':''}" data-mp=${x} aria-pressed=${x===p}>${toolName(x)}${S.provider===x?' · in use':''}</button>`).join('')}</div><p class=hint>${p===S.provider?`${toolName(p)} handles tasks. ${toolName(other)} reviews the results independently.`:`Work runs on ${toolName(S.provider)}. Here only the models that check its work are used: <b>Independent review</b>${(S.procedures||[]).some(x=>x.independent)?', and '+(S.procedures||[]).filter(x=>x.independent).map(x=>'<b>'+e(x.label)+'</b>').join(', '):''}. The others apply if this computer works on ${toolName(p)} instead.`}${p==='codex'?` <b>Automatic</b> is ${e(short(((S.models.suggest.codex||[]).find(x=>x.id===S.models.codex_auto)||{}).label||S.models.codex_auto||'the default model of your ChatGPT account'))}, the model set in your ChatGPT settings.`:''}</p>`:''}${WORK.map(([g,rows])=>`<section class=panel><h2>${g}</h2>${rows.map(r=>workRow(...r,p)).join('')}${g==='Checking'?leanRow():''}</section>`).join('')}${procSection(p)}${saveBar()}`};
 const PRESETS={light:['Light','Leaves most of your subscription to you.',{max_session_percent:30,max_weekly_percent:30,tasks_per_day:10,minutes_per_day:60,tokens_per_day:1000000,task_minutes:20}],balanced:['Balanced','The default for shared use.',{max_session_percent:50,max_weekly_percent:50,tasks_per_day:20,minutes_per_day:120,tokens_per_day:2000000,task_minutes:30}],generous:['Generous','For a computer that works mostly for the projects.',{max_session_percent:80,max_weekly_percent:80,tasks_per_day:0,minutes_per_day:480,tokens_per_day:0,task_minutes:60}]};
 const preset=d=>Object.keys(PRESETS).find(k=>Object.entries(PRESETS[k][2]).every(([f,v])=>d[f]===v))||'custom';
@@ -8930,7 +9066,7 @@ const limits=()=>{const cur=preset(draft),codex=S.tools?.codex?.signed_in||S.pro
 const setupBox=()=>{const n=(draft||S.limits).kinds.length,l=preset(S.limits);return`<section class=panel><h2>This computer</h2><div class=row><div><b>Work</b><small>${n} kind${n===1?'':'s'} of work turned on</small></div><button class=btn data-go=work aria-label="Change work settings">Change</button></div><div class=row><div><b>Limits</b><small>${l==='custom'?'Custom':PRESETS[l][0]} · ${capText(S.limits.tasks_per_day)} tasks and ${S.limits.minutes_per_day?S.limits.minutes_per_day+' minutes':'no time cap'} a day${S.limits.hours?' · '+e(S.limits.hours.replace('-',':00 to '))+':00':''}</small></div><button class=btn data-go=limits aria-label="Change usage limits">Change</button></div></section>`};
 const toolError=(n,x)=>{const j=(x.installed?S.jobs['login-'+n]:S.jobs['install-'+n])||{};return j.running||!j.error?'':`<div class=err role=alert>${e(j.error)}</div>`};
 const account=()=>{const t=n=>{const x=S.tools[n],j=S.jobs['install-'+n]?.running,g=S.jobs['login-'+n]?.running;return`<div class=row><div><b>${toolName(n)}</b><small>${x.installed?(x.signed_in?'Installed and signed in':'Installed, sign-in needed'):'Not installed'}${x.via_app?' · from Claude for Mac':''}</small>${toolError(n,x)}</div>${!x.installed?`<button class=btn data-tool=install data-n=${n} ${j?'disabled':''}>${j?'Installing…':'Install'}</button>`:!x.signed_in?`<button class="btn primary" data-tool=login data-n=${n} ${g?'disabled':''}>${g?'Check your browser…':'Sign in'}</button>`:`<button class=btn data-use=${n} title="Use ${toolName(n)} for background work on this computer" ${S.provider===n?'disabled':''}>${S.provider===n?'In use':'Use '+toolName(n)}</button>`}</div>`};
- return`<h1>Accounts</h1><p class=sub>Manage sign-in, billing and updates for this computer.</p><section class=panel><h2>1. Choose your AI</h2>${t('claude')}${t('codex')}</section><section class=panel><h2>2. Platform connection</h2>${S.connected?`<div class=row><div><b>Connected</b><small>${e(S.url)}</small></div><button class="btn danger" data-a=disconnect>Disconnect</button></div>`:`<label class=f>Platform address<input type=text id=url data-c=url value="${e(CF.url??(S.url||'https://projects.ludovicpatey.com'))}"></label><label class=f>Personal key<small>Create it on your profile page on the platform, then paste it here.</small><input type=password id=key data-c=key autocomplete=off placeholder="ouk_…" value="${e(CF.key||'')}"></label>${connectErr||S.error?`<div class=err id=cerr role=alert>${e(connectErr||S.error)}</div>`:''}<button class="btn primary" data-a=connect ${connecting?'disabled':''}>${connecting?'Connecting…':'Connect'}</button>`}</section><section class=panel><h2>3. Billing</h2><p class=hint>Choose how each provider charges for work on this computer.</p>${claudeBilling()}${(()=>{const v=bill('codex');return`<fieldset class=billing><legend>ChatGPT</legend><label class=check><input type=radio name=billing-codex data-billing="codex:subscription" ${v==='subscription'?'checked':''}> <span><b>My subscription only</b> (recommended). ChatGPT API keys on this computer are ignored.</span></label><label class=check><input type=radio name=billing-codex data-billing="codex:api" ${v==='api'?'checked':''}> <span><b>Allow a paid API key.</b> The provider charges each use of ChatGPT.</span></label></fieldset>`})()}<div class=note>If you turned on <b>usage credits</b> in your Claude settings, background work can spend them after your plan limit. Keep them off, or set a monthly cap.</div></section>${updatesPanel()}${debugPanel()}`};
+ return`<h1>Accounts</h1><p class=sub>Manage sign-in, billing and updates for this computer.</p><section class=panel><h2>1. Choose your AI</h2>${S.checking_tools?'<div class=empty role=status>Checking sign-in…</div>':t('claude')+t('codex')}</section><section class=panel><h2>2. Platform connection</h2>${S.connected?`<div class=row><div><b>Connected</b><small>${e(S.url)}</small></div><button class="btn danger" data-a=disconnect>Disconnect</button></div>`:`<label class=f>Platform address<input type=text id=url data-c=url value="${e(CF.url??(S.url||'https://projects.ludovicpatey.com'))}"></label><label class=f>Personal key<small>Create it on your profile page on the platform, then paste it here.</small><input type=password id=key data-c=key autocomplete=off placeholder="ouk_…" value="${e(CF.key||'')}"></label>${connectErr||S.error?`<div class=err id=cerr role=alert>${e(connectErr||S.error)}</div>`:''}<button class="btn primary" data-a=connect ${connecting?'disabled':''}>${connecting?'Connecting…':'Connect'}</button>`}</section><section class=panel><h2>3. Billing</h2><p class=hint>Choose how each provider charges for work on this computer.</p>${claudeBilling()}${(()=>{const v=bill('codex');return`<fieldset class=billing><legend>ChatGPT</legend><label class=check><input type=radio name=billing-codex data-billing="codex:subscription" ${v==='subscription'?'checked':''}> <span><b>My subscription only</b> (recommended). ChatGPT API keys on this computer are ignored.</span></label><label class=check><input type=radio name=billing-codex data-billing="codex:api" ${v==='api'?'checked':''}> <span><b>Allow a paid API key.</b> The provider charges each use of ChatGPT.</span></label></fieldset>`})()}<div class=note>If you turned on <b>usage credits</b> in your Claude settings, background work can spend them after your plan limit. Keep them off, or set a monthly cap.</div></section>${updatesPanel()}${debugPanel()}`};
 // Updates: the version, its check, and whether the engine updates itself. The installer of the app is never run by itself.
 const DEBUG_TEXT='Each AI process this computer runs (its prompt, its whole output, its exit code and time), each call to the platform, the log and each task\'s outcome are sent to the platform, with keys, tokens, e-mail addresses and account ids removed. The owners of a project read those of its tasks through an audit key, for 30 days; private conversations stay hidden. It uses disk space and bandwidth: turn it off once the problem is understood.';
 const bytes=b=>b<1e6?Math.max(1,Math.ceil(b/1e3))+' KB':(b/1e6).toFixed(1)+' MB';
@@ -9218,14 +9354,14 @@ function chatEntry(r){
   return canChat(r)?`<section class="panel chat-entry">${chatMark}<div><h2>Main agent</h2><small>Ask about this run’s strategy and progress. Replies are saved in Mail.</small></div>
     <button class="btn primary" data-a=chat-open title="Open the conversation for this run without starting a new search">${chatIcon('chat',16)} Open conversation</button></section>`:''
 }
-const danus=()=>{const d=S.danus,r=S.danus_run||{};const pb=proverProblem(d);return`<h1>Prove new facts</h1><p class=sub>Search for proofs using your project’s facts. This can use a large share of your subscription. Only you can start a run here.</p>${pb&&!r.active?`<div class=note role=status>${e(pb)} <button class=btn data-go=account>Open Accounts</button></div>`:''}${S.connected?chatEntry(r):''}${runStatus(r)}${proverPanel(d,r)}${r.active||pb?'':runForm()}`};
+const danus=()=>{const d=S.danus,r=S.danus_run||{};if(!r.active&&(S.loading_projects||S.checking_tools))return'<h1>Prove new facts</h1><p class=sub role=status>Loading projects and accounts…</p>'+chatEntry(r);const pb=proverProblem(d);return`<h1>Prove new facts</h1><p class=sub>Search for proofs using your project’s facts. This can use a large share of your subscription. Only you can start a run here.</p>${pb&&!r.active?`<div class=note role=status>${e(pb)} <button class=btn data-go=account>Open Accounts</button></div>`:''}${S.connected?chatEntry(r):''}${runStatus(r)}${proverPanel(d,r)}${r.active||pb?'':runForm()}`};
 const size=n=>n>=1048576?(n/1048576).toFixed(1)+' MB':n?Math.max(1,Math.round(n/1024))+' KB':'0 KB';
 const longDate=t=>t?new Date(t*1000).toLocaleDateString([],{day:'numeric',month:'short',year:'numeric'}):'';
 const backupDirty=()=>!!BD&&Object.keys(BD).some(k=>BD[k]!==S.backup.settings[k]);
 const backupNotice=()=>backupDirty()?'Unsaved changes. Back up now uses the saved settings.':'';
 const backup=()=>{const b=S.backup,s=b.settings,j=S.jobs.backup;BD=BD||{...s};const busy=j?.running||b.current;const fails=b.projects.filter(p=>p.error).length;const next=b.projects.map(p=>p.next_at).filter(Boolean).sort((x,y)=>x-y)[0];
  const st=!S.connected?['hold','Connect your account','Backups start once this computer is connected.']:busy?['on','Backing up'+(b.current?' '+b.current:''),'You can keep working.']:fails?['hold',fails+(fails===1?' backup failed':' backups failed'),'Your earlier backups were kept. The client tries again in an hour.']:s.enabled?['on','Automatic backups are on',next?'Next check: '+longDate(next)+'.':'The first backup starts within 15 minutes.']:['','Automatic backups are off','Optional. Nothing is copied to this computer unless you turn them on or press Back up now.'];
- return`<h1>Backups</h1><p class=sub>Dated copies of your projects, on this computer.</p><section class="panel hero ${st[0]}"><span class=dot></span><div><b>${e(st[1])}</b><span>${e(st[2])}</span></div><button class="btn primary" data-a=backupnow ${busy||!S.connected?'disabled':''}>${busy?'Working…':'Back up now'}</button></section>${j?.error?`<div class=err>${e(j.error)}</div>`:''}<div class=grid><section class=panel><h2>Schedule</h2><label class=check><input type=checkbox data-b=enabled ${BD.enabled?'checked':''}> <span><b>Back up automatically</b> (optional)</span></label><label class=f>Frequency<select data-b=every_days>${[[1,'Every day'],[7,'Every week'],[14,'Every 2 weeks'],[30,'Every month']].concat([1,7,14,30].includes(+BD.every_days)?[]:[[+BD.every_days,'Every '+BD.every_days+' days']]).map(([v,l])=>`<option value=${v} ${+BD.every_days===v?'selected':''}>${l}</option>`).join('')}</select></label><label class=f>Backups kept per project<small>Older ones are removed only after a new backup is verified.</small><input type=number required min=1 max=100 data-b=keep value="${e(BD.keep)}"></label><label class=f>Folder<small>Leave empty for the default folder.</small><input type=text data-b=folder value="${e(BD.folder)}" placeholder="Open Questions backups"></label><button class="btn primary" data-a=backupsave>Save</button><div class=save-note role=status id=backup-note>${backupNotice()}</div></section><section class=panel><h2>Your backups</h2>${b.projects.map(p=>`<div class=row><div><b>${e(p.title)}</b><small>${p.last_ok?'Last: '+e(longDate(p.last_ok)):'No backup yet'} · ${p.count} kept · ${e(size(p.size))}${p.left?' · no longer a member':''}${p.error?'<br>'+e(p.error):''}${p.missing?'<br>'+p.missing+' file(s) were already missing on the platform':''}</small></div><span class="pill ${p.error?'bad':p.last_ok?'good':'warn'}">${p.error?'Failed':p.last_ok?'Saved':'Waiting'}</span></div>`).join('')||'<div class=empty>No project yet.</div>'}<p style="overflow-wrap:anywhere"><small>${e(b.folder)}</small></p><button class=btn data-a=backupopen>Open the folder</button></section></div><div class=note style="margin-top:14px">When turned on, backups run while this app is open, and catch up when you reopen it. Each one contains what you can see in the project, so keep the folder private. It is a readable copy for you, not a full restore of the platform.</div>`};
+ return`<h1>Backups</h1><p class=sub>Dated copies of your projects, on this computer.</p><section class="panel hero ${st[0]}"><span class=dot></span><div><b>${e(st[1])}</b><span>${e(st[2])}</span></div><button class="btn primary" data-a=backupnow ${busy||!S.connected?'disabled':''}>${busy?'Working…':'Back up now'}</button></section>${j?.error?`<div class=err>${e(j.error)}</div>`:''}<div class=grid><section class=panel><h2>Schedule</h2><label class=check><input type=checkbox data-b=enabled ${BD.enabled?'checked':''}> <span><b>Back up automatically</b> (optional)</span></label><label class=f>Frequency<select data-b=every_days>${[[1,'Every day'],[7,'Every week'],[14,'Every 2 weeks'],[30,'Every month']].concat([1,7,14,30].includes(+BD.every_days)?[]:[[+BD.every_days,'Every '+BD.every_days+' days']]).map(([v,l])=>`<option value=${v} ${+BD.every_days===v?'selected':''}>${l}</option>`).join('')}</select></label><label class=f>Backups kept per project<small>Older ones are removed only after a new backup is verified.</small><input type=number required min=1 max=100 data-b=keep value="${e(BD.keep)}"></label><label class=f>Folder<small>Leave empty for the default folder.</small><input type=text data-b=folder value="${e(BD.folder)}" placeholder="Open Questions backups"></label><button class="btn primary" data-a=backupsave>Save</button><div class=save-note role=status id=backup-note>${backupNotice()}</div></section><section class=panel><h2>Your backups</h2>${S.loading_projects?'<div class=empty role=status>Loading projects…</div>':b.projects.map(p=>`<div class=row><div><b>${e(p.title)}</b><small>${p.last_ok?'Last: '+e(longDate(p.last_ok)):'No backup yet'} · ${p.count} kept · ${e(size(p.size))}${p.left?' · no longer a member':''}${p.error?'<br>'+e(p.error):''}${p.missing?'<br>'+p.missing+' file(s) were already missing on the platform':''}</small></div><span class="pill ${p.error?'bad':p.last_ok?'good':'warn'}">${p.error?'Failed':p.last_ok?'Saved':'Waiting'}</span></div>`).join('')||'<div class=empty>No project yet.</div>'}<p style="overflow-wrap:anywhere"><small>${e(b.folder)}</small></p><button class=btn data-a=backupopen>Open the folder</button></section></div><div class=note style="margin-top:14px">When turned on, backups run while this app is open, and catch up when you reopen it. Each one contains what you can see in the project, so keep the folder private. It is a readable copy for you, not a full restore of the platform.</div>`};
 // The page is drawn again every few seconds: a section the user opened stays open (each details element with data-keep is remembered).
 // Re-find a control by its own name, never by its position in a changing list.
 function controlKey(node){
@@ -9258,7 +9394,8 @@ const render=(poll=false)=>{
   const ver=document.getElementById('ver'),v=versionBox();
   if(ver._markup!==v){ver.innerHTML=v;ver._markup=v}
   const nd=document.getElementById('navdot');
-  if(nd){nd.className=S.running&&S.allowed&&!S.stopping?'on':S.running?'hold':'';nd.title=S.running?(S.allowed?'Working':'On hold'):'Not running'}
+  if(nd&&S.running&&S.checking_usage&&!S.stopping){nd.className='';nd.title='Checking usage…'}
+  else if(nd){nd.className=S.running&&S.allowed&&!S.stopping?'on':S.running?'hold':'';nd.title=S.running?(S.allowed?'Working':'On hold'):'Not running'}
   m.classList.toggle('chat-page',!!chat);
   if(chat){
     if(!PC.busy&&!PC.data&&!PC.error)requestLead();

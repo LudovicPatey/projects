@@ -2,14 +2,13 @@
 import { api } from './api.js';
 import { store, go } from './store.js';
 import { foldText } from './util.js';
-import { resolveTarget, searchHelp } from './help/content.js';
 
 const ICONS = { question: 'target', strategy: 'route', fact: 'graph', conversation: 'mail', file: 'files', reference: 'book', comment: 'comment', person: 'user', project: 'home', help: 'help' };
 const isMac = /Mac|iPhone|iPad/.test(navigator.platform || '');
 
 export const GlobalSearch = {
   data() {
-    return { q: '', open: false, loading: false, result: null, error: null, active: 0, scope: 'project', expanded: null, shortcut: isMac ? '⌘K' : 'Ctrl K' };
+    return { help: null, q: '', open: false, loading: false, result: null, error: null, active: 0, scope: 'project', expanded: null, shortcut: isMac ? '⌘K' : 'Ctrl K' };
   },
   computed: {
     pid() { return store.route.name === 'project' ? store.route.pid : null; },
@@ -21,8 +20,8 @@ export const GlobalSearch = {
       return this.helpGroup ? [...this.result.groups, this.helpGroup] : this.result.groups;
     },
     helpGroup() {
-      if (!this.ready) return null;
-      const found = searchHelp(this.q, 3);
+      if (!this.ready || !this.help) return null;
+      const found = this.help.searchHelp(this.q, 3);
       if (!found.length) return null;
       return { type: 'help', label: 'Help', total: found.length, results: found.map((a) => ({ type: 'help', id: a.slug, project_id: this.pid || 0, title: a.title, snippet: a.snippet, field: null, badge: null })) };
     },
@@ -64,7 +63,7 @@ export const GlobalSearch = {
       <icon name="search" :size="16"/>
       <input ref="input" v-model="q" type="search" :placeholder="placeholder" aria-label="Search" role="combobox" autocomplete="off" spellcheck="false"
         aria-controls="gs-results" aria-autocomplete="list" :aria-expanded="open && ready" :aria-activedescendant="activeId"
-        @focus="open = true" @click="open = true" @input="open = true" @keydown="onInputKey">
+        @focus="open = true; loadHelp()" @click="open = true" @input="open = true" @keydown="onInputKey">
       <button v-if="q" class="icon-btn xs" type="button" title="Clear" aria-label="Clear search" @mousedown.prevent @click="clear"><icon name="x" :size="14"/></button>
       <kbd v-else>{{ shortcut }}</kbd>
     </div>
@@ -103,12 +102,20 @@ export const GlobalSearch = {
     optionId(r) { return `gs-${r.type}-${r.project_id}-${r.id}`; },
     showField(r) { return !['message', 'comment', 'statement', 'question', 'strategy'].includes(r.field); },
     href(r) {
-      if (r.type === 'help') return resolveTarget(`help:${r.id}`, this.pid);
+      if (r.type === 'help') return this.help.resolveTarget(`help:${r.id}`, this.pid);
       const l = r.link;
       const q = l.query ? '?' + new URLSearchParams(l.query) : '';
       return `#/p/${r.project_id}/${l.view}${l.id ? '/' + l.id : ''}${q}`;
     },
+    async loadHelp() {
+      if (this.help) return;
+      try {
+        const { searchHelp, resolveTarget } = await import('./help/content.js');
+        this.help = { searchHelp, resolveTarget };
+      } catch { /* Project search remains usable if the help download fails. */ }
+    },
     schedule() {
+      if (this.ready) this.loadHelp();
       clearTimeout(this.timer);
       if (!this.ready) { this.result = null; this.loading = false; this.error = null; this.seq = (this.seq || 0) + 1; return; }
       this.loading = true;

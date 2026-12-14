@@ -1,28 +1,21 @@
-import { api, setCsrf } from './api.js';
+import { setCsrf } from './api.js';
+import { session } from './start.js';
 import { ACTIONS, acceptAction, explain } from './action-help.js';
 import { store, go, loadProject, refreshCounters, link } from './store.js';
 import { registerCommon } from './components.js';
 import { RichEditor, RichContent, MathText } from './editor.js';
 import { PdfViewer } from './pdfviewer.js';
 import { CommentsPanel } from './comments.js';
-import { ConversationsView } from './views/conversations.js';
-import { FilesView } from './views/files.js';
-import { BibView } from './views/bib.js';
-import { FactsView } from './views/facts.js';
-import { QuestionsView } from './views/questions.js';
 import { LandingPage } from './views/landing.js';
 import { GlobalSearch } from './search.js';
 import { ChatDock } from './chat.js';
-import { HelpView } from './views/help.js';
 import { TourGuide } from './tour.js';
 import { FeedbackDialog, FeedbackView, openFeedback } from './views/feedback.js';
 import { RefPreview } from './refs-client.js';
-import { AiView } from './views/ai.js';
 import { ArchitectureDiagram, ClientCard, ClientView } from './views/client.js';
 import { SectionActivity, SectionHome } from './dashboard.js';
-import { VIEW_HELP } from './help/content.js';
+import { VIEW_HELP } from './help/views.js';
 import { ProjectsView, OverviewView, MembersView, ProfileView, NotificationsDrawer } from './views/misc.js';
-import { AdminView } from './views/admin.js';
 import { VERSION_POLL_MS, fetchAppVersion, versionWatch } from './app-version.js';
 import { texToUnicode } from './bare-tex.js';
 import { FileDrop, hasFiles } from './file-drop.js';
@@ -44,6 +37,22 @@ function placeHoverPop(e) {
 }
 document.addEventListener('mouseover', placeHoverPop);
 document.addEventListener('focusin', placeHoverPop);
+
+// Start a direct link while its project is loading. For other pages, pointer
+// and keyboard navigation give the browser a head start before the click.
+const pages = {
+  conversations: () => import('./views/conversations.js').then(m => m.ConversationsView),
+  files: () => import('./views/files.js').then(m => m.FilesView),
+  bib: () => import('./views/bib.js').then(m => m.BibView),
+  facts: () => import('./views/facts.js').then(m => m.FactsView),
+  questions: () => import('./views/questions.js').then(m => m.QuestionsView),
+  help: () => import('./views/help.js').then(m => m.HelpView),
+  ai: () => import('./views/ai.js').then(m => m.AiView),
+  admin: () => import('./views/admin.js').then(m => m.AdminView),
+};
+function preparePage(view) {
+  if (Object.hasOwn(pages, view)) pages[view]().catch(() => {}); // The view reports a failure if opened.
+}
 
 const App = {
   data() { return { ready: false, showNotifs: false, projectError: null, newVersion: false, versionHidden: false }; },
@@ -100,7 +109,9 @@ const App = {
   },
   async mounted() {
     try {
-      const me = await api.get('api/me');
+      preparePage(store.route.view || store.route.name);
+      const me = await session;
+      if (!me) { this.ready = true; return; }
       setCsrf(me.csrf);
       store.user = me.user;
       store.toursSeen = me.tours_seen || [];
@@ -126,7 +137,7 @@ const App = {
       <a class="rail-logo" href="#/projects" :title="store.project ? plainTitle(store.project.title) + ' — switch project' : 'All projects'">
         {{ store.project ? projectInitials : '?' }}</a>
       <template v-if="store.project && route.name === 'project'">
-        <a v-for="it in nav" :key="it.view" class="rail-item" :class="{on: route.view === it.view}" :href="link(it.view)" :title="it.label" :data-tour="'nav-' + it.view">
+        <a v-for="it in nav" :key="it.view" class="rail-item" :class="{on: route.view === it.view}" :href="link(it.view)" @pointerenter="preparePage(it.view)" @focus="preparePage(it.view)" :title="it.label" :data-tour="'nav-' + it.view">
           <icon :name="it.icon" :size="21"/><span>{{ it.label }}</span><b v-if="it.badge" class="badge">{{ it.badge > 99 ? '99+' : it.badge }}</b></a>
       </template>
       <a v-else class="rail-item" :class="{on: route.name === 'projects'}" href="#/projects" title="Projects" data-tour="nav-projects"><icon name="grid" :size="21"/><span>Projects</span></a>
@@ -184,6 +195,7 @@ const App = {
   </div>
   <div class="toasts"><div v-for="t in store.toasts" :key="t.id" class="toast" :class="t.type">{{ t.message }}</div></div>`,
   methods: {
+    preparePage,
     link,
     /** From another page it opens the form, which remembers that page. On the Feedback page it stays there. */
     /** Asks the server for its version now and then, and when the tab comes back to the front, at most once a minute. */
@@ -227,18 +239,11 @@ app.component('math-text', MathText);
 app.component('pdf-viewer', PdfViewer);
 app.component('file-drop', FileDrop);
 app.component('comments-panel', CommentsPanel);
-app.component('conversations-view', ConversationsView);
-app.component('files-view', FilesView);
-app.component('bib-view', BibView);
-app.component('facts-view', FactsView);
-app.component('questions-view', QuestionsView);
-app.component('ai-view', AiView);
 app.component('client-view', ClientView);
 app.component('client-card', ClientCard);
 app.component('architecture-diagram', ArchitectureDiagram);
 app.component('landing-page', LandingPage);
 app.component('global-search', GlobalSearch);
-app.component('help-view', HelpView);
 app.component('tour-guide', TourGuide);
 app.component('feedback-view', FeedbackView);
 app.component('feedback-dialog', FeedbackDialog);
@@ -249,7 +254,13 @@ app.component('section-activity', SectionActivity);
 app.component('projects-view', ProjectsView);
 app.component('overview-view', OverviewView);
 app.component('members-view', MembersView);
-app.component('admin-view', AdminView);
 app.component('profile-view', ProfileView);
 app.component('notifications-drawer', NotificationsDrawer);
+for (const [view, loader] of Object.entries(pages)) {
+  app.component(view + '-view', Vue.defineAsyncComponent({
+    loader, delay: 150,
+    loadingComponent: { template: '<div class="placeholder" role="status">Loading…</div>' },
+    errorComponent: { template: '<div class="placeholder" role="alert">This page could not load. Check your connection and reload the page.</div>' },
+  }));
+}
 app.mount('#app');

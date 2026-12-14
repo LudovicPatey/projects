@@ -38,6 +38,11 @@ final class QuestionController
     {
         $pid = $r->int('pid');
         Access::member($pid);
+        if (($_GET['client'] ?? '') === '1') {
+            $questions = Db::all('SELECT id, parent_id, title, status FROM open_questions
+                WHERE project_id = ? AND deleted_at IS NULL ORDER BY id', [$pid]);
+            Response::json(['questions' => $questions, 'requests' => AiTaskController::proofRequests($pid)]);
+        }
         Response::json(['questions' => self::summary($pid)]);
     }
 

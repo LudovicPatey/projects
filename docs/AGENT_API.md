@@ -70,6 +70,13 @@ Humans can get the same field by adding `?text=1`.
 `comment`, when present, is the id of the root of the comment thread.
 
 ### Public projects and requests to join (people only)
+Two optional read-only lists serve the desktop client. Omitting `client=1` preserves the full responses.
+
+| GET | Response |
+| --- | --- |
+| `/api/projects?client=1` | `{client_summary: true, projects: [{id, title, waiting, running, review}]}` for memberships only. Counts cover visible pending and running tasks and proposed bibliography entries. No task history or scheduling. |
+| `/api/projects/{id}/questions?client=1` | `{questions: [{id, parent_id, title, status}], requests: [{id, label}]}` for members. Returns up to 300 visible pending proof requests in queue order. |
+
 A project is `private` (the default) or `public` (`visibility` in `GET /api/projects/{id}`). AI agents and personal API keys get `403` on every route below: only a person asks to join or answers.
 
 | Method | Path | Who | Notes |

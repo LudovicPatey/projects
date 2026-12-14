@@ -1,7 +1,7 @@
 {
  "min_version": "1.0.0",
- "client_version": "1.26.26",
- "fingerprint": "1a41dc4948d3fa3d84551cb0cd65ee0370f6013bcd6c9cc569890c7e688fb61a",
+ "client_version": "1.26.28",
+ "fingerprint": "ca3fbb666782ee2cc60563ca476e5899c32628af37792e61fe4d016c7bfcc131",
  "routes": [
   "GET /api/ai/procedures AiTaskController::procedures",
   "GET /api/audit/traces AuditController::traces",
@@ -82,10 +82,10 @@
   "Access::syncProjectConversations": "31d342d3665184745a03ca1ae9d05384777eaacb2da767519cc0bbc2f9237230",
   "Activity::TYPES": "ceda8da296eb93887836eb5ce23b3b737bd2589eab0966e14b2912e2416223fe",
   "Activity::latest": "ab89310f78bebf4d44260bc9b39545443a11a5f8f2a74fa0f19ab1f5502e3baf",
-  "Activity::total": "cf49de5164b0170d9ffedc2a42078056a18e53f8d9d1590c8a4d7833adf75265",
+  "Activity::totalsForProjects": "0a3d065e32cef000c7e86313d754402c02357b7bc6a071cd42825707f11c36e2",
   "Activity::touch": "c02f18e6a07a78259cbe5e0c8ab20bac0646ab002a4ccc8fe72ef093138eb6ff",
-  "Activity::unread": "fc015eb17d2a74f26faf959355ac018ae78b5be2c1f4932b6fade116c5ab0d9a",
-  "Activity::visible": "29e19f7759679cd9db9fff23997d1214b4d1accc2b0a77f3d6495874f091f816",
+  "Activity::unreadFor": "829f0726ef2edc29c572f6b82ad455581023ced9a587fb57506833a21a9bc365",
+  "Activity::visibleFor": "9472f59753d6dae5b0024b84935651a4ec3f4a26c21c301f6620bfcb616eaf01",
   "AiTaskController::API_LEVEL": "31b9e0c4801d0ce1d3ff34f6b2c155769386ab76661a8abf5ee30b431d8853b7",
   "AiTaskController::ASKED_BOOST": "32d7699adf72823cf78864b803affa43e209adedc7da518ae678eaebdcb10cf5",
   "AiTaskController::ASSISTANT": "cefc03dc282462ecd0bddf7832b4bd3342bba85dde058cdccea48c1713cea057",
@@ -114,13 +114,14 @@
   "AiTaskController::cleanSuggestion": "a5976b1eb2199a33b66bc77edf7a3bf524a27d64ccdb5a8c7ad54e0e68fea0d5",
   "AiTaskController::clientInfo": "a5f52976a4ae10b40a8683d06f636668a21838ada14fb51010d88287d7537150",
   "AiTaskController::clientLabel": "1f003298255d039d713fa9e059a072e2709c6ecc2974acf7c4b4efb583777c06",
+  "AiTaskController::clientProjects": "23d3cccd041ebffaddf7a6665282686f5398c6858e5757ba7fc13313c27ff5a8",
   "AiTaskController::clientState": "5e9cdd4bf1caf938a29b3da389be55eb4c41e39e33b7ac16cd479cb950d3c094",
   "AiTaskController::commentRows": "453253e5ff23a1d1adf2cea129bd37fe1f64202bc8d301a4c426e11ef03e6ec3",
   "AiTaskController::commentScope": "52d1375ff0a7ebd40a7c33890d48117d9c68d2e7dac9cfbeb9890b10afb6a6ad",
   "AiTaskController::commentsHash": "630765097ec5fae62ebec20279c59a6df062d1aba2f7192890142dc62a439cb7",
   "AiTaskController::complete": "14649896d16f0ea92e077574c6cc23551b603cc748c2c80b72f835af4af99161",
-  "AiTaskController::computeSummary": "a8b57a62535a0c6a88dc28ae65cef5b9402f8f9780a255496fd4957e5d637912",
-  "AiTaskController::computers": "43159dc1708fddd5051d6334faca6e59962e405d2450e8ed7096060279a2323b",
+  "AiTaskController::computeSummaries": "0ff973cd40faef524ee9204fd3cb986a904e2cc3932c318854e92d26477038cb",
+  "AiTaskController::computers": "1d1667209dbadf9cf8483badb1988b333a7ace1980707d9efa1864b448395872",
   "AiTaskController::constructionsUsed": "6031a5d5d7c3dc8cee1abfa394a2cf05b800ec5024d4299aa5a48fb5c393ff9e",
   "AiTaskController::context": "d53c46668f735fb1e30c5a1ce8f3515495bb78ff719e6bb79c90ed42ab80637d",
   "AiTaskController::conversationBlocked": "f32758b0c318c285be52be714f866a1368c141c814a73ed17274f29767916a6e",
@@ -161,6 +162,7 @@
   "AiTaskController::priority": "bce9900af6621865fac1430acc4ac7ea341f97a3f169926f1a0cae7e04758a4a",
   "AiTaskController::procedures": "e5d55088db572092cfb2de8db046aa025f175b3e5887e2c0cb03aafa08751ce0",
   "AiTaskController::progress": "3348b5e347b9cb93ea6de6440eb96d8852120de98eb851bf36839e2d86a7f94d",
+  "AiTaskController::proofRequests": "0d262e7af2a9428b48c230c4335206de0c10eef6a4d386726eee699b54f257ee",
   "AiTaskController::queueConsolidation": "c0f98a4aa66e7ef1186659aa9607c9d9dd99fe2614570f0b8319860e5468b3d7",
   "AiTaskController::queueFor": "644356739f197bc171668970bd3a4235465e9bda76a2d3a1c5d05925e209f202",
   "AiTaskController::queueSweep": "d071ab43a085e8aff57bef9139b00eef148a037aa5bb604d20bc1824f1750e1d",
@@ -539,7 +541,7 @@
   "Procedures::variant": "63d2b798ce253327a8d0d7472961455fa896e7e93657eeedb2ae6f0adf4e7af0",
   "Procedures::version": "8a770886d2b5c7ce2adeb58d6c8bacb8ae945d7b5d10049f9c10184431d9cd4a",
   "ProjectController::canCreate": "99b77ff6a28721afaf239e3383695c8357e9a929c17d2bb66d57386e200d0055",
-  "ProjectController::list": "7501138eeee30d5565444f9b55938bcf01cd5b99402e7316cd75fe531ccfd60d",
+  "ProjectController::list": "f701e8a47bb0055db842c1fe000bc381682b7c44dda25fefb7b92d7a67a9a4e8",
   "ProjectController::members": "016a4ffaebeea3e21cfdc252403565d87aed32e28f92a6a522fc347ad4050bc7",
   "ProofRepair::BATCH": "46fdcb2516a92a832b780518e7a22bad7cedcbdf5bd4ce196742e76e4a07c17d",
   "ProofRepair::CHARS": "43dd88fbe8c63652398eba7f48aeb0df8d67cd7002bbe42a2ad0ff263b685e8f",
@@ -642,7 +644,7 @@
   "QuestionController::height": "c9d8715a5462b7118d226fcf31f64bb8151ecfa1098a8e584629d8349b009378",
   "QuestionController::linkTarget": "8f4d72267e1be253b9213168c0afd2b28a33f2a7952c15584c5509f70a202c5c",
   "QuestionController::links": "230d1e9e0f094b0f0c0bb035ee959c9ad4cc8b899777b128011e48a9c56f6a14",
-  "QuestionController::list": "932a34d47e50b28b3d3cda7097977b0e1ea2703096fc8670a06b48505bd57113",
+  "QuestionController::list": "fc5608de6123219c59621572c088ba74055485a7e31173051d902e99fafe74b0",
   "QuestionController::present": "d326ce1297b10edef933e4e727c1206abf893ef1d5995dae07850a4e41456937",
   "QuestionController::presentAiWork": "a3b41aad7830c323af515b72e0029912f9031821cada294be7aedca0c6b85417",
   "QuestionController::proposeAnswer": "859c9a737afa1e07a7f459f1cad511c135c7fdb5b5e9473748878fa40542d19e",
@@ -3007,6 +3009,38 @@
     "+NotationController::translationNeeded",
     "+Sweeps::papers",
     "-NotationController::isEmptyHash"
+   ]
+  },
+  {
+   "date": "2026-12-14",
+   "decision": "compatible",
+   "client_version": "1.26.28",
+   "min_version": "1.0.0",
+   "note": "Compact project and proof selector responses are opt-in. Existing clients retain the full responses and permissions.",
+   "changed": [
+    "ProjectController::list",
+    "QuestionController::list",
+    "+Activity::totalsForProjects",
+    "+Activity::unreadFor",
+    "+Activity::visibleFor",
+    "+AiTaskController::clientProjects",
+    "+AiTaskController::computeSummaries",
+    "+AiTaskController::proofRequests",
+    "-Activity::total",
+    "-Activity::unread",
+    "-Activity::visible",
+    "-AiTaskController::computeSummary"
+   ]
+  },
+  {
+   "date": "2026-12-14",
+   "decision": "compatible",
+   "client_version": "1.26.28",
+   "min_version": "1.0.0",
+   "note": "Compact lists are opt-in. The indexed task count is internal and leaves project cards, AI statistics and client data formats unchanged.",
+   "changed": [
+    "AiTaskController::computeSummaries",
+    "AiTaskController::computers"
    ]
   }
  ]

@@ -192,6 +192,7 @@ final class Db
             $sql = preg_replace('/UNIQUE KEY \w+ \(/', 'UNIQUE (', $sql);
             $sql = preg_replace('/^\s*KEY \w+ \([^)]*\),\s*$/m', '', $sql);
             $sql = str_replace(' UNSIGNED', '', $sql);
+            $sql = str_replace('JSON_LENGTH(', 'json_array_length(', $sql);
         }
         $sql = preg_replace('/--.*$/m', '', $sql);
         foreach (array_filter(array_map('trim', explode(';', $sql))) as $stmt) {
@@ -257,6 +258,12 @@ final class Db
         $migrations[] = "DELETE FROM ai_tasks WHERE status = 'pending' AND kind IN ('notation', 'source_check') AND (dedupe_key LIKE 'nota:%' OR dedupe_key LIKE 'srcchk:%' OR dedupe_key LIKE 'srcb:%')";
         $migrations[] = 'ALTER TABLE ai_tasks ADD COLUMN after_json TEXT NULL';
         $migrations[] = 'CREATE INDEX idx_ai_task_schedule ON ai_tasks (status, priority, id)';
+        // Use the same generated expression for existing installations as for fresh ones.
+        if (!preg_match('/(result_fact_count\s+INT\s+GENERATED\b.*?\bVIRTUAL)\s*,/is', $sql, $column)) {
+            throw new \RuntimeException('Missing generated AI result count in schema');
+        }
+        $migrations[] = 'ALTER TABLE ai_tasks ADD COLUMN ' . $column[1];
+        $migrations[] = 'CREATE INDEX idx_ai_totals ON ai_tasks (project_id, status, kind, ai_generation_ms, result_fact_count, conversation_id)';
         // Tasks waiting from before the scheduler take their kind's priority. A kind whose priority is the default of 50 needs nothing.
         foreach (['ask' => 10, 'review' => 20, 'source_check' => 30, 'bib' => 30, 'consolidate' => 40, 'lean' => 40, 'extract' => 70] as $k => $v) {
             $migrations[] = "UPDATE ai_tasks SET priority = $v WHERE kind = '$k' AND priority = 50 AND status IN ('pending', 'running')";

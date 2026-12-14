@@ -92,3 +92,16 @@ test('show both ceilings and let the user copy general limits into a single run'
   assert.doesNotMatch(run('runForm()'),/data-a=match-limits/);
   assert.doesNotMatch(run("S.danus.engine='claude';runForm()"),/data-a=match-limits/);
 });
+
+// A slow sign-in or usage probe should not look like a pause or an empty project list.
+test('local pages distinguish pending checks from a real hold', () => {
+  const {run}=client();
+  run("Object.assign(S,{checking_tools:true,loading_projects:true,checking_usage:true,running:true,provider:'codex',tools:{}})");
+  assert.match(run('hero()+topbar()'), /Checking usage/);
+  assert.doesNotMatch(run('hero()+topbar()'), /On hold/);
+  assert.match(run('projects()'), /Loading projects/);
+  assert.match(run('danus()'), /Loading projects and accounts/);
+  assert.match(run('work()'), /Checking accounts/);
+  assert.match(run('backup()'), /Loading projects/);
+  assert.match(run("S.checking_usage=false;S.reason='Weekly quota';hero()"), /On hold/);
+});

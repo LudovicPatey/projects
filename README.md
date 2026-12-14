@@ -42,6 +42,10 @@ Each user has their own read state. New items are highlighted, and iPhone-style 
 
 Visitors who are not signed in see a public front page presenting these features with screenshots (`public/assets/img/landing/`, from a sample project).
 
+The website checks the session while loading the interface. Project tabs load their own JavaScript on demand, and the full help text loads on search or when opening Help. Concurrent identical reads share a request until it finishes or a write starts. Project cards use batched counts and unread checks.
+
+The desktop client shows local controls while it checks sign-in, subscription usage and project queues in parallel. Home fetches one compact project list. The proof selector fetches only question titles, their hierarchy and status, and pending request labels. Older platforms still work through the original endpoints. Display snapshots never authorize a task.
+
 The left vertical menu (Overview · Questions · Mail · Facts · Files · Biblio · People · Help · Feedback · Alerts) switches between these modes, like a webmail client.
 
 ## AI work, computed by the team

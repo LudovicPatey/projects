@@ -815,6 +815,7 @@ export const ARTICLES = [
     blocks: [
       tip('Start from the [AI client page](app:client). It detects your system and shows the easiest way to install.'),
       p('You need **about 15 minutes** and one AI subscription. You do not need to know how to program: each step gives a command to copy.'),
+      p('Home shows local settings while the app checks sign-in, project queues and subscription usage. These checks finish automatically. A usage check in progress does not mean you have reached a limit.'),
       h('Choose your guide'),
       table(['If you use', 'Follow'], ['**Claude**', '[Install with Claude](help:ai-setup-claude)'], ['**ChatGPT**', '[Install with ChatGPT](help:ai-setup-chatgpt)']),
       p('You control how much of your subscription it uses: see [the app and usage limits](help:ai-app).'),
@@ -1124,8 +1125,7 @@ export const ARTICLES = [
   },
 ];
 
-/** The article explaining each area of the application. */
-export const VIEW_HELP = { overview: 'question', questions: 'open-questions', conversations: 'conversations', facts: 'facts-overview', files: 'files', bib: 'bibliography', ai: 'ai-work', members: 'people', admin: 'administration', help: 'welcome' };
+export { VIEW_HELP } from './views.js';
 
 /** The article covering each server feature. Adding a controller without help makes the tests fail. */
 export const CONTROLLER_HELP = {

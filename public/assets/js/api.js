@@ -1,6 +1,25 @@
 // Thin JSON API client (relative URLs so the app also works in a sub-directory).
 let csrf = '';
-export function setCsrf(t) { csrf = t; }
+const pending = new Map();
+export function setCsrf(t) { pending.clear(); csrf = t; }
+
+// Only overlap identical reads. A write can change any view, including reads
+// started while that write was in progress. Never retain a completed response.
+function get(url) {
+  let entry = pending.get(url);
+  if (!entry) {
+    entry = { shared: false, promise: request('GET', url).finally(() => {
+      if (pending.get(url) === entry) pending.delete(url);
+    }) };
+    pending.set(url, entry);
+  } else entry.shared = true;
+  return entry.promise.then(data => entry.shared ? structuredClone(data) : data);
+}
+
+async function change(send) {
+  pending.clear();
+  try { return await send(); } finally { pending.clear(); }
+}
 
 async function request(method, url, body) {
   const opts = { method, headers: { Accept: 'application/json' }, credentials: 'same-origin' };
@@ -61,9 +80,9 @@ export function expandFacts(data) {
 }
 
 export const api = {
-  get: (u) => request('GET', u),
-  post: (u, b) => request('POST', u, b ?? {}),
-  patch: (u, b) => request('PATCH', u, b ?? {}),
-  del: (u) => request('DELETE', u),
-  upload,
+  get,
+  post: (u, b) => change(() => request('POST', u, b ?? {})),
+  patch: (u, b) => change(() => request('PATCH', u, b ?? {})),
+  del: (u) => change(() => request('DELETE', u)),
+  upload: (...args) => change(() => upload(...args)),
 };

@@ -394,7 +394,7 @@ final class AiTaskController
                 'version' => $c['version'], 'last_seen_at' => $c['last_seen_at'], 'online' => $c['last_seen_at'] >= $online, 'member' => true, 'hold' => $hold];
         }
         $totals = array_map(fn() => $blank() + ['by_kind' => [], 'groups' => $group()], $periods);
-        $rows = Db::all("SELECT t.claimed_by, t.client_name, t.status, t.kind, t.ai_generation_ms, t.finished_at, t.result_json, u.name AS user_name FROM ai_tasks t JOIN users u ON u.id = t.claimed_by
+        $rows = Db::all("SELECT t.claimed_by, t.client_name, t.status, t.kind, t.ai_generation_ms, t.finished_at, t.result_fact_count, u.name AS user_name FROM ai_tasks t JOIN users u ON u.id = t.claimed_by
                          WHERE t.project_id = ? AND t.status IN ('done', 'failed') AND t.finished_at IS NOT NULL", [$pid]);
         foreach ($rows as $t) {
             $k = $key($t['claimed_by'], (string)$t['client_name']);
@@ -413,7 +413,7 @@ final class AiTaskController
                 $totals[$p]['ms'] += $ms;
                 $totals[$p]['groups'][$g][$t['status']]++;
                 $totals[$p]['groups'][$g]['ms'] += $ms;
-                if ($t['status'] === 'done') $totals[$p]['groups'][$g]['facts'] += count((array)(json_decode((string)$t['result_json'], true)['fact_ids'] ?? []));
+                if ($t['status'] === 'done') $totals[$p]['groups'][$g]['facts'] += (int)$t['result_fact_count'];
                 $totals[$p]['by_kind'][$t['kind']] = ['n' => ($totals[$p]['by_kind'][$t['kind']]['n'] ?? 0) + ($t['status'] === 'done' ? 1 : 0), 'ms' => ($totals[$p]['by_kind'][$t['kind']]['ms'] ?? 0) + $ms];
             }
         }
@@ -457,15 +457,52 @@ final class AiTaskController
         return preg_match('/^[\w-]+(\.[\w-]+)+$/u', trim($name)) ? 'Computer' : $name; // a bare host name
     }
 
-    /** All the computing time of a project, for standard work and for proving new facts, with the facts each produced. */
+    /** One read-only snapshot for Home. Never fetch task bodies or schedule maintenance while polling. */
+    public static function clientProjects(int $uid): array
+    {
+        $visible = self::visibleSql('t');
+        $rows = Db::all(
+            "SELECT p.id, p.title,
+                (SELECT COUNT(*) FROM ai_tasks t WHERE t.project_id = p.id AND t.status = 'pending' AND $visible) AS waiting,
+                (SELECT COUNT(*) FROM ai_tasks t WHERE t.project_id = p.id AND t.status = 'running' AND $visible) AS running,
+                (SELECT COUNT(*) FROM bib_suggestions s WHERE s.project_id = p.id AND s.status = 'proposed') AS review
+             FROM project_members m JOIN projects p ON p.id = m.project_id
+             WHERE m.user_id = ? ORDER BY p.updated_at DESC", [$uid, $uid, $uid]);
+        foreach ($rows as &$row) foreach (['id', 'waiting', 'running', 'review'] as $k) $row[$k] = (int)$row[$k];
+        return $rows;
+    }
+
+    /** Only the pending requests offered in the goal selector. The caller checked membership. */
+    public static function proofRequests(int $pid): array
+    {
+        $rows = Db::all("SELECT t.id, t.prompt_text, " . self::subjectSql() . " AS subject
+            FROM ai_tasks t " . self::subjectJoins() . "
+            WHERE t.project_id = ? AND t.kind = 'derive' AND t.status = 'pending' AND " . self::visibleSql('t') . "
+            ORDER BY t.priority, t.id LIMIT 300", [$pid, Auth::id()]);
+        return array_map(static fn($r) => ['id' => (int)$r['id'],
+            'label' => mb_substr($r['prompt_text'] ?: ($r['subject'] ?: 'Request #' . $r['id']), 0, 90)], $rows);
+    }
+
     public static function computeSummary(int $pid): array
     {
-        $out = ['standard' => ['ms' => 0, 'tasks' => 0, 'facts' => 0], 'proving' => ['ms' => 0, 'tasks' => 0, 'facts' => 0]];
-        foreach (Db::all("SELECT kind, status, ai_generation_ms, result_json FROM ai_tasks WHERE project_id = ? AND status IN ('done', 'failed')", [$pid]) as $t) {
-            $g = $t['kind'] === 'derive' ? 'proving' : 'standard';
-            $out[$g]['ms'] += (int)$t['ai_generation_ms'];
-            $out[$g]['tasks']++;
-            if ($t['status'] === 'done') $out[$g]['facts'] += count((array)(json_decode((string)$t['result_json'], true)['fact_ids'] ?? []));
+        return self::computeSummaries([$pid])[$pid];
+    }
+
+    /** Group in the database so a list of cards never transfers or decodes the history of AI replies in PHP. */
+    public static function computeSummaries(array $ids): array
+    {
+        $empty = ['ms' => 0, 'tasks' => 0, 'facts' => 0];
+        $out = array_fill_keys($ids, ['standard' => $empty, 'proving' => $empty]);
+        foreach (array_chunk($ids, 500) as $chunk) {
+            [$in, $args] = Db::in($chunk);
+            $sql = "SELECT project_id, CASE WHEN kind = 'derive' THEN 'proving' ELSE 'standard' END AS task_group,
+                        SUM(ai_generation_ms) AS ms, COUNT(*) AS tasks,
+                        SUM(CASE WHEN status = 'done' THEN result_fact_count ELSE 0 END) AS facts
+                    FROM ai_tasks WHERE project_id IN $in AND status IN ('done','failed')
+                    GROUP BY project_id, task_group";
+            foreach (Db::run($sql, $args) as $row) {
+                $out[(int)$row['project_id']][$row['task_group']] = ['ms' => (int)$row['ms'], 'tasks' => (int)$row['tasks'], 'facts' => (int)$row['facts']];
+            }
         }
         return $out;
     }

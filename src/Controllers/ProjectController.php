@@ -9,24 +9,42 @@ final class ProjectController
 {
     public static function list(Request $r): never
     {
+        $uid = Auth::id();
+        if (($_GET['client'] ?? '') === '1') {
+            Response::json(['client_summary' => true, 'projects' => AiTaskController::clientProjects($uid)]);
+        }
         $rows = Db::all(
-            'SELECT p.id, p.title, p.status, p.visibility, p.updated_at, pm.role,
-                    (SELECT COUNT(*) FROM project_members m WHERE m.project_id = p.id) AS members
+            "SELECT p.id, p.title, p.status, p.visibility, p.updated_at, pm.role, p.question_html,
+                (SELECT COUNT(*) FROM project_members m WHERE m.project_id = p.id) AS members,
+                (SELECT COUNT(*) FROM open_questions q WHERE q.project_id = p.id AND q.deleted_at IS NULL) AS question_count,
+                (SELECT COUNT(*) FROM open_questions q WHERE q.project_id = p.id AND q.deleted_at IS NULL AND q.status IN ('solved','refuted','abandoned')) AS settled_count,
+                (SELECT COUNT(*) FROM facts f WHERE f.project_id = p.id AND f.deleted_at IS NULL) AS fact_count,
+                (SELECT COUNT(*) FROM documents d WHERE d.project_id = p.id AND d.deleted_at IS NULL) AS file_count,
+                (SELECT COUNT(*) FROM bib_entries b WHERE b.project_id = p.id) AS ref_count
              FROM projects p JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = ?
-             ORDER BY p.updated_at DESC', [Auth::id()]);
+             ORDER BY p.updated_at DESC", [$uid]);
+        $ids = array_map('intval', array_column($rows, 'id'));
+        $unread = Activity::totalsForProjects($ids, $uid);
+        $times = AiTaskController::computeSummaries($ids);
+        $people = [];
+        foreach (array_chunk($ids, 500) as $chunk) {
+            [$in, $args] = Db::in($chunk);
+            foreach (Db::run("SELECT m.project_id, u.id, u.name, u.kind FROM project_members m JOIN users u ON u.id = m.user_id
+                            WHERE m.project_id IN $in ORDER BY m.project_id, m.joined_at, u.id", $args) as $member) {
+                $pid = (int)$member['project_id'];
+                unset($member['project_id']);
+                if (count($people[$pid] ?? []) < 5) $people[$pid][] = $member;
+            }
+        }
         foreach ($rows as &$p) {
             $id = (int)$p['id'];
-            $p['unread'] = Activity::total($id, Auth::id());
-            $p['question_text'] = mb_substr(Sanitizer::toText((string)Db::value('SELECT question_html FROM projects WHERE id = ?', [$id])), 0, 260);
-            $p['counts'] = [
-                'questions' => (int)Db::value('SELECT COUNT(*) FROM open_questions WHERE project_id = ? AND deleted_at IS NULL', [$id]),
-                'settled' => (int)Db::value("SELECT COUNT(*) FROM open_questions WHERE project_id = ? AND deleted_at IS NULL AND status IN ('solved', 'refuted', 'abandoned')", [$id]),
-                'facts' => (int)Db::value('SELECT COUNT(*) FROM facts WHERE project_id = ? AND deleted_at IS NULL', [$id]),
-                'files' => (int)Db::value('SELECT COUNT(*) FROM documents WHERE project_id = ? AND deleted_at IS NULL', [$id]),
-                'references' => (int)Db::value('SELECT COUNT(*) FROM bib_entries WHERE project_id = ?', [$id]),
-            ];
-            $p['ai_time'] = AiTaskController::computeSummary($id);
-            $p['people'] = Db::all('SELECT u.id, u.name, u.kind FROM project_members m JOIN users u ON u.id = m.user_id WHERE m.project_id = ? ORDER BY m.joined_at, u.id LIMIT 5', [$id]);
+            $p['unread'] = $unread[$id];
+            $p['question_text'] = mb_substr(Sanitizer::toText((string)$p['question_html']), 0, 260);
+            $p['counts'] = ['questions' => (int)$p['question_count'], 'settled' => (int)$p['settled_count'],
+                'facts' => (int)$p['fact_count'], 'files' => (int)$p['file_count'], 'references' => (int)$p['ref_count']];
+            unset($p['question_html'], $p['question_count'], $p['settled_count'], $p['fact_count'], $p['file_count'], $p['ref_count']);
+            $p['ai_time'] = $times[$id];
+            $p['people'] = $people[$id] ?? [];
         }
         unset($p);
         Response::json(['projects' => $rows, 'can_create' => self::canCreate()]);

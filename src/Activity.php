@@ -38,31 +38,49 @@ final class Activity
     /** @return array{items: array<string, array<int,int>>, totals: array<string,int>} */
     public static function unread(int $pid, int $uid): array
     {
-        $items = array_fill_keys(self::TYPES, []);
+        return self::unreadFor([$pid], $uid)[$pid];
+    }
+
+    /** One batch of read marks and visibility checks per group of project cards. */
+    public static function totalsForProjects(array $ids, int $uid): array
+    {
+        $totals = [];
+        foreach (array_chunk($ids, 400) as $chunk) {
+            foreach (self::unreadFor($chunk, $uid) as $pid => $counts) $totals[$pid] = array_sum($counts['totals']);
+        }
+        return $totals;
+    }
+
+    private static function unreadFor(array $ids, int $uid): array
+    {
+        [$in, $args] = Db::in($ids);
+        $items = array_fill_keys($ids, array_fill_keys(self::TYPES, []));
         $rows = Db::all(
-            'SELECT a.item_type, a.item_id, COUNT(*) AS n
+            "SELECT a.project_id, a.item_type, a.item_id, COUNT(*) AS n
              FROM activity a
              LEFT JOIN read_marks m ON m.user_id = ? AND m.project_id = a.project_id AND m.item_type = a.item_type AND m.item_id = a.item_id
              LEFT JOIN read_marks f ON f.user_id = ? AND f.project_id = a.project_id AND f.item_type = a.item_type AND f.item_id = 0
-             WHERE a.project_id = ? AND (a.actor_id IS NULL OR a.actor_id <> ?)
+             WHERE a.project_id IN $in AND (a.actor_id IS NULL OR a.actor_id <> ?)
                AND a.id > COALESCE(m.activity_id, 0) AND a.id > COALESCE(f.activity_id, 0)
-             GROUP BY a.item_type, a.item_id', [$uid, $uid, $pid, $uid]);
-        $forced = Db::all('SELECT item_type, item_id FROM read_marks WHERE user_id = ? AND project_id = ? AND forced_unread = 1', [$uid, $pid]);
-        $visible = self::visible($pid, $uid, array_merge($rows, $forced));
+             GROUP BY a.project_id, a.item_type, a.item_id", [$uid, $uid, ...$args, $uid]);
+        $forced = Db::all("SELECT project_id, item_type, item_id, 1 AS n FROM read_marks
+                           WHERE user_id = ? AND project_id IN $in AND forced_unread = 1", [$uid, ...$args]);
+        $rows = array_merge($rows, $forced);
+        $visible = self::visibleFor($ids, $uid, $rows);
         foreach ($rows as $r) {
-            if (isset($visible[$r['item_type']][(int)$r['item_id']])) $items[$r['item_type']][(int)$r['item_id']] = (int)$r['n'];
+            $pid = (int)$r['project_id'];
+            $type = $r['item_type'];
+            $id = (int)$r['item_id'];
+            if (isset($visible[$pid][$type][$id])) $items[$pid][$type][$id] = max((int)$r['n'], $items[$pid][$type][$id] ?? 0);
         }
-        foreach ($forced as $r) {
-            if (isset($visible[$r['item_type']][(int)$r['item_id']])) {
-                $items[$r['item_type']][(int)$r['item_id']] = max(1, $items[$r['item_type']][(int)$r['item_id']] ?? 0);
-            }
+        $out = [];
+        foreach ($items as $pid => $byType) {
+            $totals = [];
+            // Mail counts new messages and comments. The other views count items.
+            foreach ($byType as $type => $list) $totals[$type] = $type === 'conversation' ? array_sum($list) : count($list);
+            $out[$pid] = ['items' => $byType, 'totals' => $totals];
         }
-        $totals = [];
-        foreach ($items as $type => $list) {
-            // Mail counts new messages and comments, like a mail app. The other views count items.
-            $totals[$type] = $type === 'conversation' ? array_sum($list) : count($list);
-        }
-        return ['items' => $items, 'totals' => $totals];
+        return $out;
     }
 
     public static function total(int $pid, int $uid): int
@@ -131,19 +149,26 @@ final class Activity
     /** What this user may see: a private conversation never counts for a non-participant. */
     private static function visible(int $pid, int $uid, array $items): array
     {
+        return self::visibleFor([$pid], $uid, $items)[$pid];
+    }
+
+    private static function visibleFor(array $pids, int $uid, array $items): array
+    {
         // Only check candidates, e.g. opening a single fact should not enumerate every object in the project.
         $wanted = [];
         foreach ($items as $it) $wanted[(string)$it['item_type']][(int)$it['item_id']] = true;
-        $out = ['question' => [$pid => true]];
+        $out = [];
+        foreach ($pids as $pid) $out[$pid] = ['question' => [$pid => true]];
+        [$in, $args] = Db::in($pids);
         $queries = [
-            'conversation' => ['SELECT c.id FROM conversations c JOIN conversation_participants p ON p.conversation_id = c.id AND p.user_id = ? WHERE c.project_id = ? AND c.id', [$uid, $pid]],
-            'fact' => ['SELECT id FROM facts WHERE project_id = ? AND deleted_at IS NULL AND id', [$pid]],
-            'document' => ['SELECT id FROM documents WHERE project_id = ? AND deleted_at IS NULL AND id', [$pid]],
-            'bib' => ['SELECT id FROM bib_entries WHERE project_id = ? AND id', [$pid]],
-            'oquestion' => ['SELECT id FROM open_questions WHERE project_id = ? AND deleted_at IS NULL AND id', [$pid]],
-            'strategy' => ['SELECT s.id FROM proof_strategies s JOIN open_questions q ON q.id = s.question_id
-                            WHERE s.project_id = ? AND s.deleted_at IS NULL AND q.deleted_at IS NULL AND s.id', [$pid]],
-            'member' => ['SELECT user_id AS id FROM project_members WHERE project_id = ? AND user_id', [$pid]],
+            'conversation' => ["SELECT c.project_id, c.id FROM conversations c JOIN conversation_participants p ON p.conversation_id = c.id AND p.user_id = ? WHERE c.project_id IN $in AND c.id", [$uid, ...$args]],
+            'fact' => ["SELECT project_id, id FROM facts WHERE project_id IN $in AND deleted_at IS NULL AND id", $args],
+            'document' => ["SELECT project_id, id FROM documents WHERE project_id IN $in AND deleted_at IS NULL AND id", $args],
+            'bib' => ["SELECT project_id, id FROM bib_entries WHERE project_id IN $in AND id", $args],
+            'oquestion' => ["SELECT project_id, id FROM open_questions WHERE project_id IN $in AND deleted_at IS NULL AND id", $args],
+            'strategy' => ["SELECT s.project_id, s.id FROM proof_strategies s JOIN open_questions q ON q.id = s.question_id
+                            WHERE s.project_id IN $in AND s.deleted_at IS NULL AND q.deleted_at IS NULL AND s.id", $args],
+            'member' => ["SELECT project_id, user_id AS id FROM project_members WHERE project_id IN $in AND user_id", $args],
         ];
         foreach ($queries as $type => [$sql, $params]) {
             if (empty($wanted[$type])) continue;
@@ -155,7 +180,7 @@ final class Activity
                 $sql .= " IN $in";
                 array_push($params, ...$args);
             }
-            foreach (Db::run($sql, $params) as $row) $out[$type][(int)$row['id']] = true;
+            foreach (Db::run($sql, $params) as $row) $out[(int)$row['project_id']][$type][(int)$row['id']] = true;
         }
         return $out;
     }

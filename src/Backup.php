@@ -220,7 +220,7 @@ final class Backup
                 $out = fopen("$tmp/$table.jsonl", 'wb');
                 $hash = hash_init('sha256');
                 $count = 0;
-                $st = $pdo->query("SELECT * FROM $table");
+                $st = $pdo->query('SELECT `' . implode('`,`', $columns) . "` FROM $table");
                 while (($row = $st->fetch(PDO::FETCH_ASSOC)) !== false) {
                     $line = json_encode($row, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR) . "\n";
                     if (fwrite($out, $line) !== strlen($line)) throw new \RuntimeException('Could not write the dump. Is the disk full?');
@@ -320,7 +320,11 @@ final class Backup
     private static function columns(string $table): array
     {
         if (Db::isSqlite()) return array_column(Db::all("PRAGMA table_info($table)"), 'name');
-        return array_column(Db::all("SHOW COLUMNS FROM $table"), 'Field');
+        // SQLite table_info already omits generated columns. MySQL includes them,
+        // but the database recomputes them on restore and refuses explicit values.
+        $columns = array_filter(Db::all("SHOW COLUMNS FROM $table"),
+            static fn($c) => !preg_match('/(?:VIRTUAL|STORED|PERSISTENT) GENERATED/i', $c['Extra']));
+        return array_column($columns, 'Field');
     }
 
     /** An archive from a newer version of the application cannot be loaded safely. */
