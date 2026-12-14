@@ -126,6 +126,14 @@ platform's view of the run are the same:
   recent rounds. Each reply is a separate AI call that can describe the work. The research agents keep running independently.
   The first question creates a private Mail conversation for the person running the search. Questions survive a failed AI call,
   and **Retry reply** uses the saved question. Open **Mail** to read the entire conversation after the run.
+  The client shows the AI selector above the new search form. A new ChatGPT form uses the lower of each general cap
+  and the initial run settings (40% for the session, 50% for the week). **Use general limits for this run** copies both
+  caps into the current draft. It does not change settings or start a search. If every project is paused, activate one on **Home** first.
+
+  From client 1.26.27 the conversation fills the **Prove new facts** view once the main agent is ready. **Run details** opens
+  the time and usage meters. **Open conversation** returns to the chat, including after the search ends. Suggested questions
+  fill an editable draft. Enter sends it and Shift+Enter inserts a line break. The client shows the latest 24 messages.
+  Formulas render locally using KaTeX and MathML. Copying a message preserves the original LaTeX and Markdown.
 - The CLI accepts `--lead-model`, `--lead-effort`, `--model` (sub-agents) and `--worker-effort` with the same defaults.
 - Codex asks before every call of an MCP tool, and `codex exec` can ask nobody, so the prover's server is declared with
   `default_tools_approval_mode="approve"`. Without it, on 8 December 2026, nine ChatGPT rounds ended in 30 seconds each, every call
