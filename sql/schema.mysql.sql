@@ -308,6 +308,32 @@ CREATE TABLE IF NOT EXISTS facts (
   FOREIGN KEY (created_by) REFERENCES users(id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+-- Rebuildable list metadata. No statements, proofs or member-specific data.
+CREATE TABLE IF NOT EXISTS fact_browse (
+  project_id INT UNSIGNED NOT NULL,
+  fact_id INT UNSIGNED NOT NULL,
+  status VARCHAR(32) NOT NULL,
+  display_kind VARCHAR(20) NOT NULL,
+  basis VARCHAR(20) NOT NULL,
+  incomplete TINYINT(1) NOT NULL,
+  lean VARCHAR(20) NOT NULL,
+  used_by INT UNSIGNED NOT NULL,
+  stars INT UNSIGNED NOT NULL,
+  waits VARCHAR(10) NULL,
+  score INT NOT NULL,
+  rewrite_id INT UNSIGNED NULL,
+  extra_json MEDIUMTEXT NOT NULL,
+  PRIMARY KEY (project_id, fact_id),
+  FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS fact_browse_state (
+  project_id INT UNSIGNED PRIMARY KEY,
+  fingerprint CHAR(40) NOT NULL,
+  summary_json MEDIUMTEXT NOT NULL,
+  FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 CREATE TABLE IF NOT EXISTS fact_revisions (
   id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
   fact_id INT UNSIGNED NOT NULL,
@@ -453,6 +479,8 @@ CREATE TABLE IF NOT EXISTS fact_rephrasings (
   fact_id INT UNSIGNED NOT NULL,
   revision_no INT UNSIGNED NOT NULL,
   notation_hash CHAR(40) NOT NULL,        -- the agreed notation it follows
+  title VARCHAR(255) NULL,
+  intuition_html MEDIUMTEXT NULL,
   unchanged TINYINT(1) NOT NULL DEFAULT 0, -- already in the project's notation
   statement_html MEDIUMTEXT NOT NULL,
   proof_html MEDIUMTEXT NULL,

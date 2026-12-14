@@ -110,9 +110,11 @@ final class AiTaskController
     public static function batchFacts(array $t): array
     {
         $out = [];
-        foreach ((json_decode((string)($t['snapshot_json'] ?? ''), true)['facts'] ?? []) as [$f, $rev]) {
-            if (Db::value('SELECT 1 FROM facts WHERE id = ? AND project_id = ? AND current_revision = ? AND deleted_at IS NULL', [$f, $t['project_id'], $rev])) $out[] = (int)$f;
-        }
+        $items = json_decode((string)($t['snapshot_json'] ?? ''), true)['facts'] ?? [];
+        if (!$items) return [];
+        [$in, $ids] = Db::in(array_column($items, 0));
+        $versions = array_column(Db::all("SELECT id, current_revision FROM facts WHERE project_id = ? AND deleted_at IS NULL AND id IN $in", [$t['project_id'], ...$ids]), 'current_revision', 'id');
+        foreach ($items as [$f, $rev]) if (isset($versions[$f]) && (int)$versions[$f] === (int)$rev) $out[] = (int)$f;
         return $out;
     }
 
@@ -219,7 +221,6 @@ final class AiTaskController
         if (in_array($sourceType, ['bib', 'conversation'], true) && $kind !== 'extract') throw new HttpError(422, 'Invalid subject.');
         if ($kind === 'consolidate' && $sourceType !== null) throw new HttpError(422, 'Consolidation reads the whole facts database.');
         if ($kind === 'notation' && $sourceType !== null && $sourceType !== 'fact') throw new HttpError(422, 'Ask for a notation for the whole project, or for one fact.');
-        if ($kind === 'notation' && $sourceType === 'fact' && NotationController::hash($pid) === sha1('')) throw new HttpError(422, 'Agree on at least one notation entry first.');
         if (in_array($kind, ['review', 'lean', 'source_check', 'latex'], true)) {
             if ($sourceType !== 'fact') throw new HttpError(422, $kind === 'latex' ? 'Choose the fact to assemble.' : 'Choose the fact to check.');
             self::checkFactRequest($pid, $kind, (int)$sourceId);
@@ -275,7 +276,6 @@ final class AiTaskController
         $versionId = null; $blobId = null; $snapshot = null;
         if ($type === 'fact') {
             if ($kind === 'notation') {
-                if (NotationController::hash($pid) === sha1('')) throw new HttpError(422, 'the project has no agreed notation yet.');
                 if (Db::value('SELECT retracted_at FROM facts WHERE id = ?', [$id])) throw new HttpError(422, 'This fact is retracted.');
             } elseif (in_array($kind, ['review', 'lean', 'source_check'], true)) self::checkFactRequest($pid, $kind, $id);
             else throw new HttpError(422, 'Not an action on a fact.');
@@ -1326,8 +1326,8 @@ final class AiTaskController
             // A batch of facts to write again in the agreed notation, each with what its source meant by its symbols.
             $ctx['facts_to_rewrite'] = [];
             foreach (self::batchFacts($t) as $fid) {
-                $f = Db::one('SELECT f.id, f.label, f.title, f.kind, f.current_revision, r.statement_html, r.proof_html, r.glossary_json FROM facts f JOIN fact_revisions r ON r.fact_id = f.id AND r.revision_no = f.current_revision WHERE f.id = ?', [$fid]);
-                $ctx['facts_to_rewrite'][] = ['fact_id' => $fid, 'label' => $f['label'], 'title' => $f['title'], 'kind' => $f['kind'],
+                $f = Db::one('SELECT f.id, f.label, f.title, f.kind, f.current_revision, r.statement_html, r.proof_html, r.intuition_html, r.glossary_json FROM facts f JOIN fact_revisions r ON r.fact_id = f.id AND r.revision_no = f.current_revision WHERE f.id = ?', [$fid]);
+                $ctx['facts_to_rewrite'][] = ['fact_id' => $fid, 'intuition' => Sanitizer::toText((string)$f['intuition_html']), 'label' => $f['label'], 'title' => $f['title'], 'kind' => $f['kind'],
                     'statement' => Sanitizer::toText((string)$f['statement_html']), 'proof' => $f['proof_html'] ? Sanitizer::toText((string)$f['proof_html']) : null,
                     'glossary' => json_decode((string)$f['glossary_json'], true) ?: null,
                     // A rewrite of this notation found unfaithful: what changed in the meaning, not to do again.
@@ -1352,12 +1352,12 @@ final class AiTaskController
             $ctx['notation'] = NotationController::forTask($pid, true, true);
             $ctx['rewrites'] = [];
             foreach (self::batchItems($t) as $xid) {
-                $x = Db::one('SELECT x.*, f.label, f.title, r.statement_html AS o_statement, r.proof_html AS o_proof, r.glossary_json FROM fact_rephrasings x JOIN facts f ON f.id = x.fact_id
+                $x = Db::one('SELECT x.*, f.label, f.title AS o_title, r.intuition_html AS o_intuition, r.statement_html AS o_statement, r.proof_html AS o_proof, r.glossary_json FROM fact_rephrasings x JOIN facts f ON f.id = x.fact_id
                               JOIN fact_revisions r ON r.fact_id = x.fact_id AND r.revision_no = x.revision_no WHERE x.id = ? AND f.project_id = ?', [$xid, $pid]);
                 if (!$x) continue;
-                $ctx['rewrites'][] = ['rewrite_id' => $xid, 'fact_id' => (int)$x['fact_id'], 'label' => $x['label'], 'title' => $x['title'],
-                    'original' => ['statement' => Sanitizer::toText((string)$x['o_statement']), 'proof' => $x['o_proof'] ? Sanitizer::toText((string)$x['o_proof']) : null, 'glossary' => json_decode((string)$x['glossary_json'], true) ?: null],
-                    'rewrite' => ['statement' => Sanitizer::toText((string)$x['statement_html']), 'proof' => $x['proof_html'] ? Sanitizer::toText((string)$x['proof_html']) : null,
+                $ctx['rewrites'][] = ['rewrite_id' => $xid, 'fact_id' => (int)$x['fact_id'], 'label' => $x['label'], 'title' => $x['o_title'],
+                    'original' => ['title' => $x['o_title'], 'intuition' => Sanitizer::toText((string)$x['o_intuition']), 'statement' => Sanitizer::toText((string)$x['o_statement']), 'proof' => $x['o_proof'] ? Sanitizer::toText((string)$x['o_proof']) : null, 'glossary' => json_decode((string)$x['glossary_json'], true) ?: null],
+                    'rewrite' => ['title' => $x['title'] ?? $x['o_title'], 'intuition' => Sanitizer::toText((string)($x['intuition_html'] ?? $x['o_intuition'])), 'statement' => Sanitizer::toText((string)$x['statement_html']), 'proof' => $x['proof_html'] ? Sanitizer::toText((string)$x['proof_html']) : null,
                         'uses' => json_decode((string)$x['uses_json'], true) ?: [], 'local_notation' => json_decode((string)$x['local_json'], true) ?: (object)[]]];
             }
         }
@@ -1465,19 +1465,21 @@ final class AiTaskController
         }
         if ($type === 'fact') {
             $ctx['fact'] = Db::one('SELECT id, label, title, kind, current_revision FROM facts WHERE id = ?', [$id]);
-            $rev = Db::one('SELECT statement_html, proof_html FROM fact_revisions WHERE fact_id = ? AND revision_no = ?', [$id, $ctx['fact']['current_revision']]);
+            $rev = Db::one('SELECT statement_html, proof_html, intuition_html, glossary_json FROM fact_revisions WHERE fact_id = ? AND revision_no = ?', [$id, $ctx['fact']['current_revision']]);
             $ctx['fact']['statement'] = Sanitizer::toText((string)($rev['statement_html'] ?? ''));
             $ctx['fact']['proof'] = Sanitizer::toText((string)($rev['proof_html'] ?? ''));
             // The fact as the project writes it, when an AI rewrote it in the agreed notation and nobody found it unfaithful.
             if (in_array($t['kind'], ['derive', 'ask'], true)) {
-                $x = array_values(array_filter(NotationController::forFact($id, $pid, (int)$ctx['fact']['current_revision']), fn($r) => $r['current'] && !$r['unchanged'] && $r['check_verdict'] !== 'unfaithful'))[0] ?? null;
-                if ($x) {
+                $x = array_values(array_filter(NotationController::forFact($id, $pid, (int)$ctx['fact']['current_revision']), fn($r) => $r['current']))[0] ?? null;
+                if ($x && !$x['unchanged'] && $x['check_verdict'] !== 'unfaithful') {
+                    if ($x['title']) $ctx['fact']['title_in_project_notation'] = $x['title'];
                     $ctx['fact']['statement_in_project_notation'] = Sanitizer::toText((string)$x['statement_html']);
                     if ($x['proof_html']) $ctx['fact']['proof_in_project_notation'] = Sanitizer::toText((string)$x['proof_html']);
                 }
             }
             if ($t['kind'] === 'notation') {
-                $g = Db::value('SELECT glossary_json FROM fact_revisions WHERE fact_id = ? AND revision_no = ?', [$id, $ctx['fact']['current_revision']]);
+                $ctx['fact']['intuition'] = Sanitizer::toText((string)$rev['intuition_html']);
+                $g = $rev['glossary_json'];
                 $ctx['fact']['glossary'] = json_decode((string)$g, true) ?: null;
                 $ctx['fact']['sources'] = array_map(fn($s) => ['label' => $s['label'] ?? $s['type'], 'quote' => $s['quote']], array_filter(FactController::presentSources($id, (int)$ctx['fact']['current_revision']), fn($s) => !$s['hidden'] && $s['covers'] !== 'context'));
             }

@@ -57,7 +57,7 @@ export function link(view, id = null, query = null) {
 
 // ---------- project data ----------
 export async function loadProject(pid) {
-  const [p, m] = await Promise.all([api.get(`api/projects/${pid}`), api.get(`api/projects/${pid}/mentionables`)]);
+  const [p, m] = await Promise.all([api.get(`api/projects/${pid}`), api.get(`api/projects/${pid}/mentionables?brief=1`)]);
   store.project = p;
   store.mentionables = m;
 }
@@ -67,7 +67,7 @@ export async function refreshProject() {
 }
 
 export async function refreshMentionables() {
-  if (store.project) store.mentionables = await api.get(`api/projects/${store.project.id}/mentionables`);
+  if (store.project) store.mentionables = await api.get(`api/projects/${store.project.id}/mentionables?brief=1`);
 }
 
 export async function refreshCounters() {

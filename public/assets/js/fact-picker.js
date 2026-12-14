@@ -1,48 +1,60 @@
 // The searchable fact picker: one field to choose a fact among hundreds, by words of its label, title or statement, with the
 // keyboard or the mouse. Its logic is in fact-picker-model.js, which is tested.
-import { api, expandFacts } from './api.js';
+import { api } from './api.js';
 import { store } from './store.js';
 import { plainTex } from './fact-badges.js';
 import { searchFacts, asksServer, serverIds, describe, countLine, moveActive, placeList } from './fact-picker-model.js';
-
-// The project's facts, loaded once per project for the pickers of pages that do not hold them (the questions page).
-const loaded = new Map();
-function projectFacts(pid) {
-  if (!loaded.has(pid)) loaded.set(pid, api.get(`api/projects/${pid}/facts?compact=1`).then(expandFacts).catch(() => { loaded.delete(pid); return []; }));
-  return loaded.get(pid);
-}
 
 let uid = 0;
 
 /**
  * v-model is the chosen fact's id, or null. `facts` are the facts to choose from, in the order to offer them; without it, the
- * picker loads the project's facts. `exclude` lists ids that cannot be chosen (the fact itself), and `filter` any other rule;
+ * picker queries one page at a time, only while open. `exclude` lists ids that cannot be chosen (the fact itself), and `filter` any other rule;
  * retracted facts are left out unless `with-retracted`. `effect` says what choosing a fact changes, under the field.
  */
 export const FactPicker = {
   props: {
-    modelValue: [Number, String], facts: Array, exclude: { type: Array, default: () => [] }, filter: Function, withRetracted: Boolean,
+    modelValue: [Number, String], facts: Array, prefer: String, exclude: { type: Array, default: () => [] }, filter: Function, withRetracted: Boolean,
     label: { type: String, default: 'Fact' }, placeholder: { type: String, default: 'Search by label, title or words of the statement' },
     effect: String, sm: Boolean, clearable: { type: Boolean, default: true },
   },
   emits: ['update:modelValue'],
-  data() { return { id: 'fp' + ++uid, own: null, query: '', open: false, active: -1, found: [], pos: {}, editing: false }; },
+  data() { return { id: 'fp' + ++uid, own: [], selected: null, total: 0, loading: false, failed: false, sequence: 0, query: '', open: false, active: -1, found: [], pos: {}, editing: false }; },
   computed: {
     list() { return this.facts || this.own || []; },
-    chosen() { const v = +this.modelValue; return v ? this.list.find((f) => f.id === v) || { id: v, label: '', title: `Fact #${v}` } : null; },
+    chosen() { const v = +this.modelValue; return v ? this.list.find((f) => f.id === v) || (this.selected?.id === v && this.selected) || { id: v, label: '', title: `Fact #${v}` } : null; },
     shown() { return this.chosen ? describe(this.chosen) : null; },
-    result() { return searchFacts(this.list, this.query, { exclude: this.exclude, filter: this.filter, withRetracted: this.withRetracted, found: this.found }); },
+    result() {
+      if (!this.facts) return { items: this.own, total: this.total, of: this.total || (this.query ? 1 : 0) };
+      return searchFacts(this.list, this.query, { exclude: this.exclude, filter: this.filter, withRetracted: this.withRetracted, found: this.found }); },
     rows() { return this.result.items.map((f) => ({ f, d: describe(f) })); },
-    count() { return countLine(this.result, this.query); },
+    count() {
+      if (this.loading) return 'Searching…';
+      if (this.failed) return 'Could not load facts. Reopen to retry.';
+      return countLine(this.result, this.query); },
     // One array per query, so that moving through the list does not draw every formula again.
     marks() { const q = this.query.trim(); return q ? q.split(/\s+/) : null; },
     searching() { return this.editing || !this.chosen; },
   },
   watch: {
+    modelValue: { immediate: true, async handler(v) {
+      if (!v || this.facts || this.selected?.id === +v || !store.project) return;
+      const pid = store.project.id;
+      try {
+        const r = await api.get(`api/projects/${pid}/facts?page=1&picker=any&id=${+v}`);
+        if (+this.modelValue === +v && pid === store.project?.id) this.selected = r.facts[0];
+      } catch { /* keep the id visible */ }
+    } },
     query(q) {
       this.active = this.rows.length && q.trim() ? 0 : -1;
       clearTimeout(this.timer);
       this.found = [];
+      if (!this.facts) {
+        this.sequence++;
+        this.own = [];
+        if (this.open) { this.loading = true; this.timer = setTimeout(() => this.lookup(), 220); }
+        return;
+      }
       if (!asksServer(q) || !store.project) return;
       // The page holds only the start of each statement: the server reads them whole, and adds what it finds.
       this.timer = setTimeout(async () => {
@@ -50,7 +62,6 @@ export const FactPicker = {
       }, 250);
     },
   },
-  async created() { if (!this.facts && store.project) this.own = await projectFacts(store.project.id); },
   mounted() {
     this.place = () => { if (this.open) this.measure(); };
     window.addEventListener('scroll', this.place, true);
@@ -59,6 +70,22 @@ export const FactPicker = {
   unmounted() { clearTimeout(this.timer); window.removeEventListener('scroll', this.place, true); window.removeEventListener('resize', this.place); },
   methods: {
     plainTex,
+    async lookup() {
+      if (!store.project || this.facts || !this.open) return;
+      const sequence = ++this.sequence;
+      const params = new URLSearchParams({ page: 1, picker: this.prefer || 'any', q: this.query.trim(), exclude: this.exclude.join(',') });
+      this.loading = true; this.failed = false;
+      try {
+        const r = await api.get(`api/projects/${store.project.id}/facts?${params}`);
+        if (sequence !== this.sequence) return;
+        this.own = this.filter ? r.facts.filter(this.filter) : r.facts;
+        this.total = r.total;
+        this.active = this.own.length && this.query.trim() ? 0 : -1;
+        this.$nextTick(this.measure);
+      } catch {
+        if (sequence === this.sequence) { this.failed = true; this.own = []; }
+      } finally { if (sequence === this.sequence) this.loading = false; }
+    },
     measure() {
       const box = this.$refs.input?.getBoundingClientRect();
       if (!box) return;
@@ -68,10 +95,10 @@ export const FactPicker = {
       const p = placeList(box, win, main ? { area: { left: main.left, right: main.right } } : {});
       this.pos = { left: p.left + 'px', width: p.width + 'px', maxHeight: p.maxHeight + 'px', ...(p.top !== undefined ? { top: p.top + 'px' } : { bottom: p.bottom + 'px' }) };
     },
-    show() { if (this.open) return; this.open = true; this.measure(); },
+    show() { if (this.open) return; this.open = true; this.measure(); this.lookup(); },
     hide() { this.open = false; this.active = -1; if (this.chosen) { this.editing = false; this.query = ''; } },
     change() { this.editing = true; this.$nextTick(() => { this.$refs.input?.focus(); this.show(); }); },
-    pick(f) { this.$emit('update:modelValue', f.id); this.query = ''; this.editing = false; this.open = false; this.active = -1; },
+    pick(f) { this.selected = f; this.$emit('update:modelValue', f.id); this.query = ''; this.editing = false; this.open = false; this.active = -1; },
     clear() { this.$emit('update:modelValue', null); this.editing = false; this.query = ''; this.$nextTick(() => this.$refs.input?.focus()); },
     blur(e) { if (!this.$el.contains(e.relatedTarget)) this.hide(); },
     key(e) {

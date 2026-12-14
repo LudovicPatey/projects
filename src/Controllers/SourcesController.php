@@ -49,15 +49,22 @@ final class SourcesController
     }
 
     /** @return array{works: list<array>, unassigned: list<array>, count: int} */
-    public static function list(int $pid): array
+    public static function list(int $pid, ?array $facts = null): array
     {
-        $graph = FactController::graph($pid);
+        $facts ??= FactController::graph($pid)['facts'];
+        $checksByFact = []; $sources = [];
+        foreach (Db::run('SELECT c.fact_id, c.verdict, c.ai_model, c.body_html, c.read_source FROM fact_source_checks c
+            JOIN facts f ON f.id = c.fact_id AND f.current_revision = c.revision_no WHERE f.project_id = ? ORDER BY c.id DESC', [$pid]) as $row) {
+            $checksByFact[$row['fact_id']][] = $row;
+        }
+        foreach (Db::run("SELECT s.fact_id, s.source_id FROM fact_sources s JOIN facts f ON f.id = s.fact_id
+            WHERE f.project_id = ? AND s.source_type = 'bib'", [$pid]) as $row) $sources[$row['fact_id']][] = $row['source_id'];
         $bibs = array_column(Db::all('SELECT id, cite_key, title, authors, year, doi, url, pdf_blob_id FROM bib_entries WHERE project_id = ? ORDER BY authors, year', [$pid]), null, 'id');
         $works = array_column(Db::all('SELECT c.fact_id, c.bib_id FROM fact_cited_works c JOIN facts f ON f.id = c.fact_id WHERE f.project_id = ?', [$pid]), 'bib_id', 'fact_id');
         $byWork = []; $unassigned = [];
-        foreach ($graph['facts'] as $f) {
+        foreach ($facts as $f) {
             if ($f['basis'] !== 'cited' || $f['status'] !== 'unchecked' || $f['retracted_at'] !== null) continue;
-            $checks = Db::all('SELECT verdict, ai_model, body_html, read_source FROM fact_source_checks WHERE fact_id = ? AND revision_no = ? ORDER BY id DESC', [$f['id'], $f['current_revision']]);
+            $checks = $checksByFact[$f['id']] ?? [];
             $verdict = FactBasis::sourceVerdict($checks, $f['ai_model']);
             if (!in_array($verdict, ['unreadable', 'not_found', 'secondhand'], true)) continue; // nothing a PDF would settle
             $last = array_values(array_filter($checks, fn($c) => $c['verdict'] === $verdict))[0] ?? [];
@@ -68,7 +75,7 @@ final class SourcesController
                 if ($bibs[$work]['pdf_blob_id']) continue;
                 $byWork[$work][] = $item;
             } else {
-                $unassigned[] = $item + ['suggested' => self::suggest($pid, (int)$f['id'], $f['title'] . ' ' . $f['statement_text'] . ' ' . $item['check'], $bibs)];
+                $unassigned[] = $item + ['suggested' => self::suggest($pid, (int)$f['id'], $f['title'] . ' ' . $f['statement_text'] . ' ' . $item['check'], $bibs, $sources[$f['id']] ?? [])];
             }
         }
         $list = [];
@@ -84,9 +91,9 @@ final class SourcesController
      * Entries whose authors' surnames the cited result or its check names, the work it was found in left out: "Hindman 2.9" suggests
      * Hindman's paper. Those without a PDF first. @return list<int> at most 3 entry ids
      */
-    public static function suggest(int $pid, int $fid, string $text, array $bibs): array
+    public static function suggest(int $pid, int $fid, string $text, array $bibs, ?array $found = null): array
     {
-        $found = array_column(Db::all("SELECT source_id FROM fact_sources WHERE fact_id = ? AND source_type = 'bib'", [$fid]), 'source_id');
+        $found ??= array_column(Db::all("SELECT source_id FROM fact_sources WHERE fact_id = ? AND source_type = 'bib'", [$fid]), 'source_id');
         $score = [];
         foreach ($bibs as $id => $b) {
             if (in_array($id, $found)) continue;

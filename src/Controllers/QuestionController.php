@@ -501,7 +501,7 @@ final class QuestionController
     // ---------------- data ----------------
 
     /** Every question of the project with its strategies in brief. */
-    public static function summary(int $pid): array
+    public static function summary(int $pid, ?array $graphFacts = null): array
     {
         $strategies = [];
         foreach (Db::all('SELECT id, question_id, title, status, current_revision, updated_at FROM proof_strategies WHERE project_id = ? AND deleted_at IS NULL ORDER BY id', [$pid]) as $s) {
@@ -510,7 +510,7 @@ final class QuestionController
         }
         $open = [];
         $live = Db::all("SELECT question_id, fact_id, answer, state FROM question_answers WHERE project_id = ? AND state IN ('proposed', 'ratified')", [$pid]);
-        $facts = array_filter($live, fn($a) => $a['state'] === 'ratified') ? self::factsOf($pid) : [];
+        $facts = array_filter($live, fn($a) => $a['state'] === 'ratified') ? ($graphFacts === null ? self::factsOf($pid) : array_column($graphFacts, null, 'id')) : [];
         foreach ($live as $a) {
             $k = (int)$a['question_id'];
             $open[$k] ??= ['pending' => 0, 'answer' => null, 'at_risk' => false];

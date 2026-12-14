@@ -1,5 +1,7 @@
 # Deployment
 
+The automatic schema upgrade on the first request adds the derived tables `fact_browse` and `fact_browse_state`, query indexes, and nullable `title` and `intuition_html` columns on `fact_rephrasings`. The first browse per project builds its index. Later pages reuse it until relevant data changes. Existing facts detected as non-English join the normal rewrite queue in batches when an AI client takes work. No change to the original revisions or manual data conversion is needed.
+
 The live site is <https://projects.ludovicpatey.com>, on OVH web hosting. Files are sent to the folder
 `projects/` of the FTP account.
 

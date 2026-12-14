@@ -26,7 +26,16 @@ final class NotationController
         $pending = \App\Sweeps::pendingItems($pid)['types'];
         $entries = array_map(fn($e) => $e + ['ai_pending' => isset($pending[$e['id']]) ? [['sweep' => 'types', 'open' => $pending[$e['id']]]] : []], self::entries($pid));
         $shared = array_map(fn($s) => $s + ['sweep' => $s['entry'] === null || $s['entry']['status'] === 'proposed' ? ($states[self::notionKey($s['symbol'])] ?? 'left') : null], self::shared($pid));
-        Response::json(['entries' => $entries, 'definitions' => self::definitions($pid), 'shared' => $shared, 'progress' => self::progress($pid), 'hash' => self::hash($pid)]);
+        // Titles for the visible links only, including the first few facts in each hover preview.
+        $ids = [];
+        foreach ($entries as $e) array_push($ids, $e['definition_fact_id'], ...array_slice($e['facts'] ?? [], 0, 12));
+        foreach (array_slice($shared, 0, 30) as $group) foreach ($group['meanings'] as $m) array_push($ids, ...array_slice($m['facts'], 0, 12));
+        $titles = [];
+        foreach (array_chunk(array_unique(array_filter($ids)), 500) as $chunk) {
+            [$in, $args] = Db::in($chunk);
+            array_push($titles, ...Db::all("SELECT id, label, title FROM facts WHERE project_id = ? AND deleted_at IS NULL AND id IN $in", [$pid, ...$args]));
+        }
+        Response::json(['fact_titles' => $titles, 'entries' => $entries, 'definitions' => self::definitions($pid), 'shared' => $shared, 'progress' => self::progress($pid), 'hash' => self::hash($pid)]);
     }
 
     /** People and AI clients propose an entry. Only a person agrees on it. */
@@ -132,7 +141,7 @@ final class NotationController
         $f = Access::fact($r->int('id'));
         $pid = (int)$f['project_id'];
         $unchanged = (bool)$r->input('unchanged');
-        $rev = Db::one('SELECT statement_html, proof_html FROM fact_revisions WHERE fact_id = ? AND revision_no = ?', [$f['id'], $f['current_revision']]);
+        $rev = Db::one('SELECT statement_html, proof_html, intuition_html, glossary_json FROM fact_revisions WHERE fact_id = ? AND revision_no = ?', [$f['id'], $f['current_revision']]);
         $statement = $unchanged ? ['html' => (string)$rev['statement_html']] : Sanitizer::clean(Sanitizer::textToHtml((string)$r->input('statement_text', ''), $pid));
         if (trim(strip_tags($statement['html'])) === '') throw new HttpError(422, 'statement_text is required, or unchanged: true.');
         $proofText = trim((string)$r->input('proof_text', ''));
@@ -140,9 +149,21 @@ final class NotationController
         if (!$unchanged && $rev['proof_html'] && $proof === null) throw new HttpError(422, 'The fact has a proof: send proof_text too.');
         $uses = self::uses($r->input('uses', []));
         $local = self::localNotation($r->input('local_notation', []));
+        $title = $unchanged ? '' : trim((string)$r->input('title', ''));
+        $intuition = $unchanged ? '' : trim((string)$r->input('intuition_text', ''));
+        if ($intuition !== '' && !$rev['intuition_html']) throw new HttpError(422, 'The original has no intuition.');
+        if (mb_strlen($title) > 255) throw new HttpError(422, 'The English title is too long.');
+        $glossary = json_decode((string)$rev['glossary_json'], true) ?: [];
+        $prose = [$title ?: $f['title'], Sanitizer::toText($statement['html']), Sanitizer::toText((string)$proof),
+            $intuition ?: Sanitizer::toText((string)$rev['intuition_html']), ...array_column($uses, 'meaning_here')];
+        // Do not let an old client mark an untranslated Chinese fact finished, including a glossary-only translation.
+        $prose[] = json_encode(array_values($unchanged ? $glossary : $local), JSON_UNESCAPED_UNICODE);
+        if (self::foreignScript(implode(' ', $prose))) throw new HttpError(422, 'Translate the entire fact into English, including its title and intuition.');
         $model = Provenance::agentModel($r);
         $id = Db::insert('fact_rephrasings', Provenance::stamp($model, $r->input('generation_seconds')) + [
             'fact_id' => $f['id'], 'revision_no' => $f['current_revision'], 'notation_hash' => $hash ?: self::hashFor($pid, (int)$f['id']), 'unchanged' => $unchanged ? 1 : 0,
+            'title' => $title !== '' && $title !== $f['title'] ? $title : null,
+            'intuition_html' => $intuition !== '' ? Sanitizer::clean(Sanitizer::textToHtml($intuition, $pid))['html'] : null,
             'statement_html' => $statement['html'], 'proof_html' => $proof, 'uses_json' => $uses ? json_encode($uses, JSON_UNESCAPED_UNICODE) : null, 'local_json' => $local ? json_encode($local, JSON_UNESCAPED_UNICODE) : null,
             'author_id' => Auth::id(), 'ai_model' => $model, 'created_at' => Db::now(),
             // A question about a choice the fact's text does not settle: shown on the fact until a person checks the rewrite.
@@ -194,7 +215,6 @@ final class NotationController
         self::humanOnly();
         $pid = $r->int('id');
         Access::member($pid);
-        if (self::hash($pid) === self::EMPTY) throw new HttpError(422, 'Agree on at least one notation entry, or mark one as local, first.');
         // One sweep rewrites them, a batch at a time, starting now rather than when the project is quiet.
         $queued = count(\App\Sweeps::rewriteCandidates($pid));
         if ($queued) AiTaskController::queueSweep($pid, 'rewrite', true);
@@ -218,27 +238,42 @@ final class NotationController
         '\\mid', '\\ldots', '\\dots', '\\cdots', '\\cdot', '\\times', '\\emptyset', '\\infty', '\\forall', '\\exists', '\\land', '\\lor', '\\neg', '\\iff', '\\implies',
         '\\langle', '\\rangle', '\\lbrace', '\\rbrace', '\\sum', '\\bigcup', '\\bigcap', '\\min', '\\max', '\\sup', '\\inf', '\\lim', '\\log', '\\frac', '\\sqrt', '\\vert', '\\colon'];
 
-    /** The fingerprints of each fact, by notation fingerprint: computed once per state of the notation in a request. */
+    private static function foreignScript(string $text): bool
+    {
+        return (bool)preg_match('/[\p{Han}\p{Hiragana}\p{Katakana}\p{Hangul}]|[\p{Cyrillic}\p{Arabic}\p{Hebrew}\p{Devanagari}\p{Thai}\p{Greek}]{3,}/u', $text);
+    }
+
+    /** Even without a notation match, schedule likely non-English prose. The recipe translates every language. */
+    private static function translationNeeded(string $text): bool
+    {
+        return self::foreignScript($text) || preg_match('/\b(?:soit|alors|donc|preuve|démonstration|théorème|pour tout|il existe|supposons|montrons|ainsi|ensemble des|beweis|satz|sei|dann|für alle|prueba|entonces|para todo|demostración|teorema|dimostrazione|sia|quindi|seja|demonstração)\b/iu', $text);
+    }
+
+    /** Computed once per project and input state in this request, including while examining past sweep batches. */
     private static array $factHashCache = [];
 
     /**
      * The fingerprint of the notation a fact is written in: the agreed and local entries it uses, those whose symbol or another
      * spelling of it occurs in the fact's own text (statement, proof, glossary of its revision; never its rewrite). A rewrite is out
      * of date when this changes, so a new entry for one paper's notion no longer sends every fact of the project to be rewritten.
-     * A fact that uses no entry needs no rewrite (EMPTY). An entry is found by the rarest token of each of its spellings, a command
+     * An English fact that uses no entry needs no rewrite (EMPTY). An entry is found by the rarest token of each of its spellings, a command
      * such as \ll or a name such as FS: when a spelling occurs, all its tokens do, so a fact that writes it is never missed.
      * @return array<int, string> by fact id
      */
     public static function factHashes(int $pid): array
     {
-        $ck = $pid . ':' . self::hash($pid);
-        if (isset(self::$factHashCache[$ck])) return self::$factHashCache[$ck];
+        if ((self::$factHashCache[$pid]['epoch'] ?? null) === Db::$notationEpoch) return self::$factHashCache[$pid]['hashes'];
         $entries = Db::all("SELECT id, symbol, symbol_key, meaning_html, status, variants_json FROM notations WHERE project_id = ? AND status IN ('agreed', 'local') ORDER BY id", [$pid]);
-        $texts = [];
-        foreach (Db::all('SELECT f.id, r.statement_html, r.proof_html, r.glossary_json FROM facts f JOIN fact_revisions r ON r.fact_id = f.id AND r.revision_no = f.current_revision
+        $texts = []; $translate = [];
+        foreach (Db::run('SELECT f.id, f.title, r.statement_html, r.proof_html, r.intuition_html, r.glossary_json FROM facts f JOIN fact_revisions r ON r.fact_id = f.id AND r.revision_no = f.current_revision
                           WHERE f.project_id = ? AND f.deleted_at IS NULL', [$pid]) as $f) {
             $g = json_decode((string)$f['glossary_json'], true) ?: [];
-            $texts[(int)$f['id']] = self::tokenText(html_entity_decode(strip_tags((string)$f['statement_html'] . ' ' . (string)$f['proof_html']), ENT_QUOTES | ENT_HTML5) . ' ' . implode(' ', array_keys($g)) . ' ' . implode(' ', array_map('strval', array_values($g))));
+            $fid = (int)$f['id'];
+            $prose = Sanitizer::toText($f['statement_html'] . ' ' . $f['proof_html'] . ' ' . $f['intuition_html']);
+            if (self::translationNeeded($f['title'] . ' ' . $prose . ' ' . json_encode(array_values($g), JSON_UNESCAPED_UNICODE))) {
+                $translate[$fid] = (string)$f['title']; // a consolidation can retitle a fact without a new revision
+            }
+            $texts[$fid] = !$entries ? '' : self::tokenText(html_entity_decode(strip_tags((string)$f['statement_html'] . ' ' . (string)$f['proof_html']), ENT_QUOTES | ENT_HTML5) . ' ' . implode(' ', array_keys($g)) . ' ' . implode(' ', array_map('strval', array_values($g))));
         }
         // How many facts each token occurs in, to pick the rarest token of each spelling.
         $df = [];
@@ -257,18 +292,25 @@ final class NotationController
             }
         }
         foreach (array_keys($df) as $t) { $c = 0; foreach ($texts as $x) if (str_contains($x, $t)) $c++; $df[$t] = $c; }
+        // Pick each spelling's rarest token once, not once per fact.
+        $keys = [];
+        foreach ($spellings as $id => $groups) foreach ($groups as $tokens) {
+            usort($tokens, fn($a, $b) => $df[$a] <=> $df[$b]);
+            if ($df[$tokens[0]] > 0) $keys[$id][] = $tokens[0];
+        }
         $out = [];
         foreach ($texts as $fid => $x) {
-            $uses = [];
+            // Different fingerprint from pre-translation rewrites, including previously "unchanged" facts.
+            $uses = isset($translate[$fid]) ? ['english-v1', $translate[$fid]] : [];
             foreach ($entries as $n) {
-                foreach ($spellings[(int)$n['id']] ?? [] as $tokens) {
-                    usort($tokens, fn($a, $b) => $df[$a] <=> $df[$b]);
-                    if ($df[$tokens[0]] > 0 && str_contains($x, $tokens[0])) { $uses[] = [(int)$n['id'], $n['symbol_key'], $n['meaning_html'], $n['status'] === 'local' ? 'local' : '']; break; }
+                foreach ($keys[(int)$n['id']] ?? [] as $token) {
+                    if (str_contains($x, $token)) { $uses[] = [(int)$n['id'], $n['symbol_key'], $n['meaning_html'], $n['status'] === 'local' ? 'local' : '']; break; }
                 }
             }
             $out[$fid] = $uses ? sha1(json_encode($uses)) : self::EMPTY;
         }
-        return self::$factHashCache[$ck] = $out;
+        self::$factHashCache[$pid] = ['epoch' => Db::$notationEpoch, 'hashes' => $out];
+        return $out;
     }
 
     /** The fingerprint of the notation one fact is written in. */
@@ -390,16 +432,16 @@ final class NotationController
     public static function localFor(int $pid, int $fid): array
     {
         $out = [];
-        $sourcesOf = fn(int $id) => array_map(fn($x) => $x['source_type'] . ':' . $x['source_id'], Db::all("SELECT s.source_type, s.source_id FROM fact_sources s
-            JOIN facts f ON f.id = s.fact_id AND s.revision_no = f.current_revision WHERE s.fact_id = ? AND s.covers <> 'context' AND s.source_type IN ('bib', 'document')", [$id]));
-        $mine = null;
+        // Match all definition facts from this paper in a single join.
+        $samePaper = array_flip(array_column(Db::all("SELECT DISTINCT d.fact_id FROM facts f
+            JOIN fact_sources s ON s.fact_id = f.id AND s.revision_no = f.current_revision
+            JOIN fact_sources d ON d.source_type = s.source_type AND d.source_id = s.source_id AND d.covers <> 'context'
+            JOIN facts g ON g.id = d.fact_id AND g.current_revision = d.revision_no AND g.project_id = f.project_id
+            WHERE f.id = ? AND f.project_id = ? AND s.covers <> 'context' AND s.source_type IN ('bib', 'document')", [$fid, $pid]), 'fact_id'));
         foreach (Db::all("SELECT id, symbol, meaning_html, facts_json, definition_fact_id, params_json FROM notations WHERE project_id = ? AND status = 'local' ORDER BY id", [$pid]) as $n) {
             $def = (int)$n['definition_fact_id'];
             $applies = $def === $fid || in_array($fid, array_map('intval', json_decode((string)$n['facts_json'], true) ?: []), true);
-            if (!$applies && $def) {
-                $mine ??= $sourcesOf($fid);
-                $applies = $mine && array_intersect($mine, $sourcesOf($def));
-            }
+            if (!$applies && $def) $applies = isset($samePaper[$def]);
             if ($applies) $out[] = ['id' => (int)$n['id'], 'symbol' => $n['symbol'], 'meaning_html' => $n['meaning_html'], 'params' => self::paramsOf($n)];
         }
         return $out;
@@ -419,10 +461,9 @@ final class NotationController
         // Each fact against the entries it uses: a change of notation elsewhere leaves its rewrite current. A fact that uses no
         // entry already follows the notation, when the project has one.
         $hashes = self::factHashes($pid);
-        $any = self::hash($pid) !== self::EMPTY;
         $out = [];
         foreach (Db::all('SELECT id, current_revision FROM facts WHERE project_id = ? AND deleted_at IS NULL AND retracted_at IS NULL', [$pid]) as $f) {
-            $none = $any && ($hashes[(int)$f['id']] ?? self::EMPTY) === self::EMPTY;
+            $none = ($hashes[(int)$f['id']] ?? self::EMPTY) === self::EMPTY;
             $out[(int)$f['id']] = ['revision' => (int)$f['current_revision'], 'state' => $none ? 'unchanged' : 'none', 'queued' => false];
         }
         foreach (Db::all('SELECT x.fact_id, x.notation_hash, x.check_verdict, x.unchanged FROM fact_rephrasings x JOIN facts f ON f.id = x.fact_id AND x.revision_no = f.current_revision
@@ -449,6 +490,22 @@ final class NotationController
         foreach (self::states($pid) as $s) { $p['facts']++; $p[$s['state']]++; if ($s['queued']) $p['queued']++; }
         foreach (Db::all('SELECT status, COUNT(*) AS n FROM notations WHERE project_id = ? GROUP BY status', [$pid]) as $c) if (isset($p[$c['status']])) $p[$c['status']] = (int)$c['n'];
         return $p;
+    }
+
+    /** The newest rewrite for the current notation and revision wins, even when it restores the original. */
+    public static function currentIds(int $pid): array
+    {
+        $ids = []; $hashes = null;
+        foreach (Db::run("SELECT x.id, x.fact_id, x.notation_hash, x.unchanged, x.check_verdict FROM fact_rephrasings x
+            JOIN facts f ON f.id = x.fact_id AND f.current_revision = x.revision_no
+            WHERE f.project_id = ? AND f.deleted_at IS NULL ORDER BY x.id", [$pid]) as $x) {
+            $hashes ??= self::factHashes($pid);
+            $fid = (int)$x['fact_id'];
+            if (($hashes[$fid] ?? null) !== $x['notation_hash']) continue;
+            if ($x['unchanged'] || $x['check_verdict'] === 'unfaithful') unset($ids[$fid]);
+            else $ids[$fid] = (int)$x['id'];
+        }
+        return $ids;
     }
 
     /** The rephrasings of a fact, newest first, with their state. */

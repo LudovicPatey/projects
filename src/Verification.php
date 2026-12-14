@@ -74,19 +74,22 @@ final class Verification
     public static function rank(int $pid, ?array $graph = null): array
     {
         $byId = array_column(($graph ?? FactController::graph($pid))['facts'], null, 'id');
-        // What each fact rests on, itself included, computed once: a chain shared by many facts is walked once.
-        $memo = [];
-        $below = function (int $id, array $seen = []) use (&$below, &$memo, $byId): array {
-            if (isset($memo[$id])) return $memo[$id];
-            if (isset($seen[$id]) || !isset($byId[$id])) return [];
-            $out = [$id => true];
-            foreach ($byId[$id]['deps'] as $d) $out += $below((int)$d, $seen + [$id => true]);
-            return $memo[$id] = $out;
+        // Walk one closure at a time. Keeping every ancestor set alive used quadratic memory on long
+        // chains. A shared ancestor counts once per result even when a proof reaches it along several paths.
+        $below = static function (int $id) use ($byId): \Generator {
+            $stack = [$id]; $seen = [];
+            while ($stack) {
+                $x = array_pop($stack);
+                if (isset($seen[$x]) || !isset($byId[$x])) continue;
+                $seen[$x] = true;
+                yield $x;
+                foreach ($byId[$x]['deps'] as $d) $stack[] = (int)$d;
+            }
         };
         $rests = []; $worth = [];
         foreach ($byId as $id => $f) {
             if ($f['retracted_at'] !== null) continue;
-            foreach (array_keys($below($id)) as $a) {
+            foreach ($below($id) as $a) {
                 if ($a !== $id) $rests[$a] = ($rests[$a] ?? 0) + 1;
                 if (!empty($f['worth_reading'])) $worth[$a] = ($worth[$a] ?? 0) + 1;
             }
@@ -94,7 +97,7 @@ final class Verification
         $answers = [];
         foreach (Db::all("SELECT a.fact_id, a.state, q.id, q.title FROM question_answers a JOIN open_questions q ON q.id = a.question_id
                           WHERE a.project_id = ? AND a.state IN ('proposed', 'ratified') AND q.deleted_at IS NULL ORDER BY a.state = 'ratified' DESC, a.id", [$pid]) as $a) {
-            foreach (array_keys($below((int)$a['fact_id'])) as $x) $answers[$x][(int)$a['id']] ??= ['id' => (int)$a['id'], 'title' => (string)$a['title'], 'state' => (string)$a['state']];
+            foreach ($below((int)$a['fact_id']) as $x) $answers[$x][(int)$a['id']] ??= ['id' => (int)$a['id'], 'title' => (string)$a['title'], 'state' => (string)$a['state']];
         }
         $out = [];
         foreach ($byId as $id => $f) {

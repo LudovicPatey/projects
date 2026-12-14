@@ -188,7 +188,7 @@ final class ProjectController
             'users' => Db::all('SELECT u.id, u.name, u.orcid, u.kind FROM project_members pm JOIN users u ON u.id = pm.user_id WHERE pm.project_id = ? ORDER BY u.name', [$id]),
             'documents' => Db::all('SELECT id, title, origin FROM documents WHERE project_id = ? AND deleted_at IS NULL ORDER BY title', [$id]),
             'bib' => Db::all('SELECT id, cite_key, title, authors, year FROM bib_entries WHERE project_id = ? ORDER BY cite_key', [$id]),
-            'facts' => Db::all('SELECT id, label, title, kind, origin FROM facts WHERE project_id = ? AND deleted_at IS NULL ORDER BY label', [$id]),
+            'facts' => Db::all('SELECT id, label, title, kind, origin FROM facts WHERE project_id = ? AND deleted_at IS NULL ORDER BY label' . (!empty($r->query['brief']) ? ' LIMIT 12' : ''), [$id]),
             'questions' => Db::all('SELECT id, title, status FROM open_questions WHERE project_id = ? AND deleted_at IS NULL ORDER BY id', [$id]),
             'strategies' => Db::all('SELECT s.id, s.title, s.status, s.question_id, q.title AS question FROM proof_strategies s JOIN open_questions q ON q.id = s.question_id
                                      WHERE s.project_id = ? AND s.deleted_at IS NULL AND q.deleted_at IS NULL ORDER BY s.id', [$id]),

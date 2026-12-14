@@ -120,7 +120,7 @@ export const SectionHome = {
   data() { return { d: null }; },
   computed: { pid() { return store.project?.id; } },
   created() { this.seg = { QUESTION_SEGMENTS, STRATEGY_SEGMENTS, FACT_SEGMENTS, PROOF_SEGMENTS }; },
-  async mounted() { try { this.d = await api.get(`api/projects/${this.pid}/dashboard`); } catch { this.d = null; } },
+  async mounted() { try { this.d = await api.get(`api/projects/${this.pid}/dashboard?section=${this.kind}`); } catch { this.d = null; } },
   methods: { link, timeAgo },
   template: `<div class="section-home">
     <template v-if="d">

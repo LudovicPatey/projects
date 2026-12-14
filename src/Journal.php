@@ -11,7 +11,7 @@ namespace App;
 final class Journal
 {
     /** Technical state, secrets and derived indexes: their changes are not information. */
-    private const SKIP_TABLES = ['journal', 'login_tokens', 'read_marks', 'notifications', 'api_tokens', 'audit_keys', 'user_api_keys', 'ai_clients',
+    private const SKIP_TABLES = ['fact_browse', 'fact_browse_state', 'journal', 'login_tokens', 'read_marks', 'notifications', 'api_tokens', 'audit_keys', 'user_api_keys', 'ai_clients',
         'mentions', 'activity', 'blobs', 'schema_version', 'rate_limits', 'chat_reads', 'client_traces'];
     /** An update that only touches these columns is bookkeeping. */
     private const QUIET = ['updated_at', 'last_seen_at', 'seen_message_id', 'last_used_at', 'uses', 'lease_until', 'lease_hash', 'lead_at', 'last_activity_id', 'progress_json', 'progress_at'];

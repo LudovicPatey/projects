@@ -55,7 +55,7 @@ export const SWEEP_KINDS = {
  * nobody fixes by hand what an AI is about to do, and nobody takes the object for final.
  */
 export const PENDING_PASSES = {
-  rewrite: { name: 'Rewrite in the project notation', does: 'An AI writes this fact in the agreed notation, beside its reviewed text, which stays as it is.', meanwhile: 'No need to rewrite it by hand.' },
+  rewrite: { name: 'Rewrite in the project notation', does: 'An AI rewrites this fact in English using the agreed notation. The reviewed original stays available under As written.', meanwhile: 'No need to rewrite it by hand.' },
   check: { name: 'Check of the rewrite', does: 'A second AI compares the rewrite in the project notation with the original, and hides it if it changes the meaning.', meanwhile: 'You can still judge it yourself: your verdict wins.' },
   source: { name: 'Check against the source', does: 'An AI looks for this result in its source and records whether the source states it.', meanwhile: 'You can still accept it yourself if you read the source.' },
   review: { name: 'Proof review', does: 'An AI referees the proof against the facts it relies on: correct, a gap or an error. It runs on clients with Review proofs turned on.', meanwhile: 'People can review it too.' },

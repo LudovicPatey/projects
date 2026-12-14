@@ -152,11 +152,11 @@ final class Sweeps
      * to do: its rewrite in the project notation, the check of that rewrite, the check of a cited result against its source, the review
      * of its proof. `open`: a sweep of that kind waits for a client or runs. @return list<array{sweep: string, open: bool}>
      */
-    public static function pendingForFact(int $pid, int $fid): array
+    public static function pendingForFact(int $pid, int $fid, ?array $facts = null): array
     {
         $f = Db::one('SELECT id, deleted_at, retracted_at FROM facts WHERE id = ? AND project_id = ?', [$fid, $pid]);
         if (!$f || $f['deleted_at'] !== null || $f['retracted_at'] !== null) return [];
-        $w = self::$waiting[$pid] ?? self::waiting($pid);
+        $w = self::$waiting[$pid] ?? self::waiting($pid, $facts);
         $out = [];
         if (isset($w['rewrite'][$fid])) $out[] = 'rewrite';
         else {
@@ -181,14 +181,15 @@ final class Sweeps
     public static int $computed = 0;
 
     /** What waits for each pass in the whole project, as sets of ids: the costly part of pendingForFact. */
-    private static function waiting(int $pid): array
+    private static function waiting(int $pid, ?array $facts = null): array
     {
         self::$computed++;
-        $graph = FactController::graph($pid);
+        $graph = $facts === null ? FactController::graph($pid) : ['facts' => $facts];
         $source = [];
+        $paper = self::paperReviewCandidates($pid);
         foreach (self::sourceCandidates($pid, $graph) as $group) foreach (array_column($group, 0) as $id) $source[(int)$id] = true;
         return ['rewrite' => array_fill_keys(array_map('intval', array_column(self::rewriteCandidates($pid), 0)), true), 'check' => array_fill_keys(self::checkCandidates($pid), true),
-            'source' => $source, 'review' => array_fill_keys(self::reviewCandidates($pid, $graph), true), 'paper' => array_fill_keys(self::paperReviewCandidates($pid), true)];
+            'source' => $source, 'review' => array_fill_keys(self::reviewCandidates($pid, $graph, null, [], $paper), true), 'paper' => array_fill_keys($paper, true)];
     }
 
     /**
@@ -241,7 +242,7 @@ final class Sweeps
      * while an AI of another company is around (Verification::companiesAround, and the client asking). Not one that two models read without reviewing it:
      * it is left to people. @return list<int> fact ids
      */
-    public static function reviewCandidates(int $pid, ?array $graph = null, ?array $rank = null, array $alsoAround = []): array
+    public static function reviewCandidates(int $pid, ?array $graph = null, ?array $rank = null, array $alsoAround = [], ?array $paper = null): array
     {
         if (!Config::get('sweeps.review', true)) return [];
         $graph ??= FactController::graph($pid);
@@ -259,7 +260,7 @@ final class Sweeps
             if ($x['level'] === 'same_ai' && !array_diff($around ??= array_merge(Verification::companiesAround($pid), $alsoAround), $x['checked_by'])) continue;
             $out[] = (int)$id;
         }
-        foreach (self::paperReviewCandidates($pid) as $id) if (!in_array($id, $out, true)) $out[] = $id;
+        foreach ($paper ?? self::paperReviewCandidates($pid) as $id) if (!in_array($id, $out, true)) $out[] = $id;
         return $out;
     }
 
@@ -279,12 +280,29 @@ final class Sweeps
             ORDER BY f.id", [$pid]);
         if (!$rows) return [];
         $tried = self::tried($pid, 'proof_review', null);
+        $papers = self::papers($pid);
         $out = [];
         foreach ($rows as $r) {
             if (count(array_unique($tried['paper:' . $r['id'] . ':' . $r['current_revision']] ?? [])) >= self::REVIEW_READERS) continue;
-            if (AiTaskController::readableSource((int)$r['id'])) $out[] = (int)$r['id'];
+            if (isset($papers[$r['id']])) $out[] = (int)$r['id'];
         }
         return $out;
+    }
+
+    /** First source for grouping checks and first readable paper for each current revision, documents first. */
+    private static function papers(int $pid, ?array &$first = null): array
+    {
+        $papers = [];
+        foreach (Db::run("SELECT s.fact_id, s.source_type, s.source_id, d.id AS doc, b.id AS bib
+            FROM fact_sources s JOIN facts f ON f.id = s.fact_id AND f.current_revision = s.revision_no
+            LEFT JOIN documents d ON s.source_type = 'document' AND d.id = s.source_id AND d.deleted_at IS NULL AND d.project_id = f.project_id
+            LEFT JOIN bib_entries b ON s.source_type = 'bib' AND b.id = s.source_id AND b.pdf_blob_id IS NOT NULL AND b.project_id = f.project_id
+            WHERE f.project_id = ? AND f.deleted_at IS NULL AND s.covers <> 'context' ORDER BY s.source_type = 'document' DESC, s.id", [$pid]) as $row) {
+            $key = $row['source_type'] . ':' . $row['source_id'];
+            if ($first !== null) $first[$row['fact_id']] ??= $key;
+            if ($row['doc'] || $row['bib']) $papers[$row['fact_id']] ??= $key;
+        }
+        return $papers;
     }
 
     /** The paper a fact was taken from, as "bib:14" or "document:3", when it is extracted and its source can be read; else null. */
@@ -311,14 +329,15 @@ final class Sweeps
         $readers = self::reviewReaders($pid);
         $batch = []; $chars = 0; $full = false; $paper = null;
         $again = array_flip(self::paperReviewCandidates($pid));
+        $papers = self::papers($pid);
         // The client asking is around too: its model may be the first of its company here.
-        foreach (self::reviewCandidates($pid, $graph, $rank, array_filter([$company])) as $fid) {
+        foreach (self::reviewCandidates($pid, $graph, $rank, array_filter([$company]), array_keys($again)) as $fid) {
             $f = $byId[$fid]; $rev = (int)$f['current_revision'];
             if ($model !== '' && Verification::sameModel((string)$f['ai_model'], $model)) continue; // "opus" wrote what claude-opus-5-5 wrote
             // Reviewed again with its paper: a model that reviewed it without the paper may, and only reading it with the paper counts.
             if ($model !== '' && in_array($model, $readers[(isset($again[$fid]) ? 'paper:' : '') . $fid . ':' . $rev] ?? [], true)) continue;
             if (!isset($again[$fid]) && $company !== null && in_array($company, $rank[$fid]['checked_by'], true)) continue;
-            $from = self::paperOf($f);
+            $from = $f['method'] === 'extracted' ? ($papers[$fid] ?? null) : null;
             if ($from !== null && $paper !== null && $from !== $paper) { $full = true; continue; } // the next batch, with its own paper
             $size = (int)Db::value('SELECT LENGTH(statement_html) + LENGTH(COALESCE(proof_html, \'\')) FROM fact_revisions WHERE fact_id = ? AND revision_no = ?', [$fid, $rev]);
             if ($batch && ($chars + $size > self::REVIEW_CHARS || count($batch) >= self::REVIEW_BATCH)) { $full = true; break; }
@@ -406,7 +425,6 @@ final class Sweeps
      */
     public static function rewriteCandidates(int $pid): array
     {
-        if (NotationController::isEmptyHash(NotationController::hash($pid))) return [];
         $tried = self::tried($pid, 'notation', null);
         $out = [];
         foreach (NotationController::states($pid) as $fid => $s) {
@@ -435,9 +453,10 @@ final class Sweeps
             // The last check decides: one made with the source needs no other.
             $blind[$k] = $c['verdict'] !== 'derived' && !(int)$c['had_source'] ? ($blind[$k] ?? 0) + 1 : -1;
         }
-        $redo = [];
+        $redo = []; $first = [];
+        $papers = self::papers($pid, $first);
         foreach ($blind as $k => $n) {
-            if ($n === 1 && AiTaskController::readableSource((int)explode(':', $k)[0])) { unset($tried[$k]); $redo[$k] = true; } // once only
+            if ($n === 1 && isset($papers[(int)explode(':', $k)[0]])) { unset($tried[$k]); $redo[$k] = true; } // once only
         }
         // A person uploaded the PDF of the work a cited result comes from, after a check that could not read it or find it: checked
         // again with that work, once (the new check records that it read it).
@@ -457,9 +476,8 @@ final class Sweeps
             if (array_filter((array)($tried[$f['id'] . ':' . $rev] ?? []), fn($m) => $author === '' || $m !== $author)) continue;
             if ($model !== null && $author !== '' && mb_strtolower(trim($model)) === $author) continue;
             // Grouped by what the check reads, so that one task reads one text: the cited work when it has its PDF, else the source.
-            $src = isset($works[(int)$f['id']]) ? ['source_type' => 'bib', 'source_id' => $works[(int)$f['id']]]
-                : Db::one("SELECT source_type, source_id FROM fact_sources WHERE fact_id = ? AND revision_no = ? AND covers <> 'context' ORDER BY source_type = 'document' DESC, id LIMIT 1", [$f['id'], $rev]);
-            $groups[$src ? $src['source_type'] . ':' . $src['source_id'] : ''][] = [(int)$f['id'], $rev];
+            $src = isset($works[$f['id']]) ? 'bib:' . $works[$f['id']] : ($first[$f['id']] ?? '');
+            $groups[$src][] = [(int)$f['id'], $rev];
         }
         uasort($groups, fn($a, $b) => count($b) <=> count($a));
         return $groups;
@@ -522,7 +540,7 @@ final class Sweeps
         if ($t['kind'] === 'notation') {
             $batch = []; $chars = 0; $full = false;
             foreach (self::rewriteCandidates($pid) as [$f, $rev]) {
-                $size = (int)Db::value('SELECT LENGTH(statement_html) + LENGTH(COALESCE(proof_html, \'\')) FROM fact_revisions WHERE fact_id = ? AND revision_no = ?', [$f, $rev]);
+                $size = (int)Db::value('SELECT LENGTH(statement_html) + LENGTH(COALESCE(proof_html, \'\')) + LENGTH(COALESCE(intuition_html, \'\')) FROM fact_revisions WHERE fact_id = ? AND revision_no = ?', [$f, $rev]);
                 if ($batch && ($chars + $size > self::REWRITE_CHARS || count($batch) >= self::REWRITE_BATCH)) { $full = true; break; }
                 $batch[] = [$f, $rev]; $chars += $size;
             }

@@ -165,7 +165,7 @@ const App = {
           <help-view v-else-if="route.view === 'help'" :pid="route.pid" :query="route.query"/>
           <questions-view v-else-if="route.view === 'questions'" :pid="route.pid" :id="route.id" :query="route.query"/>
           <conversations-view v-else-if="route.view === 'conversations'" :pid="route.pid" :id="route.id" :query="route.query"/>
-          <facts-view v-else-if="route.view === 'facts'" :pid="route.pid" :id="route.id" :query="route.query"/>
+          <facts-view :key="route.pid" v-else-if="route.view === 'facts'" :pid="route.pid" :id="route.id" :query="route.query"/>
           <files-view v-else-if="route.view === 'files'" :pid="route.pid" :id="route.id" :query="route.query"/>
           <bib-view v-else-if="route.view === 'bib'" :pid="route.pid" :id="route.id" :query="route.query"/>
           <ai-view v-else-if="route.view === 'ai'" :key="route.pid" :pid="route.pid" :id="route.id" :query="route.query"/>

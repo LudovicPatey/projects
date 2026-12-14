@@ -121,10 +121,10 @@ export const RichEditor = {
       const parsed = parseRefQuery(query);
       const local = this.search(parsed.term).filter((x) => !parsed.type || x.type === parsed.type);
       const items = this.withAskAi(query, mentionMatches(query, sortRefs(local)));
-      if (items === null) return this.close();
+      // A multiword title may only appear in the server results, beyond the initial suggestions.
       this.menu.query = query;
       this.menu.start = sel.index - query.length - 1;
-      this.menu.items = items;
+      this.menu.items = items || [];
       this.menu.index = 0;
       const b = this.q.getBounds(this.menu.start);
       const c = this.$refs.editor;

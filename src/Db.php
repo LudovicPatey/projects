@@ -8,6 +8,8 @@ use PDO;
 final class Db
 {
     private static ?PDO $pdo = null;
+    // Invalidate request-local notation fingerprints when their inputs change, including in a batch.
+    public static int $notationEpoch = 0;
 
     public static function pdo(): PDO
     {
@@ -47,6 +49,7 @@ final class Db
         }
         $st = self::pdo()->prepare($sql);
         $st->execute($params);
+        if (preg_match('/^\s*(?:INSERT INTO|UPDATE|DELETE FROM)\s+(?:notations|facts|fact_revisions)\b/i', $sql)) self::$notationEpoch++;
         if ($keep && $keep[3]) {
             if ($keep[0] === 'delete') Journal::deleted($keep[1], $keep[3]);
             else Journal::updated($keep[1], $keep[3], $keep[4]);
@@ -121,6 +124,7 @@ final class Db
                 $pdo->exec("RELEASE SAVEPOINT $sp");
                 return $r;
             } catch (\Throwable $e) {
+                self::$notationEpoch++;
                 $pdo->exec("ROLLBACK TO SAVEPOINT $sp");
                 $pdo->exec("RELEASE SAVEPOINT $sp");
                 throw $e;
@@ -134,6 +138,7 @@ final class Db
             $pdo->commit();
             return $r;
         } catch (\Throwable $e) {
+            self::$notationEpoch++;
             $pdo->rollBack();
             throw $e;
         }
@@ -231,6 +236,8 @@ final class Db
         $migrations[] = 'ALTER TABLE ai_clients ADD COLUMN version VARCHAR(20) NULL';
         $migrations[] = 'ALTER TABLE fact_reviews ADD COLUMN statement_verdict VARCHAR(8) NULL';
         $migrations[] = 'ALTER TABLE fact_reviews ADD COLUMN with_source TINYINT(1) NULL';
+        $migrations[] = 'ALTER TABLE fact_rephrasings ADD COLUMN title VARCHAR(255) NULL';
+        $migrations[] = 'ALTER TABLE fact_rephrasings ADD COLUMN intuition_html MEDIUMTEXT NULL';
         $migrations[] = 'ALTER TABLE fact_rephrasings ADD COLUMN local_json TEXT NULL';
         $migrations[] = 'ALTER TABLE notations ADD COLUMN facts_json TEXT NULL';
         $migrations[] = 'ALTER TABLE facts ADD COLUMN merged_into INT UNSIGNED NULL';
@@ -288,6 +295,11 @@ final class Db
         $migrations[] = "ALTER TABLE projects ADD COLUMN visibility VARCHAR(10) NOT NULL DEFAULT 'private'";
         // A conversation is open to chosen people ('chosen', as before) or to the whole project, present and future members ('project').
         $migrations[] = "ALTER TABLE conversations ADD COLUMN visibility VARCHAR(10) NOT NULL DEFAULT 'chosen'";
+        foreach (['facts_recent' => 'facts(project_id, deleted_at, updated_at, id)', 'activity_type' => 'activity(project_id, item_type, id)',
+                  'tasks_by_kind' => 'ai_tasks(project_id, kind, status, id)', 'fact_paper' => 'fact_sources(source_type, source_id, fact_id)',
+                  'journal_by_type' => 'journal(project_id, item_type, id)'] as $name => $target) {
+            $migrations[] = "CREATE INDEX idx_$name ON $target";
+        }
         foreach ($migrations as $m) {
             try { self::pdo()->exec($m); } catch (\PDOException) { /* already applied */ }
         }

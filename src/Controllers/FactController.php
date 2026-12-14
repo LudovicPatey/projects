@@ -49,24 +49,29 @@ final class FactController
         $pid = $r->int('pid');
         Access::member($pid);
         $compact = !empty($r->query['compact']);
-        $etag = '"' . self::listVersion($pid, $compact) . '"';
+        $version = self::listVersion($pid);
+        $etag = '"' . sha1(json_encode([$version, Auth::id(), $r->query])) . '"';
         header('ETag: ' . $etag);
-        if (in_array($etag, array_map('trim', explode(',', (string)($_SERVER['HTTP_IF_NONE_MATCH'] ?? ''))), true)) {
+        if (empty($r->query['unread']) && in_array($etag, array_map('trim', explode(',', (string)($_SERVER['HTTP_IF_NONE_MATCH'] ?? ''))), true)) {
             http_response_code(304);
             header('Cache-Control: no-cache');
             exit;
         }
+        if (isset($r->query['page'])) Response::json(\App\FactBrowse::page($pid, $version, $r->query));
         $g = self::graph($pid);
         $mine = array_flip(array_map('intval', array_column(Db::all('SELECT s.fact_id FROM fact_stars s JOIN facts f ON f.id = s.fact_id WHERE f.project_id = ? AND s.user_id = ?', [$pid, Auth::id()]), 'fact_id')));
         // Its priority to verify, for the facts that still wait for a check: null for the others.
         $rank = \App\Verification::rank($pid, $g);
         $ai = array_flip(\App\Sweeps::reviewCandidates($pid, $g, $rank));
+        $rewrites = $compact ? self::currentRewrites($pid, false) : [];
         foreach ($g['facts'] as &$f) {
             $f['starred'] = isset($mine[$f['id']]);
             $f['verify'] = isset($rank[$f['id']]) ? \App\Verification::brief($rank[$f['id']]) + ['waits' => isset($ai[$f['id']]) ? 'ai' : 'person'] : null;
             unset($f['checked_by']);
             if (!$compact) continue;
-            $text = (string)$f['statement_text'];
+            $x = $rewrites[$f['id']] ?? null;
+            $f['title'] = $x['title'] ?? $f['title'];
+            $text = $x ? Sanitizer::toText($x['statement_html']) : (string)$f['statement_text'];
             $short = mb_strlen($text) > self::EXCERPT;
             $f = array_intersect_key($f, array_flip(self::COMPACT)) + ['used_by' => count($f['dependents']),
                 'statement_text' => $short ? self::excerpt($text) : $text, 'statement_truncated' => $short];
@@ -93,21 +98,32 @@ final class FactController
     }
 
     /** Changes whenever the list could: a fact, review, proof, comment, star or rewrite, for this person. */
-    private static function listVersion(int $pid, bool $compact): string
+    public static function listVersion(int $pid): string
     {
-        $parts = [
-            Db::value("SELECT COALESCE(MAX(id), 0) FROM activity WHERE project_id = ? AND item_type = 'fact'", [$pid]),
-            Db::value('SELECT COUNT(*) FROM facts WHERE project_id = ? AND deleted_at IS NULL', [$pid]),
-            Db::value('SELECT COALESCE(MAX(updated_at), \'\') FROM facts WHERE project_id = ?', [$pid]),
-            Db::value('SELECT COUNT(*) FROM fact_stars s JOIN facts f ON f.id = s.fact_id WHERE f.project_id = ?', [$pid]),
-            Db::value('SELECT COALESCE(MAX(s.created_at), \'\') FROM fact_stars s JOIN facts f ON f.id = s.fact_id WHERE f.project_id = ?', [$pid]),
-            Db::value('SELECT COUNT(*) FROM notations WHERE project_id = ?', [$pid]),
-            // Answers proposed, ratified or withdrawn change which facts to verify first; AI reviews done change what waits for an AI.
-            Db::value('SELECT COUNT(*) FROM question_answers WHERE project_id = ?', [$pid]),
-            Db::value("SELECT COUNT(*) FROM question_answers WHERE project_id = ? AND state IN ('proposed', 'ratified')", [$pid]),
-            Db::value("SELECT COALESCE(MAX(id), 0) FROM ai_tasks WHERE project_id = ? AND kind = 'proof_review' AND status IN ('done', 'failed')", [$pid]),
-        ];
-        return sha1(json_encode([$parts, Auth::id(), $compact]));
+        // One round trip even for a conditional poll. The journal covers same-second edits and removals.
+        $parts = Db::one("SELECT
+            (SELECT MAX(id) FROM activity WHERE project_id = ? AND item_type = 'fact') AS event_id,
+            (SELECT MAX(id) FROM journal WHERE project_id = ? AND (item_type LIKE 'fact%' OR item_type IN ('notations','question_answers','open_questions','proof_repairs','comments'))) AS change_id,
+            (SELECT COUNT(*) FROM facts WHERE project_id = ? AND deleted_at IS NULL) AS n,
+            (SELECT MAX(updated_at) FROM facts WHERE project_id = ?) AS updated,
+            (SELECT COUNT(*) FROM fact_stars s JOIN facts f ON f.id = s.fact_id WHERE f.project_id = ?) AS stars,
+            (SELECT MAX(id) FROM notations WHERE project_id = ?) AS notation_id,
+            (SELECT MAX(id) FROM question_answers WHERE project_id = ?) AS answer_id,
+            (SELECT MAX(id) FROM ai_tasks WHERE project_id = ? AND kind = 'proof_review' AND status IN ('done','failed')) AS task_id",
+            array_fill(0, 8, $pid));
+        // Review assignments also depend on which AI clients have been present in the last month.
+        return sha1(json_encode(['browse-v1', $parts, gmdate('Y-m-d'), \App\Config::get('sweeps.review', true)]));
+    }
+
+    private static function currentRewrites(int $pid, bool $includeProof): array
+    {
+        $notation = [];
+        $extra = $includeProof ? ', proof_html, local_json' : '';
+        foreach (array_chunk(NotationController::currentIds($pid), 500) as $ids) {
+            [$in, $args] = Db::in($ids);
+            foreach (Db::run("SELECT fact_id, title, statement_html$extra FROM fact_rephrasings WHERE id IN $in", $args) as $x) $notation[(int)$x['fact_id']] = $x;
+        }
+        return $notation;
     }
 
     /** The facts whose label, title or full statement contain the words: the list searches beyond its excerpts. */
@@ -117,13 +133,16 @@ final class FactController
         Access::member($pid);
         $words = array_slice(array_values(array_filter(preg_split('/\s+/u', mb_strtolower(trim((string)($r->query['q'] ?? '')))) ?: [], fn($w) => mb_strlen($w) >= 2)), 0, 8);
         if (!$words) Response::json(['ids' => []]);
+        \App\FactBrowse::summary($pid, self::listVersion($pid));
         $where = []; $params = [$pid];
         foreach ($words as $w) {
-            $where[] = '(LOWER(f.label) LIKE ? OR LOWER(f.title) LIKE ? OR LOWER(r.statement_html) LIKE ?)';
+            $where[] = '(LOWER(f.label) LIKE ? OR LOWER(f.title) LIKE ? OR LOWER(r.statement_html) LIKE ? OR LOWER(x.title) LIKE ? OR LOWER(x.statement_html) LIKE ?)';
             $like = '%' . htmlspecialchars($w, ENT_QUOTES | ENT_HTML5, 'UTF-8') . '%'; // the stored text is HTML; a % or _ typed only widens the search
-            array_push($params, $like, $like, $like);
+            array_push($params, $like, $like, $like, $like, $like);
         }
         $ids = Db::all('SELECT f.id FROM facts f JOIN fact_revisions r ON r.fact_id = f.id AND r.revision_no = f.current_revision
+                        JOIN fact_browse b ON b.project_id = f.project_id AND b.fact_id = f.id
+                        LEFT JOIN fact_rephrasings x ON x.id = b.rewrite_id AND x.fact_id = f.id AND x.revision_no = f.current_revision
                         WHERE f.project_id = ? AND f.deleted_at IS NULL AND ' . implode(' AND ', $where) . ' LIMIT 5000', $params);
         Response::json(['ids' => array_map('intval', array_column($ids, 'id'))]);
     }
@@ -144,7 +163,7 @@ final class FactController
     /** @return array{facts:list<array>, edges:list<array{0:int,1:int}>} edges are [fact, depends_on] */
     public static function graph(int $pid): array
     {
-        $facts = Db::all(
+        $facts = Db::run(
             "SELECT f.id, f.label, f.kind, f.title, f.origin, f.proof_origin, f.labels_json, f.method, f.tool, f.external_id, f.ai_model, f.current_revision, f.retracted_at, f.created_by, f.topics_json, f.highlight_at,
                     f.created_at, f.updated_at, u.name AS author, u.kind AS author_kind, r.statement_html, r.proof_html, r.external_refs_json, r.author_id AS revision_author,
                     r.ai_user_id, r.ai_generation_ms, au.name AS ai_user_name,
@@ -327,12 +346,7 @@ final class FactController
         $rev = [];
         foreach (Db::all('SELECT r.fact_id, r.revision_no, r.statement_html, r.proof_html, r.glossary_json, r.external_refs_json FROM fact_revisions r
                           JOIN facts f ON f.id = r.fact_id AND r.revision_no = f.current_revision WHERE f.project_id = ? AND f.deleted_at IS NULL', [$pid]) as $x) $rev[(int)$x['fact_id']] = $x;
-        $notation = [];
-        $hashes = NotationController::factHashes($pid); // each rewrite against the notation its own fact uses
-        foreach (Db::all("SELECT p.fact_id, p.statement_html, p.proof_html, p.local_json, p.notation_hash FROM fact_rephrasings p JOIN facts f ON f.id = p.fact_id AND p.revision_no = f.current_revision
-                          WHERE f.project_id = ? AND p.unchanged = 0 AND COALESCE(p.check_verdict, '') <> 'unfaithful' ORDER BY p.id", [$pid]) as $x) {
-            if ($x['notation_hash'] === ($hashes[(int)$x['fact_id']] ?? null)) $notation[(int)$x['fact_id']] = $x;
-        }
+        $notation = self::currentRewrites($pid, true);
         // A fact may be built on when it is established, and everything it relies on too.
         $trusted = [];
         $ok = function (int $id, array $seen = []) use (&$ok, &$trusted, $byId): bool {
@@ -354,7 +368,7 @@ final class FactController
             $x = $rev[$id] ?? null;
             if (!$x) continue;
             $n = $notation[$id] ?? null;
-            $facts[] = ['id' => $id, 'label' => $f['label'], 'title' => $f['title'], 'kind' => $f['display_kind'], 'revision' => (int)$x['revision_no'],
+            $facts[] = ['id' => $id, 'label' => $f['label'], 'title' => $n['title'] ?? $f['title'], 'kind' => $f['display_kind'], 'revision' => (int)$x['revision_no'],
                 'basis' => $f['basis'], 'status' => $f['status'], 'chain' => $f['chain'], 'incomplete' => $f['incomplete'], 'trusted' => $ok($id), 'usable' => $use($id),
                 'ai_model' => $f['ai_model'], 'tool' => $f['tool'], 'external_id' => $f['external_id'], 'deps' => array_map('intval', $f['deps']),
                 'statement' => Sanitizer::toText((string)($n['statement_html'] ?? $x['statement_html'])),
@@ -926,11 +940,12 @@ final class FactController
     public static function aiQuestions(int $pid, ?int $fid = null): array
     {
         $only = $fid ? ' AND f.id = ' . (int)$fid : '';
-        $hashes = NotationController::factHashes($pid);
+        $hashes = null;
         $out = [];
         foreach (Db::all("SELECT x.fact_id, x.doubt_text, x.ai_model, x.created_at, x.notation_hash, f.label, f.title FROM fact_rephrasings x
                           JOIN facts f ON f.id = x.fact_id AND x.revision_no = f.current_revision
                           WHERE f.project_id = ? AND f.deleted_at IS NULL AND f.retracted_at IS NULL AND x.checked_by IS NULL AND x.doubt_text IS NOT NULL$only ORDER BY x.id DESC", [$pid]) as $x) {
+            $hashes ??= NotationController::factHashes($pid);
             if ($x['notation_hash'] !== ($hashes[(int)$x['fact_id']] ?? null) || isset($out['rewrite:' . $x['fact_id']])) continue;
             $out['rewrite:' . $x['fact_id']] = ['fact_id' => (int)$x['fact_id'], 'label' => $x['label'], 'title' => $x['title'], 'kind' => 'rewrite', 'text' => $x['doubt_text'], 'model' => $x['ai_model'], 'at' => $x['created_at']];
         }
@@ -2122,7 +2137,7 @@ final class FactController
                     LEFT JOIN facts a ON a.id = s.fact_id LEFT JOIN facts b ON b.id = s.other_fact_id
                     WHERE (s.fact_id = ? OR s.other_fact_id = ?) AND s.status IN ('accepted', 'undone') ORDER BY s.decided_at DESC, s.id DESC LIMIT 100", [$id, $id]));
         // The AI passes it still waits for: it is not in its final state, and people need not fix by hand what an AI is about to do.
-        $out['ai_pending'] = \App\Sweeps::pendingForFact($pid, $id);
+        $out['ai_pending'] = \App\Sweeps::pendingForFact($pid, $id, $byId);
         $out['repairs'] = \App\ProofRepair::forFact($id, (int)$out['current_revision']);
         $out['corrections'] = \App\StatementFix::forFact($id);
         $out['relinks'] = \App\Relink::forFact($id);

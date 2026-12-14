@@ -1,4 +1,4 @@
-import { api, expandFacts } from '../api.js';
+import { api } from '../api.js';
 import { link, attempt, toast } from '../store.js';
 import { timeAgo } from '../util.js';
 import { Kpi, StackBar } from '../dashboard.js';
@@ -74,7 +74,7 @@ export const NotationPanel = {
   components: { Kpi, StackBar, NotationSymbol },
   props: { pid: Number, focus: Number, comment: Number },
   emits: ['mode'],
-  data() { return { sameTarget: {}, d: null, facts: [], draft: { symbol: '', meaning: '', note: '', fact: '', params: '' }, editing: null, busy: false, talk: this.comment ? this.focus : null }; },
+  data() { return { sameTarget: {}, d: null, draft: { symbol: '', meaning: '', note: '', fact: '', params: '' }, editing: null, busy: false, talk: this.comment ? this.focus : null }; },
   computed: {
     agreed() { return (this.d?.entries || []).filter((e) => e.status === 'agreed'); },
     proposed() { return (this.d?.entries || []).filter((e) => e.status === 'proposed'); },
@@ -84,16 +84,14 @@ export const NotationPanel = {
     talkEntry() { return (this.d?.entries || []).find((e) => e.id === this.talk) || null; },
     error() { return entryError(this.draft); },
     // Definitions first: an entry is usually defined by one.
-    definitions() { const ok = this.facts.filter((f) => !f.retracted_at); const def = (f) => f.status === 'definition' || f.kind === 'definition' || f.display_kind === 'definition'; return [...ok.filter(def), ...ok.filter((f) => !def(f))]; },
-    labels() { return new Map(this.facts.map((f) => [f.id, f.label])); },
-    titles() { return new Map(this.facts.map((f) => [f.id, f.title])); },
+    labels() { return new Map((this.d?.fact_titles || []).map((f) => [f.id, f.label])); },
+    titles() { return new Map((this.d?.fact_titles || []).map((f) => [f.id, f.title])); },
     candidates() { return (this.d?.shared || []).filter((s) => !s.entry); },
     sameChoices() { return (this.d?.entries || []).filter((e) => e.status !== 'rejected'); },
   },
   created() { this.segments = NOTATION_SEGMENTS; },
   async mounted() {
     await this.load();
-    this.facts = expandFacts(await attempt(() => api.get(`api/projects/${this.pid}/facts?compact=1`)));
     this.timer = setInterval(() => { if (!document.hidden && !this.editing) this.load(); }, 20000);
   },
   unmounted() { clearInterval(this.timer); },
@@ -176,13 +174,13 @@ export const NotationPanel = {
       if (await attempt(() => api.del(`api/notation/${e.id}`), 'Deleted')) await this.load();
     },
     async rewriteAll() {
-      if (!confirm(`Ask the AI clients to rewrite ${this.remaining} fact${this.remaining > 1 ? 's' : ''} in the agreed notation? The reviewed text of each fact does not change.`)) return;
+      if (!confirm(`Ask the AI clients to rewrite ${this.remaining} fact${this.remaining > 1 ? 's' : ''} in English using the agreed notation? This adds a separate version and keeps the original text and reviews.`)) return;
       const r = await attempt(() => api.post(`api/projects/${this.pid}/notation/rephrase-all`, {}));
       if (r) { toast(`${r.queued} added to the AI queue`, 'success'); await this.load(); }
     },
   },
   template: `<div class="page wide notation-page">
-    <header class="page-title"><span class="sh-icon"><icon name="book" :size="22"/></span><div><h1>Project notation</h1><p>One meaning per symbol. Facts from papers with other conventions are rewritten in it, and their original text is kept.</p></div>
+    <header class="page-title"><span class="sh-icon"><icon name="book" :size="22"/></span><div><h1>Project notation</h1><p>Facts are rewritten in English using the project’s symbols. Each original is kept.</p></div>
       <div class="seg small mode-seg"><button @click="$emit('mode', 'list')"><icon name="list" :size="13"/> List</button><button @click="$emit('mode', 'graph')"><icon name="graph" :size="13"/> Graph</button><button class="on" aria-pressed="true"><icon name="book" :size="13"/> Notation</button><button @click="$emit('mode', 'consolidate')"><icon name="layers" :size="13"/> Consolidate</button></div></header>
     <div v-if="!d" class="d-empty">Loading…</div>
     <template v-else>
@@ -197,9 +195,9 @@ export const NotationPanel = {
           <section class="panel" data-nt="facts">
             <header class="ai-head"><h2><icon name="graph" :size="15"/> Facts and the agreed notation</h2></header>
             <stack-bar :counts="d.progress" :segments="segments" label="Facts by notation"/>
-            <p class="muted small">Rewriting never changes a fact's reviewed text. Each fact shows its version in the project's notation, and a person can confirm that it says the same.</p>
-            <div class="row-gap"><button v-if="remaining" class="btn primary sm" :disabled="!agreed.length" @click="rewriteAll"><icon name="sparkles" :size="14"/> Rewrite {{ remaining }} fact{{ remaining === 1 ? '' : 's' }}</button><span v-else-if="agreed.length" class="muted small"><icon name="check" :size="13"/> Every fact is in the project notation.</span>
-              <span v-if="!agreed.length" class="muted small">Agree on at least one symbol first.</span></div>
+            <p class="muted small">An AI checks each English rewrite against the original. Choose As written on a fact to read its source language and check the meaning yourself.</p>
+            <div class="row-gap"><button v-if="remaining" class="btn primary sm" title="Add English versions for these facts and keep the reviewed originals" @click="rewriteAll"><icon name="sparkles" :size="14"/> Rewrite {{ remaining }} fact{{ remaining === 1 ? '' : 's' }}</button><span v-else-if="agreed.length" class="muted small"><icon name="check" :size="13"/> Every fact is in the project notation.</span>
+              </div>
           </section>
           <section v-if="d.shared.length" class="panel" data-nt="shared">
             <header class="ai-head"><h2><icon name="layers" :size="15"/> Defined in several facts</h2><small>{{ candidates.length }} without a project entry</small></header>
@@ -280,7 +278,7 @@ export const NotationPanel = {
             <label v-if="inferParams(draft.symbol).length" class="field"><span>What {{ inferParams(draft.symbol).join(', ') }} stand{{ inferParams(draft.symbol).length > 1 ? '' : 's' }} for</span><textarea v-model="draft.params" rows="2" :placeholder="inferParams(draft.symbol).join(', ') + ': infinite block sequences'"></textarea>
               <small class="muted">The entry applies to these objects only: the same symbol between other objects keeps its own meaning.</small></label>
             <label class="field"><span>How sources differ (optional)</span><textarea v-model="draft.note" rows="2" placeholder="Some papers exclude 0. Here that set is written $\\mathrm{NS}(X)$."></textarea></label>
-            <div class="field"><span>Definition fact (optional)</span><fact-picker v-model="draft.fact" :facts="definitions" label="Definition fact" placeholder="Search definitions first, by label, title or statement" effect="The entry points to this fact as where the symbol is defined. The fact itself is left as it is."/></div>
+            <div class="field"><span>Definition fact (optional)</span><fact-picker v-model="draft.fact" prefer="definition" label="Definition fact" placeholder="Search definitions first, by label, title or statement" effect="The entry points to this fact as where the symbol is defined. The fact itself is left as it is."/></div>
             <button class="btn primary block" :disabled="!!error || busy" @click="propose">Propose</button>
           </section>
         </aside>

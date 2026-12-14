@@ -33,8 +33,15 @@ final class DashboardController
         $pid = $r->int('id');
         Access::member($pid);
         $me = Auth::id();
+        // Section homes need only their own figures. In particular a visit to Mail need not read any proofs.
+        $section = $r->query['section'] ?? '';
+        if ($section === 'facts') Response::json(\App\FactBrowse::overview($pid, $me));
+        if ($section === 'questions') Response::json(['questions' => self::questions(QuestionController::summary($pid))]);
+        if ($section === 'files') Response::json(['files' => self::files($pid)]);
+        if ($section === 'bib') Response::json(['bib' => self::bibliography($pid)]);
+        if ($section === 'conversations') Response::json(['conversations' => self::conversations($pid, $me)]);
         $facts = FactController::graph($pid)['facts'];
-        $questions = QuestionController::summary($pid);
+        $questions = QuestionController::summary($pid, $facts);
         Response::json([
             'questions' => self::questions($questions),
             'facts' => self::facts($facts),
@@ -42,7 +49,7 @@ final class DashboardController
             'bib' => self::bibliography($pid),
             'conversations' => self::conversations($pid, $me),
             'actions' => self::actions($pid, $me, $questions, $facts),
-            'reading' => self::reading($pid, $me),
+            'reading' => self::reading($pid, $me, 8, $facts),
             'activity' => self::activity($pid, $me),
             'people' => self::people($pid),
             'ai_time' => AiTaskController::computeSummary($pid),
@@ -125,6 +132,15 @@ final class DashboardController
         return ['total' => count($rows), 'messages' => array_sum(array_column($rows, 'messages')), 'recent' => array_slice($rows, 0, self::SAMPLE)];
     }
 
+    public static function reviewAction(array $f, array $x): array
+    {
+        $id = (int)$f['id'];
+        // Short, since several facts often rest on one answer: the question itself is on hover.
+        $why = $x['answers'] ? 'An answer rests on it' : ($x['worth'] ? 'A result worth reading rests on it' : ($x['rests'] ? $x['rests'] . ' fact' . ($x['rests'] === 1 ? '' : 's') . ' rely on it' : null));
+        $whyTitle = $x['answers'] ? 'The answer to ' . implode(', ', array_map(fn($a) => '“' . $a['title'] . '”', $x['answers'])) . ' rests on it: verify it first.' : null;
+        return ['kind' => 'review', 'ref' => 'fact:' . $id, 'title' => $f['title'], 'code' => $f['label'], 'why' => $why, 'why_title' => $whyTitle, 'level' => $x['level'], 'link' => ['view' => 'facts', 'id' => $id]];
+    }
+
     /** What this person could do now, most urgent first. */
     private static function actions(int $pid, int $me, array $questions, array $facts): array
     {
@@ -152,7 +168,7 @@ final class DashboardController
             $out[] = ['kind' => 'decide_more', 'ref' => 'facts:decide', 'title' => "$more other fact" . ($more === 1 ? '' : 's') . ' with corrected statements to choose', 'link' => ['view' => 'facts', 'query' => ['status' => 'disputed']]];
         }
         // PDFs that cited results wait for: an AI could not read the work they come from (SourcesController).
-        $missing = SourcesController::list($pid);
+        $missing = SourcesController::list($pid, $facts);
         if ($missing['count']) {
             $n = count($missing['works']); $u = count($missing['unassigned']);
             $out[] = ['kind' => 'missing_pdfs', 'ref' => 'bib:missing', 'title' => implode('; ', array_filter([$n ? "$n work" . ($n === 1 ? '' : 's') . ' to upload as PDF' : '', $u ? "$u cited result" . ($u === 1 ? '' : 's') . ' whose work to name' : ''])), 'link' => ['view' => 'bib']];
@@ -182,10 +198,7 @@ final class DashboardController
         foreach (\App\Verification::rank($pid, ['facts' => $facts]) as $id => $x) {
             if (isset($reviewed[$id])) continue;
             $f = $byId[$id];
-            // Short, since several facts often rest on one answer: the question itself is on hover.
-            $why = $x['answers'] ? 'An answer rests on it' : ($x['worth'] ? 'A result worth reading rests on it' : ($x['rests'] ? $x['rests'] . ' fact' . ($x['rests'] === 1 ? '' : 's') . ' rely on it' : null));
-            $whyTitle = $x['answers'] ? 'The answer to ' . implode(', ', array_map(fn($a) => '“' . $a['title'] . '”', $x['answers'])) . ' rests on it: verify it first.' : null;
-            $out[] = ['kind' => 'review', 'ref' => 'fact:' . $id, 'title' => $f['title'], 'code' => $f['label'], 'why' => $why, 'why_title' => $whyTitle, 'level' => $x['level'], 'link' => ['view' => 'facts', 'id' => $id]];
+            $out[] = self::reviewAction($f, $x);
             if (++$shown === 3) break;
         }
         foreach ($questions as $q) {
@@ -201,10 +214,10 @@ final class DashboardController
      * Reading suggestions: facts the consolidation flagged as real progress, that this member has not opened since,
      * nor reviewed, nor set aside. Most facts are AI-written and routine: these are the few worth a person's time.
      */
-    public static function reading(int $pid, int $me, int $limit = 8): array
+    public static function reading(int $pid, int $me, int $limit = 8, ?array $facts = null): array
     {
         $rows = self::readingRows($pid, $me, $limit);
-        $byId = $rows ? array_column(FactController::graph($pid)['facts'], null, 'id') : [];
+        $byId = $rows ? array_column($facts ?? FactController::graph($pid)['facts'], null, 'id') : [];
         return array_map(fn($f) => ['id' => (int)$f['id'], 'label' => $f['label'], 'title' => $f['title'], 'reason' => $f['highlight_reason'], 'model' => $f['highlight_model'],
             'at' => $f['highlight_at'], 'tool' => $f['tool'], 'citations' => self::citationsToAccept($byId, (int)$f['id'])], $rows);
     }

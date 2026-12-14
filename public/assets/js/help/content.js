@@ -516,6 +516,7 @@ export const ARTICLES = [
         c.facts.most_used && line(`The most reused result is used by ${n(c.facts.most_used.used_by, 'other fact')}:`, [toFact(c.facts.most_used)])].filter(Boolean)
         : [line('This project has no fact yet. Your [AI client](help:ai-client) can extract them from your papers and discussions.')]),
       h('List and graph'),
+      p('The list shows 40 facts per page. Use **Previous** and **Next** to browse. Search and filters apply across all pages. You can search both the original and English titles and statements. Open **Graph** to load dependencies.'),
       list('**List:** search, filter by status, proof origin, label, star, [subject tag](help:consolidation) or Lean, and sort, for example by **Most starred**. Click **Filters** to show them.', '**Graph:** a fact appears below what it depends on. Click one to highlight its lineage. Drag to pan, and scroll to move. Use the zoom buttons or **Fit**.'),
       h('Stars and large graphs'),
       p('Not every fact matters as much. Click the star in the bar of a fact, or in the list, to mark the ones that do. Stars are shared: everyone sees how many a fact has and who gave them, and **Starred by me** shows only yours. Only people give stars.'),
@@ -622,7 +623,7 @@ export const ARTICLES = [
   },
   {
     slug: 'notation', category: 'facts', title: 'Project notation', summary: 'One meaning per symbol, and facts rewritten in it.',
-    keywords: 'notation symbol definition definitions glossary convention clash meaning FS NS finite sums rewrite rephrase same symbol different meaning variant agree',
+    keywords: 'English translation translate Chinese original language notation symbol definition definitions glossary convention clash meaning FS NS finite sums rewrite rephrase same symbol different meaning variant agree',
     blocks: [
       p('Papers often write the same symbol for different things. For Hindman\'s theorem, some write $\\mathrm{FS}(X)$ for the non-empty finite sums of $X$, and others include $0$ and write $\\mathrm{NS}(X)$ for the sums without it. The project agrees on **one meaning per symbol**, and facts are shown in that notation.'),
       live(() => [line('Open the notation of this project.', [{ label: 'Open the notation', to: { view: 'facts', query: { mode: 'notation' } } }])]),
@@ -641,6 +642,7 @@ export const ARTICLES = [
       h('Definitions'),
       p('A definition is a convention, not a result. Definitions are no longer listed among the facts, have no review status, and never flag the facts that use them as unchecked. They appear on the Notation page, under **Definitions from the facts**: click **Make an entry** to give one its agreed symbol. New extractions no longer create definition facts, and propose no project notation: a definition found in a paper goes into the notation of each fact that uses it. Project symbols are decided afterwards, by a review of the whole project. When an AI proposes a symbol the project already has, even written another way, such as FS(X) and $\\mathrm{FS}(H)$, it is recorded on that entry, as a clash when its meaning differs.'),
       h('Rewrite the facts'),
+      p('**Project** shows the English title, statement, proof, intuition and local definitions when a rewrite is available. **As written** shows the original language. A fact can be queued for translation even without a project symbol. If the automatic pass misses one, request a rewrite from its **AI** menu.'),
       steps('Facts are rewritten automatically, by a [sweep](help:ai-work), once the project has been quiet for a while. Click **Rewrite N facts** on the Notation page to start now, or, in the **AI** menu of one fact, **Write it in the project notation**.', 'An AI client writes the facts again in the agreed notation, a dozen at a time, using what each source means by each symbol.', 'The fact shows this version, with **Project** and **As written** above the statement to switch. Beside them, a label says whether a second AI found the same meaning: point at it for what each symbol meant in its source, and for **Same meaning** and **Not the same**.'),
       list('The reviewed text never changes, so endorsements and reviews stay valid.', 'A second AI compares each rewrite with its original, in a sweep, and says whether it states exactly the same. One it finds not the same is hidden, the original is shown with what changed, and the fact is rewritten once more, avoiding that change.', 'Click **Same meaning** or **Not the same** to give your own verdict, before or after the AI\'s: yours replaces it, and no AI changes it.', 'When the agreed notation changes, facts show that their rewrite is out of date, and can be rewritten again.', 'New extractions already write statements and proofs in the agreed notation. Only their quotations keep the paper\'s own notation.'),
     ],

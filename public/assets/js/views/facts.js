@@ -4,7 +4,7 @@ import { timeAgo, fullDate } from '../util.js';
 import { FactGraph, STATUS, PROOF_LABEL } from '../factgraph.js';
 import { factBadges, quietLabels, statementAddsToTitle, listedAsUnread } from '../fact-badges.js';
 import { correctionView, relinkView, repairView } from '../repair-model.js';
-import { factTitle, formatFactHtml, kindCounts, kindLabel, kindOf, parseExternalRefs, texLine } from '../fact-format.js';
+import { factTitle, formatFactHtml, FACT_KINDS, kindCounts, kindLabel, kindOf, parseExternalRefs, texLine } from '../fact-format.js';
 import { PROOF_STATE, primaryNote, primaryProof, proofDisputed, proofTally, resultOnlyBody, stance } from '../fact-proofs.js';
 import { asMath, checkedByAi, rephrasingState, shownRephrasing } from '../notation-model.js';
 import { factNotation } from '../notation-marks.js';
@@ -141,7 +141,7 @@ export const FactsView = {
   props: { pid: Number, id: Number, query: Object },
   data() {
     return {
-      facts: [], edges: [], loaded: false, search: '', fStatus: 'all', fOrigin: 'all', fLabel: 'all', fLean: 'all', sort: 'recent', lineage: false, showFilters: false,
+      facts: [], edges: [], loaded: false, page: 1, total: 0, summary: null, listError: null, loading: false, sequence: 0, search: '', fStatus: 'all', fOrigin: 'all', fLabel: 'all', fLean: 'all', sort: 'recent', lineage: false, showFilters: false,
       fact: null, factError: null, tab: 'content', activeThread: null, backlinks: [],
       readable: readView(), fKind: 'all', outline: [], reviewVerdict: 'correct', checkForm: null, trace: null, retracting: null, revView: null, denying: null,
       reviewStatement: 'true', resultOnly: null, proposing: null, proofCheck: null, projectNotation: notationView(), unfaithful: null,
@@ -158,7 +158,19 @@ export const FactsView = {
     proofHtml() { return this.rephrasing && this.rephrasing.proof_html ? this.rephrasing.proof_html : this.content.proof_html; },
     me() { return store.user.id; },
     isOwner() { return store.project.my_role === 'owner'; },
+    listQuery() {
+      if (this.mode !== 'list') return this.mode;
+      const params = new URLSearchParams({ sort: this.sort });
+      for (const key of ['Kind','Status','Origin','Label','Lean','Star','Topic','Basis','Verify']) {
+        const value = this['f' + key];
+        if (value !== 'all') params.set(key.toLowerCase(), value);
+      }
+      if (this.search.trim()) params.set('q', this.search.trim());
+      if (this.fUnread) params.set('unread', '1');
+      return params.toString();
+    },
     filtered() {
+      if (this.mode === 'list') return this.facts;
       const q = this.search.toLowerCase();
       const onTopic = topicFilter(this.fTopic === 'all' ? [] : [this.fTopic]);
       let list = this.results.filter((f) => (this.fKind === 'all' || kindOf(f) === this.fKind) && onTopic(f)
@@ -187,21 +199,19 @@ export const FactsView = {
     activeFilters() { return [this.fStatus, this.fOrigin, this.fLabel, this.fLean, this.fStar, this.fTopic, this.fBasis, this.fVerify].filter((v) => v !== 'all').length; },
     // Proved facts no person checked yet, and who each one waits for: an AI review that is due, or a person.
     verifyCounts() {
+      if (this.summary) return this.summary.verify;
       const c = { todo: 0, ai: 0, person: 0 };
       for (const f of this.results) if (f.verify) { c.todo += 1; c[f.verify.waits] += 1; }
       return c;
     },
     basisCounts() {
+      if (this.summary) return this.summary.basis;
       const c = { proved: 0, cited: 0, incomplete: 0 };
       for (const f of this.results) { if (f.basis in c) c[f.basis] += 1; if (f.incomplete) c.incomplete += 1; }
       return c;
     },
     cited() { return this.fact?.basis === 'cited'; },
-    // What an outside reference can be linked to: the cited results first, then the other facts.
-    linkOptions() {
-      return [...this.results.filter((f) => f.basis === 'cited'), ...this.results.filter((f) => f.basis !== 'cited')];
-    },
-    starCount() { return this.results.filter((f) => f.stars > 0).length; },
+    starCount() { return this.summary?.stars ?? this.results.filter((f) => f.stars > 0).length; },
     graphView() { return this.gView || defaultView(this.results.length, this.starCount > 0); },
     center() { return this.id && this.filtered.some((f) => f.id === this.id) ? this.id : bestCenter(this.filtered); },
     graphData() {
@@ -212,11 +222,15 @@ export const FactsView = {
     },
     // Definitions are conventions: they live in the project notation, not among the results.
     results() { return this.facts.filter((f) => f.status !== 'definition'); },
-    definitionCount() { return this.facts.length - this.results.length; },
-    kinds() { return kindCounts(this.results); },
+    definitionCount() { return this.summary?.definitions ?? this.facts.length - this.results.length; },
+    kinds() {
+      if (!this.summary) return kindCounts(this.results);
+      return FACT_KINDS.filter(([k]) => this.summary.kinds[k]).map(([key, label]) => ({ key, label, n: this.summary.kinds[key] }));
+    },
     unreadFacts() { return store.counters.unread?.fact || {}; },
-    unreadTotal() { return this.results.filter((f) => this.unreadOf(f.id) > 0).length; },
+    unreadTotal() { return Object.values(this.unreadFacts).filter(n => n > 0).length; },
     labelCounts() {
+      if (this.summary) return this.summary.labels;
       const c = {};
       for (const f of this.facts) for (const l of f.labels) c[l] = (c[l] || 0) + 1;
       return c;
@@ -225,7 +239,8 @@ export const FactsView = {
     // Subject tags in use, most used first, written as most facts write them.
     topicOptions() {
       const c = new Map();
-      for (const f of this.results) for (const t of f.topics || []) { const k = t.toLowerCase(); const x = c.get(k) || { topic: t, n: 0 }; x.n += 1; c.set(k, x); }
+      if (this.summary) for (const x of this.summary.topics) c.set(x.topic.toLowerCase(), x);
+      else for (const f of this.results) for (const t of f.topics || []) { const k = t.toLowerCase(); const x = c.get(k) || { topic: t, n: 0 }; x.n += 1; c.set(k, x); }
       if (this.fTopic !== 'all' && !c.has(this.fTopic.toLowerCase())) c.set(this.fTopic.toLowerCase(), { topic: this.fTopic, n: 0 });
       return [...c.values()].sort((a, b) => b.n - a.n || a.topic.localeCompare(b.topic));
     },
@@ -266,6 +281,7 @@ export const FactsView = {
       return { head: 'From AI-written material.', rest: entered };
     },
     counts() {
+      if (this.summary) return this.summary.counts;
       const c = { all: this.results.length };
       for (const f of this.results) c[f.status] = (c[f.status] || 0) + 1;
       return c;
@@ -302,7 +318,7 @@ export const FactsView = {
       if (f.method === 'deduced') return `Deduced${by}: an AI proved it here. Check its proof before relying on it.`;
       return `Extracted${by} from its source, below: check it against the source.`;
     },
-    headTitle() { return this.fact ? texLine(factTitle(this.fact.title, this.fact.statement_html, true)) : ''; },
+    headTitle() { return this.fact ? texLine(factTitle(this.rephrasing?.title || this.fact.title, this.statementHtml, true)) : ''; },
     gridClass() {
       if (this.sidePanel) return 'facts-notation';
       if (this.mode === 'list') return 'cols3';
@@ -310,8 +326,18 @@ export const FactsView = {
     },
   },
   watch: {
-    // The list holds excerpts: the server searches the full statements, and its matches join the local ones.
+    listQuery(value, previous) {
+      clearTimeout(this.listTimer);
+      this.sequence++;
+      this.page = 1;
+      if (this.mode !== 'list' || previous === 'graph') {
+        this.summary = null; this.facts = []; this.edges = []; this.loaded = false; this.listTag = null;
+      }
+      this.listTimer = setTimeout(() => this.loadList(), this.search && this.mode === 'list' ? 250 : 0);
+    },
+    // The explicit graph has local filters and needs matches beyond its excerpts.
     search(q) {
+      if (this.mode !== 'graph') return;
       clearTimeout(this.matchTimer);
       const words = q.trim();
       if (words.length < 3) { this.matchIds = new Set(); return; }
@@ -328,9 +354,9 @@ export const FactsView = {
     tab() { this.refreshOutline(); }, id: { immediate: true, handler() { this.onRoute(); } }, 'query.tab'(t) { if (t) { this.tab = t; if (t === 'trace') this.loadTrace(); } }, 'query.topic': { immediate: true, handler(t) { if (t) { this.fTopic = t; this.showFilters = true; } } } },
   mounted() {
     this.loadList();
-    this.timer = setInterval(() => { if (!this.checkForm && !this.retracting) this.loadList(); }, 30000);
+    this.timer = setInterval(() => { if (!document.hidden && !this.loading && !this.checkForm && !this.retracting) this.loadList(); }, 30000);
   },
-  unmounted() { clearInterval(this.timer); },
+  unmounted() { clearInterval(this.timer); clearTimeout(this.listTimer); clearTimeout(this.matchTimer); this.sequence++; },
   template: `<div :class="gridClass">
   <notation-panel v-if="mode === 'notation'" :pid="pid" :focus="+(query?.notation || 0)" :comment="+(query?.comment || 0)" @mode="setMode"/>
   <consolidation-panel v-if="mode === 'consolidate'" :pid="pid" @mode="setMode"/>
@@ -372,7 +398,7 @@ export const FactsView = {
     <div class="col-tools">
       <div class="search"><icon name="search" :size="15"/><input v-model="search" placeholder="Search label, statement, model…"></div>
       <button v-if="definitionCount" class="link-btn small definitions-link" @click="setMode('notation')"><icon name="book" :size="13"/> {{ definitionCount }} definition{{ definitionCount > 1 ? 's are' : ' is' }} in the project notation</button>
-      <div v-if="kinds.length > 1" class="kind-filter" role="group" aria-label="Filter by mathematical type"><button :class="{on: fKind === 'all'}" :aria-pressed="fKind === 'all'" @click="fKind = 'all'">All <b>{{ results.length }}</b></button><button v-for="k in kinds" :key="k.key" :class="['k-' + k.key, {on: fKind === k.key}]" :aria-pressed="fKind === k.key" @click="fKind = k.key">{{ k.label }} <b>{{ k.n }}</b></button></div>
+      <div v-if="kinds.length > 1" class="kind-filter" role="group" aria-label="Filter by mathematical type"><button :class="{on: fKind === 'all'}" :aria-pressed="fKind === 'all'" @click="fKind = 'all'">All <b>{{ counts.all }}</b></button><button v-for="k in kinds" :key="k.key" :class="['k-' + k.key, {on: fKind === k.key}]" :aria-pressed="fKind === k.key" @click="fKind = k.key">{{ k.label }} <b>{{ k.n }}</b></button></div>
       <div class="filter-bar">
         <button class="btn xs" :class="{on: showFilters}" :aria-expanded="showFilters" @click="showFilters = !showFilters"><icon name="filter" :size="13"/> Filters<b v-if="activeFilters" class="seg-n">{{ activeFilters }}</b></button>
         <button v-if="unreadTotal || fUnread" class="btn xs unread-toggle" :class="{on: fUnread}" :aria-pressed="!!fUnread" :title="fUnread ? 'Show every fact again' : 'Only the facts you have not read since they changed. One you open stays listed until you turn this off.'" @click="toggleUnread"><i class="unread-dot"></i> Unread <b class="seg-n">{{ unreadTotal }}</b></button>
@@ -391,7 +417,13 @@ export const FactsView = {
         <select v-model="fLean" aria-label="Filter by Lean"><option value="all">Any Lean</option><option value="with">With Lean</option><option value="compiled">Compiling</option><option value="relative">Compiling, assuming dependencies</option><option value="none">No Lean</option></select>
       </div>
     </div>
-    <div class="list">
+    <nav v-if="total > 40" class="fact-pages row-gap" aria-label="Fact pages">
+      <button class="btn xs" :disabled="page <= 1 || loading" title="Previous page of matching facts" @click="changePage(-1)">Previous</button>
+      <span class="small" role="status">{{ (page - 1) * 40 + 1 }}–{{ Math.min(page * 40, total) }} of {{ total }}</span>
+      <button class="btn xs" :disabled="page * 40 >= total || loading" title="Next page of matching facts" @click="changePage(1)">Next</button>
+    </nav>
+    <div class="list" ref="factList" :aria-busy="loading">
+      <div v-if="listError" class="empty">{{ listError }} <button class="btn xs" @click="loadList">Retry</button></div>
       <a v-for="f in filtered" :key="f.id" class="li fact-li" :class="['o-' + f.origin, {active: f.id === id, 'is-new': !!unreadOf(f.id)}]" :href="factLink(f.id)">
         <div class="li-top"><span class="li-subject"><math-text :text="texLine(factTitle(f.title, f.statement_text))"/></span><button class="star-btn" :class="{on: f.starred}" :aria-pressed="!!f.starred" :title="f.starred ? 'Remove your star' : 'Star this fact: it matters'" :aria-label="(f.starred ? 'Remove your star from ' : 'Star ') + f.label" @click.prevent.stop="toggleStar(f)"><icon name="star" :size="13"/><b v-if="f.stars">{{ f.stars }}</b></button><unread-badge type="fact" :id="f.id"/></div>
         <div v-if="search.trim() || statementAddsToTitle(f.title, f.statement_text)" class="li-snippet"><math-text :text="f.statement_text"/></div>
@@ -407,7 +439,7 @@ export const FactsView = {
           <span v-if="f.comment_count" title="Comments"><icon name="comment" :size="12"/> {{ f.comment_count }}</span>
         </div>
       </a>
-      <div v-if="loaded && !filtered.length" class="empty">{{ facts.length ? 'No match.' : 'No facts yet. Your AI client adds them with a personal API key from your profile page.' }}</div>
+      <div v-if="loaded && !listError && !filtered.length" class="empty">{{ counts.all || definitionCount ? 'No match.' : 'No facts yet. Your AI client adds them with a personal API key from your profile page.' }}</div>
     </div>
   </section>
 
@@ -525,7 +557,7 @@ export const FactsView = {
                 <ai-action v-if="notationState.tone === 'warn' || notationState.tone === 'bad'" kind="notation" source-type="fact" :source-id="fact.id" label="Rewrite again"/></span>
             </span></span>
           <span class="grow"></span>
-          <div v-if="currentRephrasing && !shownRevision" class="seg small" role="group" aria-label="Notation"><button :class="{on: projectNotation}" :aria-pressed="projectNotation" title="Written again in the notation agreed by the project" @click="setNotation(true)">Project</button><button :class="{on: !projectNotation}" :aria-pressed="!projectNotation" title="The notation of its source, as it was reviewed" @click="setNotation(false)">As written</button></div>
+          <div v-if="currentRephrasing && !shownRevision" class="seg small" role="group" aria-label="Notation"><button :class="{on: projectNotation}" :aria-pressed="projectNotation" title="Read the English version in the project notation" @click="setNotation(true)">Project</button><button :class="{on: !projectNotation}" :aria-pressed="!projectNotation" title="Read the original language and notation, as reviewed" @click="setNotation(false)">As written</button></div>
           <div class="seg small" role="group" aria-label="How the text is shown"><button :class="{on: readable}" :aria-pressed="readable" title="Same content, with headings, lists and formulas typeset in LaTeX" @click="setReadable(true)">Readable</button><button :class="{on: !readable}" :aria-pressed="!readable" title="The text exactly as stored" @click="setReadable(false)">Original</button></div>
         </div>
         <p v-if="cited && !shownRevision" class="fact-note t-info"><icon name="book" :size="13"/><span>Proofs that use this result rely on its source. <template v-if="fact.status === 'accepted'">A member who read the source accepted it.</template><template v-else>Nobody has accepted it yet: read the source, then click <b>Accept</b>. You can also propose a proof below.</template></span></p>
@@ -576,7 +608,7 @@ export const FactsView = {
             <div v-if="r.fact" class="row-gap small"><span class="muted">Stated by</span><a :href="factLink(r.fact.id)" :title="r.fact.label"><fact-badges :f="r.fact" :only="['status']"/> <math-text :text="r.fact.title"/></a><button class="link-btn small" :title="explain('fact.unlink')" @click="clearRef(r)">Unlink</button></div>
             <div v-else-if="r.not_used" class="row-gap small"><span class="muted">Not used as a result: background only.</span><button class="link-btn small" @click="clearRef(r)">Undo</button></div>
             <div v-else class="outside-ref-act">
-              <fact-picker v-model="refPick[r.key]" sm :facts="linkOptions" :exclude="[fact.id]" label="Fact that states it" placeholder="Search the fact that states it" :clearable="false"/>
+              <fact-picker v-model="refPick[r.key]" sm prefer="cited" :exclude="[fact.id]" label="Fact that states it" placeholder="Search the fact that states it" :clearable="false"/>
               <button class="btn sm" :disabled="!refPick[r.key]" :title="explain('fact.link')" @click="linkRef(r)">Link</button>
               <button class="btn sm ghost" :title="explain('fact.notUsed')" @click="linkRef(r, true)">Not used</button>
             </div>
@@ -603,7 +635,7 @@ export const FactsView = {
             <article v-for="p in oldProofs" :key="p.id" class="alt-proof old"><header class="row-gap"><span class="tag">r{{ p.revision_no }}</span><by-line :name="p.author_name" :model="p.author_kind === 'agent' ? p.ai_model : null" :user="p.ai_user_name" :ms="p.ai_generation_ms"/></header><rich-content :html="shown(p.body_html)"/></article></details>
         </section>
         <correction-section v-if="!shownRevision && correction && correctionLast" :c="correction" :chosen="chosenIndexes" @toggle="toggleChosen" @apply="applyCorrection" @undo="undoCorrection" @asproof="correctionAsProof"/>
-        <section class="fact-sec" v-if="content.intuition_html"><h4>Intuition</h4><rich-content :html="shown(content.intuition_html)" :notation="notationMarks" :fact-refs="fact.text_refs"/></section>
+        <section class="fact-sec" v-if="content.intuition_html"><h4>Intuition</h4><rich-content :html="shown(rephrasing?.intuition_html || content.intuition_html)" :notation="notationMarks" :fact-refs="fact.text_refs"/></section>
         <template v-if="!shownRevision">
           <section class="fact-sec" v-if="fact.sources.length"><h4>Sources</h4>
             <div v-for="(x, i) in fact.sources" :key="i" class="fact-source">
@@ -863,13 +895,30 @@ export const FactsView = {
       }
       return keep;
     },
+    changePage(delta) { this.page += delta; this.loadList(); },
     async loadList() {
+      if (this.sidePanel) return;
+      const sequence = ++this.sequence;
+      const kept = this.fUnread ? '&kept=' + [...this.fUnread].join(',') : '';
+      const query = this.mode === 'graph' ? 'compact=1' : `page=${this.page}&limit=40&${this.listQuery}${kept}`;
+      const changedPage = query !== this.lastQuery;
+      this.loading = true;
       try {
-        // A compact list, fetched again only when it changed: large databases stay light to poll.
-        const r = await getIfChanged(`api/projects/${this.pid}/facts?compact=1`, this.listTag);
-        if (r.changed) { this.facts = expandFacts(r.data); this.edges = r.data.edges; this.listTag = r.etag; }
-        this.loaded = true;
-      } catch (e) { /* polling */ }
+        const r = await getIfChanged(`api/projects/${this.pid}/facts?${query}`, changedPage ? null : this.listTag);
+        if (sequence !== this.sequence) return;
+        if (r.changed) {
+          this.facts = expandFacts(r.data); this.edges = r.data.edges || []; this.listTag = r.etag;
+          this.summary = r.data.summary || null; this.total = r.data.total || 0; this.page = r.data.page || 1;
+          this.lastQuery = query;
+          if (changedPage && this.$refs.factList) this.$refs.factList.scrollTop = 0;
+        }
+        this.listError = null; this.loaded = true;
+      } catch (e) {
+        if (sequence === this.sequence) {
+          this.listError = e.message;
+          if (changedPage) { this.facts = []; this.total = 0; this.listTag = null; }
+        }
+      } finally { if (sequence === this.sequence) this.loading = false; }
     },
     onRoute() {
       this.activeThread = this.query?.comment ? +this.query.comment : null;
@@ -895,13 +944,14 @@ export const FactsView = {
       const mine = f.reviews.find((v) => v.reviewer_id === this.me && v.reviewer_kind === 'human' && v.revision_no === f.current_revision);
       this.reviewVerdict = mine?.verdict || 'correct';
       this.reviewStatement = mine?.statement_verdict || (mine?.verdict === 'incorrect' ? 'false' : 'unsure');
+      if (this.fUnread && this.unreadOf(f.id)) this.fUnread.add(f.id);
       markRead('fact', f.id, f.last_activity_id);
       if (this.query?.proof) { this.tab = 'content'; this.$nextTick(() => this.$el.querySelector?.(`[data-proof="${+this.query.proof}"]`)?.scrollIntoView({ block: 'center' })); }
       if (this.tab === 'trace') this.loadTrace();
     },
     clearFilters() { this.fStatus = this.fOrigin = this.fLabel = this.fLean = this.fStar = this.fTopic = this.fBasis = this.fVerify = 'all'; this.fUnread = null; },
     // The facts unread when the filter is turned on stay listed while it is on, even once opened (and so read).
-    toggleUnread() { this.fUnread = this.fUnread ? null : new Set(this.results.filter((f) => this.unreadOf(f.id) > 0).map((f) => f.id)); },
+    toggleUnread() { this.fUnread = this.fUnread ? null : new Set(); },
     async saveTopics() {
       const topics = parseTopics(this.topicDraft);
       const r = await attempt(() => api.post(`api/facts/${this.fact.id}/topics`, { topics }), 'Tags saved');
@@ -910,6 +960,7 @@ export const FactsView = {
       this.topicDraft = null;
       const row = this.facts.find((f) => f.id === this.fact.id);
       if (row) row.topics = r.topics;
+      await this.loadList();
     },
     async toggleStar(f) {
       const on = !f.starred;
@@ -917,6 +968,7 @@ export const FactsView = {
       if (!r) return;
       for (const x of [this.facts.find((y) => y.id === f.id), this.fact?.id === f.id ? this.fact : null]) if (x) { x.starred = r.starred; x.stars = r.stars; }
       if (this.fact?.id === f.id) this.loadFact();
+      await this.loadList();
     },
     refreshOutline() {
       this.$nextTick(() => {

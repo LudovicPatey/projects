@@ -145,6 +145,7 @@ h1 { font-size: 24px; } h2 { font-size: 16px; } h3 { font-size: 15px; } h4 { fon
 .cols3 { display: grid; grid-template-columns: 330px minmax(0, 1fr) 340px; height: var(--app-h); }
 .col { display: flex; flex-direction: column; min-height: 0; min-width: 0; border-right: 1px solid var(--line); background: var(--panel); position: relative; }
 .col-list { background: var(--panel-2); }
+.fact-pages { padding: 6px 12px; justify-content: space-between; font-variant-numeric: tabular-nums; }
 .col-comments { background: var(--panel-2); border-right: 0; }
 .col-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 14px 16px; min-height: 58px; border-bottom: 1px solid var(--line); }
 .col-tools { padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; border-bottom: 1px solid var(--line); }

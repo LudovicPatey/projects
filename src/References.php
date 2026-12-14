@@ -51,6 +51,16 @@ final class References
         $limit = $only ? 25 : self::PER_TYPE;
         $out = [];
         foreach ($only ? [$only] : self::TYPES as $type) {
+            if ($type === 'fact') {
+                // Search the whole project, even when the match is older than the most recent 400 objects.
+                $page = FactBrowse::page($pid, FactController::listVersion($pid), ['limit' => (string)$limit, 'picker' => 'reference', 'q' => $query]);
+                foreach ($page['facts'] as $f) {
+                    $id = (int)$f['id'];
+                    $out[] = self::publicItem(self::item('fact', $id, $f['label'], $f['title'], ucfirst($f['display_kind']), $f['status'],
+                        $f['statement_text'], null, $f['ai_model'], $f['updated_at'], ['view' => 'facts', 'id' => $id]));
+                }
+                continue;
+            }
             $n = 0;
             foreach (self::load($pid, $uid, $type, self::allIds($pid, $type)) as $item) {
                 $hay = SearchController::fold(implode(' ', [$item['label'], $item['title'], $item['subtitle'], $item['text'] ?? '']));
@@ -174,11 +184,15 @@ final class References
                 }
                 break;
             case 'fact':
-                $graph = array_column(FactController::graph($pid)['facts'], null, 'id');
-                foreach ($ids as $id) {
-                    if (!isset($graph[$id])) continue;
-                    $f = $graph[$id];
-                    $out[$id] = self::item($type, $id, $f['label'], $f['title'], ucfirst($f['display_kind']), $f['status'], (string)$f['statement_text'], null, $f['ai_model'], $f['updated_at'] ?? null, ['view' => 'facts', 'id' => $id]);
+                FactBrowse::summary($pid, FactController::listVersion($pid));
+                foreach ($q("SELECT f.id, f.label, COALESCE(x.title,f.title) AS title, b.display_kind, b.status, f.ai_model, f.updated_at,
+                    COALESCE(x.statement_html,r.statement_html) AS statement_html FROM facts f
+                    JOIN fact_browse b ON b.project_id = f.project_id AND b.fact_id = f.id
+                    JOIN fact_revisions r ON r.fact_id = f.id AND r.revision_no = f.current_revision
+                    LEFT JOIN fact_rephrasings x ON x.id = b.rewrite_id AND x.fact_id = f.id AND x.revision_no = f.current_revision AND COALESCE(x.check_verdict,'') <> 'unfaithful'
+                    WHERE f.project_id = ? AND f.deleted_at IS NULL AND f.id IN $in ORDER BY f.id DESC") as $f) {
+                    $id = (int)$f['id'];
+                    $out[$id] = self::item($type, $id, $f['label'], $f['title'], ucfirst($f['display_kind']), $f['status'], Sanitizer::toText($f['statement_html']), null, $f['ai_model'], $f['updated_at'], ['view' => 'facts', 'id' => $id]);
                 }
                 break;
             case 'review':

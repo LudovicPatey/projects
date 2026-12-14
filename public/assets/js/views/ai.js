@@ -1,4 +1,4 @@
-import { api, expandFacts } from '../api.js';
+import { api } from '../api.js';
 import { store, link, attempt, refreshCounters, toast } from '../store.js';
 import { timeAgo, fullDate } from '../util.js';
 import { texToUnicode } from '../bare-tex.js';
@@ -25,7 +25,7 @@ export const AiView = {
   components: { Pill, Kpi, StackBar, AiClientCard, RunProgress },
   props: { pid: Number, id: Number, query: Object },
   data() {
-    return { d: null, filter: 'all', period: 'd7', draft: { kind: 'bib', prompt: '', document: '', fact: '' }, documents: [], references: [], conversations: [], facts: [], busy: false, timer: null, bibData: null, openGroups: {} };
+    return { d: null, filter: 'all', period: 'd7', draft: { kind: 'bib', prompt: '', document: '', fact: '' }, documents: [], references: [], conversations: [], busy: false, timer: null, bibData: null, openGroups: {} };
   },
   computed: {
     /** The person's AI requests of the last 24 hours, against the limit. */
@@ -50,9 +50,8 @@ export const AiView = {
   created() { this.kinds = AI_KINDS; this.periods = CLIENT_PERIODS; this.statuses = TASK_STATUS; this.segments = TASK_SEGMENTS; },
   async mounted() {
     await this.load();
-    const [docs, bib, facts, convs] = await Promise.all([attempt(() => api.get(`api/projects/${this.pid}/documents`)), attempt(() => api.get(`api/projects/${this.pid}/bib`)), attempt(() => api.get(`api/projects/${this.pid}/facts?compact=1`)), attempt(() => api.get(`api/projects/${this.pid}/conversations`))]);
+    const [docs, bib, convs] = await Promise.all([attempt(() => api.get(`api/projects/${this.pid}/documents`)), attempt(() => api.get(`api/projects/${this.pid}/bib`)), attempt(() => api.get(`api/projects/${this.pid}/conversations`))]);
     this.conversations = convs?.conversations || [];
-    this.facts = expandFacts(facts).filter((f) => !f.retracted_at);
     this.references = (bib?.entries || []).filter((e) => e.has_pdf);
     this.bibData = bib?.progress || null;
     this.documents = docs?.documents || (Array.isArray(docs) ? docs : []);
@@ -213,7 +212,7 @@ export const AiView = {
             <p class="ai-hint">{{ kinds[draft.kind].hint }}</p>
             <label v-if="draft.kind === 'extract'" class="field"><span>File, reference or conversation</span><select v-model="draft.document"><option value="">Choose…</option><optgroup v-if="documents.length" label="Files"><option v-for="f in documents" :key="f.id" :value="f.id">{{ plainTitle(f.title) }}</option></optgroup><optgroup v-if="references.length" label="References with a PDF"><option v-for="b in references" :key="b.id" :value="'bib:' + b.id">{{ plainTitle(b.title) }}</option></optgroup><optgroup v-if="conversations.length" label="Your conversations"><option v-for="c in conversations" :key="c.id" :value="'conv:' + c.id">{{ plainTitle(c.subject) }}{{ c.private ? ' (private)' : '' }}</option></optgroup></select></label>
             <button v-if="draft.kind === 'extract' && bib.toQueue" class="btn block" :title="explain('bib.extract')" @click="extractAll"><icon name="sparkles" :size="14"/> Extract all {{ bib.toQueue }} remaining reference PDFs</button>
-            <div v-if="kinds[draft.kind].needs === 'fact'" class="field"><span>Fact</span><fact-picker v-model="draft.fact" :facts="facts" label="Fact" effect="The AI works on this fact only; the request changes nothing until an AI client runs it."/></div>
+            <div v-if="kinds[draft.kind].needs === 'fact'" class="field"><span>Fact</span><fact-picker v-model="draft.fact" label="Fact" effect="The AI works on this fact only; the request changes nothing until an AI client runs it."/></div>
             <label class="field"><span>{{ draft.kind === 'ask' ? 'Your question' : 'Instructions (optional)' }}</span><textarea v-model="draft.prompt" rows="3" maxlength="4000" :placeholder="draft.kind === 'bib' ? 'For example: work on sunflower bounds since 2019' : ''"></textarea></label>
             <div v-if="usage" class="usage-meter" :class="'t-' + usage.tone" role="group" aria-label="Your AI requests" :title="usage.text + ' Work the platform queues on its own, such as sweeps and extractions of uploaded files, does not count.'">
               <div class="usage-top"><span>Your AI requests</span><b>{{ usage.used }} / {{ usage.limit }}</b></div>

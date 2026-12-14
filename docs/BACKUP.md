@@ -4,6 +4,8 @@ A backup is one `.zip` archive containing **all platform data**: every applicati
 conversations with who can read them (`visibility`: chosen people, or the whole project), the work each cited result comes from, as people named it (`fact_cited_works`), the live chat (`chat_messages`: the project room and direct chats between two members, removed messages included; `chat_reads`: what each person has read), comments, facts, reviews, other proofs of facts and their reviews, repairs of proofs, corrections of statements and the facts they superseded, variants of facts asked by members (`fact_supersessions.relation`), the project notation and facts rewritten in it, consolidation proposals and subject tags of facts, links from proofs to the cited results they use, AI source checks of cited results, native prover campaigns with their rounds and notes, audit keys (hashes only), questions, strategies, requests to join public projects with their motivation, feedback reports, API key hashes, read state…) and every uploaded file.
 Each table and file is checked by SHA-256, and each new archive is fully verified before it is kept.
 
+Original titles and revisions remain in `facts` and `fact_revisions`. English titles and intuition are stored alongside the rewritten statement and proof in `fact_rephrasings`. Keep these tables together when restoring. The server can rebuild `fact_browse` and `fact_browse_state` from project data. Clear both together if rebuilding manually.
+
 An archive does **not** contain `config/config.php`, which holds your database password and ORCID secret.
 Keep a copy of that file in a password manager.
 
