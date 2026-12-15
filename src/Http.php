@@ -97,8 +97,19 @@ final class Response
         http_response_code($status);
         header('Content-Type: application/json; charset=utf-8');
         header('Cache-Control: no-store');
+        self::timing();
         echo json_encode($data, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
         exit;
+    }
+
+    /** In development, how many statements an answer took and how long, and what it computed: tests keep each page's work bounded. */
+    public static function timing(): void
+    {
+        if (!Config::isDev() || headers_sent()) return;
+        $total = isset($_SERVER['REQUEST_TIME_FLOAT']) ? (microtime(true) - (float)$_SERVER['REQUEST_TIME_FLOAT']) * 1000 : 0;
+        // And what it computed from the whole project rather than read from the cache (ProjectCache), such as "graph rank".
+        $computed = implode(' ', array_keys(ProjectCache::$computed));
+        header(sprintf('Server-Timing: db;desc="%d queries";dur=%.1f, total;dur=%.1f, computed;desc="%s"', Db::$queries, Db::$queryMs, $total, $computed));
     }
 
     public static function redirect(string $url): never

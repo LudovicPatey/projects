@@ -6,7 +6,7 @@ The database computes `ai_tasks.result_fact_count` from `result_json` and indexe
 
 Each table and file is checked by SHA-256, and each new archive is fully verified before it is kept.
 
-Original titles and revisions remain in `facts` and `fact_revisions`. English titles and intuition are stored alongside the rewritten statement and proof in `fact_rephrasings`. Keep these tables together when restoring. The server can rebuild `fact_browse` and `fact_browse_state` from project data. Clear both together if rebuilding manually.
+Original titles and revisions remain in `facts` and `fact_revisions`. English titles and intuition are stored alongside the rewritten statement and proof in `fact_rephrasings`. Keep these tables together when restoring. The server can rebuild `fact_browse` and `fact_browse_state` from project data. Clear both together if rebuilding manually. The files of `cache/` in the storage folder are derived the same way and are not backed up: the server computes them again when they are missing.
 
 An archive does **not** contain `config/config.php`, which holds your database password and ORCID secret.
 Keep a copy of that file in a password manager.

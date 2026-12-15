@@ -73,7 +73,15 @@ final class Verification
      */
     public static function rank(int $pid, ?array $graph = null): array
     {
-        $byId = array_column(($graph ?? FactController::graph($pid))['facts'], null, 'id');
+        // On the project's graph, kept between requests (ProjectCache). A part of it, such as what one member may see, is ranked anew.
+        $project = FactController::graph($pid);
+        if ($graph === null || $graph === $project) return ProjectCache::get($pid, 'rank', fn() => self::computeRank($pid, $project));
+        return self::computeRank($pid, $graph);
+    }
+
+    private static function computeRank(int $pid, array $graph): array
+    {
+        $byId = array_column($graph['facts'], null, 'id');
         // Walk one closure at a time. Keeping every ancestor set alive used quadratic memory on long
         // chains. A shared ancestor counts once per result even when a proof reaches it along several paths.
         $below = static function (int $id) use ($byId): \Generator {

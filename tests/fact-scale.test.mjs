@@ -70,7 +70,7 @@ test('one fact detail does not issue one notation query per historical rewrite',
   fs.writeFileSync(app.dir + '/queries', '');
   assert.equal((await get('/api/facts/' + ids[0])).status, 200);
   assert.ok(queries().filter(q => q.includes('SELECT id, symbol_key, meaning_html, status FROM notations')).length <= 2);
-  assert.equal(queries().filter(q => q.includes('AS revision_author')).length, 1);
+  assert.ok(queries().filter(q => q.includes('AS revision_author')).length <= 1, 'the graph is built at most once, or read from the cache');
 });
 function claim(id, kinds) { return post(key, '/api/ai/tasks/claim', { client_name:'Test', ai_model:'claude-opus-5-5', project_id:id, kinds, features:['procedures','notation'], capabilities:[] }); }
 function answer(t, answer) { return post(key, `/api/ai/tasks/${t.id}/answer`, {lease:t.lease, ai_model:'claude-opus-5-5', answer}); }

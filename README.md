@@ -44,6 +44,8 @@ Visitors who are not signed in see a public front page presenting these features
 
 The website checks the session while loading the interface. Project tabs load their own JavaScript on demand, and the full help text loads on search or when opening Help. Concurrent identical reads share a request until it finishes or a write starts. Project cards use batched counts and unread checks.
 
+What pages derive from a whole project (the fact graph, the order in which proofs wait for a check, the notation each fact is written in, the symbols several facts define) is computed once and kept in `storage/cache/` until something it reads changes: a review, a new or deleted fact, a change of notation. When a fact's text changes, only that fact's text is read again: what each fact's statement and proof contribute is kept per revision. The application page lists every module the interface needs at start, so that the browser fetches them together. In development, each API answer carries a `Server-Timing` header with its number of queries, their time, and what it computed instead of reading it from the cache.
+
 The desktop client shows local controls while it checks sign-in, subscription usage and project queues in parallel. Home fetches one compact project list. The proof selector fetches only question titles, their hierarchy and status, and pending request labels. Older platforms still work through the original endpoints. Display snapshots never authorize a task.
 
 The left vertical menu (Overview · Questions · Mail · Facts · Files · Biblio · People · Help · Feedback · Alerts) switches between these modes, like a webmail client.
@@ -437,6 +439,7 @@ src/                 PHP classes (Db, Auth, Orcid, Storage, Sanitizer, Reference
 sql/schema.mysql.sql database schema (also auto-converted for SQLite)
 config/              config.example.php → config.php
 storage/blobs/       uploaded files (content-addressed, outside the web root)
+storage/cache/       what pages derive from a whole project, kept between requests (src/ProjectCache.php; safe to delete)
 bin/install.php      creates the tables (re-run it after an update: it also applies schema upgrades)
 docs/AGENT_API.md    API for AI agents
 examples/            example agent (Python, Claude)

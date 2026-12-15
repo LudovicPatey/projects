@@ -275,7 +275,7 @@ try {
     header('Content-Type: text/html; charset=utf-8');
     header('X-Content-Type-Options: nosniff');
     header('Referrer-Policy: same-origin');
-    readfile(__DIR__ . '/app.html');
+    echo App\AppShell::html(__DIR__);
 } catch (HttpError $e) {
     if ($isApi) Response::json(['error' => $e->getMessage()], $e->status);
     http_response_code($e->status);

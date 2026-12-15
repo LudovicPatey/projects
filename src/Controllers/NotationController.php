@@ -263,18 +263,15 @@ final class NotationController
     public static function factHashes(int $pid): array
     {
         if ((self::$factHashCache[$pid]['epoch'] ?? null) === Db::$notationEpoch) return self::$factHashCache[$pid]['hashes'];
+        $out = \App\ProjectCache::get($pid, 'fact-hashes', fn() => self::computeFactHashes($pid));
+        self::$factHashCache[$pid] = ['epoch' => Db::$notationEpoch, 'hashes' => $out];
+        return $out;
+    }
+
+    /** Reads the text of every fact: kept between requests (ProjectCache). */
+    private static function computeFactHashes(int $pid): array
+    {
         $entries = Db::all("SELECT id, symbol, symbol_key, meaning_html, status, variants_json FROM notations WHERE project_id = ? AND status IN ('agreed', 'local') ORDER BY id", [$pid]);
-        $texts = []; $translate = [];
-        foreach (Db::run('SELECT f.id, f.title, r.statement_html, r.proof_html, r.intuition_html, r.glossary_json FROM facts f JOIN fact_revisions r ON r.fact_id = f.id AND r.revision_no = f.current_revision
-                          WHERE f.project_id = ? AND f.deleted_at IS NULL', [$pid]) as $f) {
-            $g = json_decode((string)$f['glossary_json'], true) ?: [];
-            $fid = (int)$f['id'];
-            $prose = Sanitizer::toText($f['statement_html'] . ' ' . $f['proof_html'] . ' ' . $f['intuition_html']);
-            if (self::translationNeeded($f['title'] . ' ' . $prose . ' ' . json_encode(array_values($g), JSON_UNESCAPED_UNICODE))) {
-                $translate[$fid] = (string)$f['title']; // a consolidation can retitle a fact without a new revision
-            }
-            $texts[$fid] = !$entries ? '' : self::tokenText(html_entity_decode(strip_tags((string)$f['statement_html'] . ' ' . (string)$f['proof_html']), ENT_QUOTES | ENT_HTML5) . ' ' . implode(' ', array_keys($g)) . ' ' . implode(' ', array_map('strval', array_values($g))));
-        }
         // How many facts each token occurs in, to pick the rarest token of each spelling.
         $df = [];
         $spellings = [];
@@ -291,7 +288,8 @@ final class NotationController
                 $spellings[(int)$n['id']][] = [$t]; $df[$t] ??= null;
             }
         }
-        foreach (array_keys($df) as $t) { $c = 0; foreach ($texts as $x) if (str_contains($x, $t)) $c++; $df[$t] = $c; }
+        $facts = self::factTokens($pid, array_keys($df));
+        foreach (array_keys($df) as $t) { $c = 0; foreach ($facts as $x) if (isset($x['tokens'][$t])) $c++; $df[$t] = $c; }
         // Pick each spelling's rarest token once, not once per fact.
         $keys = [];
         foreach ($spellings as $id => $groups) foreach ($groups as $tokens) {
@@ -299,18 +297,42 @@ final class NotationController
             if ($df[$tokens[0]] > 0) $keys[$id][] = $tokens[0];
         }
         $out = [];
-        foreach ($texts as $fid => $x) {
+        foreach ($facts as $fid => $x) {
             // Different fingerprint from pre-translation rewrites, including previously "unchanged" facts.
-            $uses = isset($translate[$fid]) ? ['english-v1', $translate[$fid]] : [];
+            $uses = $x['translate'] !== null ? ['english-v1', $x['translate']] : [];
             foreach ($entries as $n) {
                 foreach ($keys[(int)$n['id']] ?? [] as $token) {
-                    if (str_contains($x, $token)) { $uses[] = [(int)$n['id'], $n['symbol_key'], $n['meaning_html'], $n['status'] === 'local' ? 'local' : '']; break; }
+                    if (isset($x['tokens'][$token])) { $uses[] = [(int)$n['id'], $n['symbol_key'], $n['meaning_html'], $n['status'] === 'local' ? 'local' : '']; break; }
                 }
             }
             $out[$fid] = $uses ? sha1(json_encode($uses)) : self::EMPTY;
         }
-        self::$factHashCache[$pid] = ['epoch' => Db::$notationEpoch, 'hashes' => $out];
         return $out;
+    }
+
+    /**
+     * For each fact of the project, which of these tokens its text holds, and its title when it needs a translation: what factHashes
+     * reads of a fact's text, read again only for the facts that changed (ProjectCache::perFact). Other tokens, after a change of the
+     * notation, read every fact again. @return array<int, array{tokens: array<string, true>, translate: ?string}>
+     */
+    private static function factTokens(int $pid, array $universe): array
+    {
+        return \App\ProjectCache::perFact($pid, 'fact-tokens', sha1(json_encode($universe)), function (array $ids) use ($universe) {
+            [$in, $args] = Db::in($ids);
+            $out = [];
+            foreach (Db::run("SELECT f.id, f.title, r.statement_html, r.proof_html, r.intuition_html, r.glossary_json FROM facts f JOIN fact_revisions r ON r.fact_id = f.id AND r.revision_no = f.current_revision
+                              WHERE f.id IN $in", $args) as $f) {
+                $g = json_decode((string)$f['glossary_json'], true) ?: [];
+                $prose = Sanitizer::toText($f['statement_html'] . ' ' . $f['proof_html'] . ' ' . $f['intuition_html']);
+                // A consolidation can retitle a fact without a new revision.
+                $translate = self::translationNeeded($f['title'] . ' ' . $prose . ' ' . json_encode(array_values($g), JSON_UNESCAPED_UNICODE)) ? (string)$f['title'] : null;
+                $text = !$universe ? '' : self::tokenText(html_entity_decode(strip_tags((string)$f['statement_html'] . ' ' . (string)$f['proof_html']), ENT_QUOTES | ENT_HTML5) . ' ' . implode(' ', array_keys($g)) . ' ' . implode(' ', array_map('strval', array_values($g))));
+                $tokens = [];
+                foreach ($universe as $t) if (str_contains($text, (string)$t)) $tokens[$t] = true;
+                $out[(int)$f['id']] = ['tokens' => $tokens, 'translate' => $translate];
+            }
+            return $out;
+        });
     }
 
     /** The fingerprint of the notation one fact is written in. */
@@ -576,6 +598,12 @@ final class NotationController
      */
     public static function shared(int $pid, int $min = 2, int $limit = 100): array
     {
+        // The list is sorted whole, then cut: every limit is the start of one list, kept between requests (ProjectCache).
+        return array_slice(\App\ProjectCache::get($pid, 'notation-shared', fn() => self::computeShared($pid, $min), "min$min"), 0, $limit);
+    }
+
+    private static function computeShared(int $pid, int $min): array
+    {
         $local = [];
         foreach (Db::all('SELECT f.id, r.glossary_json FROM facts f JOIN fact_revisions r ON r.fact_id = f.id AND r.revision_no = f.current_revision
                           WHERE f.project_id = ? AND f.deleted_at IS NULL AND f.retracted_at IS NULL', [$pid]) as $f) {
@@ -643,7 +671,7 @@ final class NotationController
                 'classes' => $groups, 'unclassified' => $unread];
         }
         usort($out, fn($a, $b) => [$b['entry'] === null, $b['facts']] <=> [$a['entry'] === null, $a['facts']]);
-        return array_slice($out, 0, $limit);
+        return $out;
     }
 
     /** Each entry with the term it names, for linking a symbol in words to the entries of the same term. */

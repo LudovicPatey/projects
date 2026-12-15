@@ -22,10 +22,13 @@ ${code}`, CLIENT], { encoding: 'utf8', env: { ...process.env, HOME: home, OQ_CON
   return JSON.parse(r.stdout.trim().split('\n').pop());
 };
 const FABLE = "You've hit your Fable limit · resets Dec 15 at 3am (Europe/Paris). Switch to another model.";
+// The same message with a reset three days ahead: the hold test runs on any day (on 15 December, "Dec 15 at 3am" had passed).
+const AHEAD = new Date(Date.now() + 3 * 86400e3);
+const SOON = `You've hit your Fable limit · resets ${AHEAD.toLocaleString('en-US', { month: 'short' })} ${AHEAD.getDate()} at 3am (Europe/Paris).`;
 
 test('a limit of one Claude model holds that family only, until the date it gives', () => {
   const [msg, family, until, holds, models, claudeDay] = python(`try:
-    oq.check_limit_text(${JSON.stringify(FABLE)}, "claude")
+    oq.check_limit_text(${JSON.stringify(SOON)}, "claude")
 except oq.LimitReached as e:
     oq.hold_limit(e, "claude")
     d = oq.Ledger().read()
@@ -33,7 +36,7 @@ except oq.LimitReached as e:
     print(json.dumps([str(e), e.family, [reset.tm_mon, reset.tm_mday, reset.tm_hour], d["holds"], sorted(d["model_holds"]), oq.day_for(d, "claude")["blocked_until"]]))`);
   assert.equal(msg, 'Claude reports that its Fable limit is reached: its other models keep working.');
   assert.equal(family, 'fable');
-  assert.deepEqual(until, [12, 15, 3], 'held until 15 December, 3am');
+  assert.deepEqual(until, [AHEAD.getMonth() + 1, AHEAD.getDate(), 3], 'held until the date given, 3am');
   assert.deepEqual(holds, {}, 'Claude itself is not held');
   assert.deepEqual(models, ['claude:fable']);
   assert.equal(claudeDay, 0, 'Claude\'s other work is allowed');

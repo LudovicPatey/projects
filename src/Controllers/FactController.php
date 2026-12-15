@@ -160,18 +160,32 @@ final class FactController
         Response::json(['id' => (int)$f['id'], 'stars' => $n, 'starred' => $r->method !== 'DELETE']);
     }
 
-    /** @return array{facts:list<array>, edges:list<array{0:int,1:int}>} edges are [fact, depends_on] */
+    /**
+     * @return array{facts:list<array>, edges:list<array{0:int,1:int}>} edges are [fact, depends_on]. Kept between requests until
+     * something it reads changes (ProjectCache).
+     */
     public static function graph(int $pid): array
     {
-        $facts = Db::run(
+        return \App\ProjectCache::get($pid, 'graph', fn() => self::buildGraph($pid));
+    }
+
+    private static function buildGraph(int $pid): array
+    {
+        // The texts are most of a project (24 MB for 5,000 facts): what the graph takes from them is kept for each fact, and read again
+        // only for the facts that changed since (ProjectCache::perFact).
+        $texts = \App\ProjectCache::perFact($pid, 'graph-texts', 'v1', [self::class, 'graphTexts']);
+        $facts = Db::all(
             "SELECT f.id, f.label, f.kind, f.title, f.origin, f.proof_origin, f.labels_json, f.method, f.tool, f.external_id, f.ai_model, f.current_revision, f.retracted_at, f.created_by, f.topics_json, f.highlight_at,
-                    f.created_at, f.updated_at, u.name AS author, u.kind AS author_kind, r.statement_html, r.proof_html, r.external_refs_json, r.author_id AS revision_author,
+                    f.created_at, f.updated_at, u.name AS author, u.kind AS author_kind, r.external_refs_json, r.author_id AS revision_author,
                     r.ai_user_id, r.ai_generation_ms, au.name AS ai_user_name,
                     (SELECT COUNT(*) FROM comments c WHERE c.target_type = 'fact' AND c.target_id = f.id) AS comment_count
              FROM facts f JOIN users u ON u.id = f.created_by
              JOIN fact_revisions r ON r.fact_id = f.id AND r.revision_no = f.current_revision
              LEFT JOIN users au ON au.id = r.ai_user_id
              WHERE f.project_id = ? AND f.deleted_at IS NULL ORDER BY f.id", [$pid]);
+        // A fact added meanwhile.
+        $missing = array_values(array_diff(array_map('intval', array_column($facts, 'id')), array_keys($texts)));
+        if ($missing) $texts += self::graphTexts($missing);
         $edges = array_map(fn($e) => [(int)$e['fact_id'], (int)$e['depends_on_id']], Db::all(
             'SELECT d.fact_id, d.depends_on_id FROM fact_deps d
              JOIN facts a ON a.id = d.fact_id JOIN facts b ON b.id = d.depends_on_id
@@ -247,17 +261,18 @@ final class FactController
             foreach ($proofs[$id] ?? [] as $p) $levels[] = \App\Verification::level($p['ai_model'] ?? null, $p['reviews']);
             usort($levels, fn($a, $b) => array_search($b[0], \App\Verification::LEVELS, true) <=> array_search($a[0], \App\Verification::LEVELS, true));
             [$f['check_level'], $f['checked_by']] = [$levels[0][0], array_values(array_unique(array_merge(...array_map(fn($l) => $l[1], $levels))))];
-            $f['statement_text'] = Sanitizer::toText($f['statement_html']);
+            [$f['statement_text'], $hasProof, $bibRefs] = $texts[$id];
             $f['display_kind'] = FactKind::of((string)$f['kind'], $f['tool'], $f['statement_text']);
             // A definition is a convention, not a claim: it belongs to the project notation, and nothing in it needs a check.
-            $f['basis'] = FactBasis::of($f['display_kind'], $f['labels'], trim((string)$f['proof_html']) !== '' || !empty($proofs[$id]));
+            $f['basis'] = FactBasis::of($f['display_kind'], $f['labels'], $hasProof || !empty($proofs[$id]));
             if ($f['basis'] === 'cited') $f['status'] = FactBasis::citedStatus($f['retracted_at'], $reviews[$id] ?? [], $checks[$id] ?? [], $f['ai_model']);
             $f['source_verdict'] = $f['basis'] === 'cited' ? FactBasis::sourceVerdict($checks[$id] ?? [], $f['ai_model']) : null;
             if ($f['display_kind'] === 'definition' && !in_array($f['status'], ['retracted', 'disputed'], true)) $f['status'] = 'definition';
             // A conjecture is open by definition: it is shown as one, never as a result waiting for a check, and nothing builds on it.
             if ($f['display_kind'] === 'conjecture' && !in_array($f['status'], ['retracted', 'disputed'], true)) $f['status'] = 'conjecture';
-            $f['outside_refs'] = $f['basis'] === 'proved' ? FactBasis::outsideRefs($f['proof_html'], $f['external_refs_json']) : [];
-            unset($f['statement_html'], $f['proof_html'], $f['external_refs_json']);
+            // The mentions of the bibliography in the proof, then its other references (FactBasis::outsideRefs, in two parts).
+            $f['outside_refs'] = $f['basis'] === 'proved' ? array_merge($bibRefs, FactBasis::outsideRefs(null, $f['external_refs_json'])) : [];
+            unset($f['external_refs_json']);
             $f['deps'] = [];
             $f['dependents'] = [];
             $f['chain'] = 'ok';
@@ -278,6 +293,22 @@ final class FactController
         self::mark($byId, fn($f) => $f['status'] === 'proof_disputed', 'unproved');
         self::mark($byId, fn($f) => in_array($f['status'], ['disputed', 'retracted'], true), 'broken');
         return ['facts' => array_values($byId), 'edges' => $edges];
+    }
+
+    /**
+     * What the graph takes from the texts of these facts' current revisions: the statement as text, whether there is a proof, and the
+     * bibliography entries the proof mentions. @param list<int> $ids @return array<int, array{0: string, 1: bool, 2: list<array>}>
+     */
+    public static function graphTexts(array $ids): array
+    {
+        $out = [];
+        foreach (array_chunk($ids, 200) as $chunk) {
+            [$in, $args] = Db::in($chunk);
+            foreach (Db::run("SELECT f.id, r.statement_html, r.proof_html FROM facts f JOIN fact_revisions r ON r.fact_id = f.id AND r.revision_no = f.current_revision WHERE f.id IN $in", $args) as $r) {
+                $out[(int)$r['id']] = [Sanitizer::toText($r['statement_html']), trim((string)$r['proof_html']) !== '', FactBasis::outsideRefs($r['proof_html'], null)];
+            }
+        }
+        return $out;
     }
 
     /**

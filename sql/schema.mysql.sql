@@ -324,6 +324,8 @@ CREATE TABLE IF NOT EXISTS fact_browse (
   rewrite_id INT UNSIGNED NULL,
   extra_json MEDIUMTEXT NOT NULL,
   PRIMARY KEY (project_id, fact_id),
+  KEY idx_browse_status (project_id, status),
+  KEY idx_browse_score (project_id, score),
   FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 

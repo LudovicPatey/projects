@@ -10,6 +10,9 @@ final class Db
     private static ?PDO $pdo = null;
     // Invalidate request-local notation fingerprints when their inputs change, including in a batch.
     public static int $notationEpoch = 0;
+    /** Statements run and the time they took in this request: sent in a Server-Timing header in development, and read by tests. */
+    public static int $queries = 0;
+    public static float $queryMs = 0.0;
 
     public static function pdo(): PDO
     {
@@ -47,8 +50,11 @@ final class Db
                 $keep = ['update', $m[1], null, $st->fetchAll(), self::setColumns($m[2])];
             } catch (\Throwable) { $keep = null; }
         }
+        $t = hrtime(true);
         $st = self::pdo()->prepare($sql);
         $st->execute($params);
+        self::$queries++;
+        self::$queryMs += (hrtime(true) - $t) / 1e6;
         if (preg_match('/^\s*(?:INSERT INTO|UPDATE|DELETE FROM)\s+(?:notations|facts|fact_revisions)\b/i', $sql)) self::$notationEpoch++;
         if ($keep && $keep[3]) {
             if ($keep[0] === 'delete') Journal::deleted($keep[1], $keep[3]);
@@ -126,6 +132,7 @@ final class Db
             } catch (\Throwable $e) {
                 self::$notationEpoch++;
                 $pdo->exec("ROLLBACK TO SAVEPOINT $sp");
+                ProjectCache::forget();
                 $pdo->exec("RELEASE SAVEPOINT $sp");
                 throw $e;
             } finally {
@@ -140,6 +147,7 @@ final class Db
         } catch (\Throwable $e) {
             self::$notationEpoch++;
             $pdo->rollBack();
+            ProjectCache::forget(); // values read in it may hold the rows taken back
             throw $e;
         }
     }
@@ -304,7 +312,10 @@ final class Db
         $migrations[] = "ALTER TABLE conversations ADD COLUMN visibility VARCHAR(10) NOT NULL DEFAULT 'chosen'";
         foreach (['facts_recent' => 'facts(project_id, deleted_at, updated_at, id)', 'activity_type' => 'activity(project_id, item_type, id)',
                   'tasks_by_kind' => 'ai_tasks(project_id, kind, status, id)', 'fact_paper' => 'fact_sources(source_type, source_id, fact_id)',
-                  'journal_by_type' => 'journal(project_id, item_type, id)'] as $name => $target) {
+                  'journal_by_type' => 'journal(project_id, item_type, id)',
+                  // The overview's work lists: disputed facts without a repair under way, and the facts most worth checking.
+                  'proof_repair_fact' => 'proof_repairs(fact_id, revision_no)', 'browse_status' => 'fact_browse(project_id, status)',
+                  'browse_score' => 'fact_browse(project_id, score)'] as $name => $target) {
             $migrations[] = "CREATE INDEX idx_$name ON $target";
         }
         foreach ($migrations as $m) {

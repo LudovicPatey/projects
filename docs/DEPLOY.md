@@ -2,6 +2,8 @@
 
 The automatic schema upgrade on the first request adds the derived tables `fact_browse` and `fact_browse_state`, query indexes, and nullable `title` and `intuition_html` columns on `fact_rephrasings`. The first browse per project builds its index. Later pages reuse it until relevant data changes. Existing facts detected as non-English join the normal rewrite queue in batches when an AI client takes work. No change to the original revisions or manual data conversion is needed.
 
+Pages that show facts keep what they derive from a whole project in `cache/` under the storage folder (`~/projects-data/cache/` on the live site), created on first use. Each file names what it was computed from and is computed again when that changed or when a deployment changes the server's code: nothing needs to be cleared after a deployment, and the folder can be deleted at any time. The first page per project after a change rebuilds it, reading again only the texts of the facts that changed. The schema upgrade also adds indexes for the overview's work lists (`fact_browse` by status and by score, `proof_repairs` by fact).
+
 The AI queue upgrade adds a generated column (`ai_tasks.result_fact_count`) and a shared index for queue counts and project statistics. Building the index reads existing task history once. Allow time for this step on large installations. Local SQLite needs generated columns and JSON functions (both included by default since SQLite 3.38).
 
 The live site is <https://projects.ludovicpatey.com>, on OVH web hosting. Files are sent to the folder

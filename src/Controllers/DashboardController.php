@@ -195,7 +195,8 @@ final class DashboardController
         // The facts to verify first, in the order the AI reviews follow too: what an answer to a question rests on first.
         $byId = array_column($facts, null, 'id');
         $shown = 0;
-        foreach (\App\Verification::rank($pid, ['facts' => $facts]) as $id => $x) {
+        // $facts are the whole project's: its ranking, kept between requests.
+        foreach (\App\Verification::rank($pid) as $id => $x) {
             if (isset($reviewed[$id])) continue;
             $f = $byId[$id];
             $out[] = self::reviewAction($f, $x);
