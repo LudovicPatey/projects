@@ -31,6 +31,7 @@ import hmac
 import http.client
 import http.server
 import html
+import itertools
 import json
 import math
 import os
@@ -59,7 +60,7 @@ import webbrowser
 import zipfile
 import zlib
 
-VERSION = "1.26.30"
+VERSION = "1.26.31"
 # The oldest desktop app this engine runs in. Raise it, with the app's version, only when the app itself must change (main.js,
 # engine.js, or a module the packaged build lacks): its users then get the full installer instead of an engine update.
 MIN_SHELL_VERSION = "1.26.0"
@@ -5187,6 +5188,7 @@ class DanusRun:
             self.write(model=opts.model_used, lead_model=opts.lead_model_used)
             if not self.keep_lease(api, self.read(), prover_progress({**self.read(), "status": "running"})):
                 raise Stop("The platform cancelled this proof search.")
+            self.send_prompt(api, c, say)
             say(f"Campaign {c['id']}: {opts.workers} agent(s) on {provider} ({opts.model}), verified on {verifier} ({opts.verifier_model or 'default model'}).")
 
             def worker(n):
@@ -5608,6 +5610,21 @@ class DanusRun:
 
     def sh_stop(self, dm, vm, name, hb):
         dm.sh(vm, f"rm -f {hb}; cd {DANUS_HOME} && bin/danus stop {name} --force", timeout=120)
+
+    def send_prompt(self, api, campaign, say):
+        """The run's Instructions. A new search takes them as its goal; a search already under way on the question keeps its own, so
+        they go to its lead as an instruction: a lead is then due at once and answers in the run's conversation. Before 15 December
+        2026 they were dropped there, and a run started with "Read fact 2768 before planning" never told any agent."""
+        s = self.read()
+        told = (s.get("prompt") or "").strip()
+        if not told or told == (campaign.get("goal") or "").strip() or s.get("prompt_sent") == campaign.get("id"):
+            return
+        try:
+            api.post(f"/api/prover/runs/{s['task_id']}/chat", {"kind": "instruction", "text": told[:4000]})
+            self.write(prompt_sent=campaign.get("id"))
+            say("The run's instructions went to the lead of the search under way, as an instruction it answers in the conversation.")
+        except ApiError as e:
+            say(f"The run's instructions could not be sent to the lead: {e}")
 
     def keep_lease(self, api, s, progress=None):
         """Keeps the task, and sends where the run stands: the platform shows it on the question and the AI page."""
@@ -6260,7 +6277,7 @@ def search_words(s):
     return re.findall(r"[a-z0-9]+|\\[a-z]+", s.lower())
 
 
-def ranked(rows, query, text, limit):
+def ranked(rows, query, text, limit, cap=50):
     """BM25 over a small corpus: enough to find the facts and notes a worker needs, without a server round trip."""
     words = search_words
     q = set(words(query))
@@ -6278,7 +6295,7 @@ def ranked(rows, query, text, limit):
         score = sum((tf[w] * 2.2) / (tf[w] + 1.2 * (0.25 + 0.75 * len(d) / avg)) * math.log(1 + (n - df[w] + 0.5) / (df[w] + 0.5)) for w in tf)
         if score > 0:
             out.append((score, r))
-    return [r for _, r in sorted(out, key=lambda x: -x[0])[:max(1, min(int(limit or 10), 50))]]
+    return [r for _, r in sorted(out, key=lambda x: -x[0])[:max(1, min(int(limit or 10), cap))]]
 
 
 class ProverToolbox:
@@ -6335,10 +6352,22 @@ class ProverToolbox:
         return {int(m) for t in texts for m in re.findall(r"(?<![\w.$])(\d{1,7})(?!\w|\.\d)", str(t or "")) if int(m) in self.facts}
 
     def closest(self, n=30):
-        """The facts closest to the problem, for the start of a round: the question, the goal and the current guidance's summary."""
+        """The facts closest to the problem, for the start of a round. First the facts the goal or a waiting instruction names by
+        number; then, in turn, those closest to the question, goal and waiting instructions, and those closest to the guidance's
+        summary. Ranked together, the summary's two hundred words drowned the question's fifteen: on 15 December 2026 fact 2768,
+        18th for the question alone, was not in the 50 closest."""
         g = self.campaign.get("guidance") or {}
-        text = " ".join(str(x or "") for x in (getattr(self, "question", None), self.campaign.get("goal"), g.get("summary")))
-        return ranked(list(self.facts.values()), text, lambda f: f"{f['label']} {f['title']} {f['statement']}", n) if text.strip() else []
+        asked = " ".join([str(getattr(self, "question", None) or ""), str(self.campaign.get("goal") or "")] + [str(i.get("text") or "") for i in self.waiting_instructions()])
+        text = lambda f: f"{f['label']} {f['title']} {f['statement']}"
+        rows = list(self.facts.values())
+        named = [self.facts[i] for i in sorted(self.named(self.campaign.get("goal"), *[i.get("text") for i in self.waiting_instructions()]))]
+        lists = [ranked(rows, t, text, n, cap=n) if t.strip() else [] for t in (asked, str(g.get("summary") or ""))]
+        out, seen = [], set()
+        for f in named + [x for pair in itertools.zip_longest(*lists) for x in pair if x]:
+            if f["id"] not in seen:
+                seen.add(f["id"])
+                out.append(f)
+        return out[:n]
 
     def waiting_instructions(self):
         return [i for i in self.campaign.get("instructions") or [] if i.get("status") == "waiting"]

@@ -114,3 +114,42 @@ print(json.dumps([seen["lead"]["member_instructions"], len(seen["lines"]), [f["i
   assert.deepEqual(sent, [{ id: 7, response: 'Read it: lane A uses it.' }], 'an empty answer is not sent');
   assert.ok(consulted.given.includes(2768)); assert.deepEqual(consulted.cited, [2768]);
 });
+
+// Regression (15 December 2026, second report): a run started with "Read fact 2768 before planning" joined the search already under
+// way on question 15. The platform kept that search's empty goal and the instructions reached no agent; and the closest facts were
+// ranked against the question and the previous lead's summary together, whose two hundred words drowned the question's fifteen.
+test('a long summary does not drown the question, and a fact an instruction names comes first', () => {
+  const [plain, told] = python(`${FAKE}
+box = oq.ProverToolbox.__new__(oq.ProverToolbox)
+box.facts = {f["id"]: f for f in FACTS}
+box.question = "Is there a computable instance whose solutions compute a DNC function relative to the third jump?"
+# Like the live summary: it shares words with many facts, so ranked with the question it outweighs the question's own fact.
+summary = "Every solution computes a function relative to two jumps, a lemma for each number: " + " ".join(f"l{i} two jumps {i}" for i in range(40)) + " " + " ".join(f"ultrafilters newer {i}" for i in range(60))
+box.campaign = {"guidance": {"summary": summary}, "goal": None, "instructions": []}
+plain = [f["id"] for f in box.closest(30)]
+box.campaign["instructions"] = [{"status": "waiting", "text": "Read fact 2768 before planning."}]
+print(json.dumps([plain, [f["id"] for f in box.closest(30)]]))`);
+  assert.ok(plain.slice(0, 4).includes(2768), `the question's own closest fact stays near the top: ${plain.slice(0, 6)}`);
+  assert.ok(plain.some((id) => id >= 100), 'the summary still contributes');
+  assert.equal(told[0], 2768, 'a fact an instruction names comes first');
+});
+
+test('a run that joins a search under way sends its instructions to the lead, once', () => {
+  const sent = python(`
+run = oq.DanusRun()
+run.write(task_id=2757, prompt="Read fact 2768 before planning", status="running")
+class Api:
+    def __init__(self): self.posts = []
+    def post(self, p, body): self.posts.append([p, body]); return {}
+api, said = Api(), []
+run.send_prompt(api, {"id": 4, "goal": None}, said.append)
+run.send_prompt(api, {"id": 4, "goal": None}, said.append)
+fresh = Api()
+run.write(prompt_sent=None)
+run.send_prompt(fresh, {"id": 5, "goal": "Read fact 2768 before planning"}, said.append)
+print(json.dumps([api.posts, fresh.posts, said]))`);
+  const [posts, fresh, said] = sent;
+  assert.deepEqual(posts, [['/api/prover/runs/2757/chat', { kind: 'instruction', text: 'Read fact 2768 before planning' }]], 'one instruction, not two');
+  assert.deepEqual(fresh, [], 'a new search has them as its goal already');
+  assert.match(said[0], /went to the lead/);
+});

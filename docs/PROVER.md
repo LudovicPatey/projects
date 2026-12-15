@@ -76,12 +76,16 @@ and fact graph and redesigns the main agent. Its first improvements are adapted 
    usable ones, and `facts.jsonl`, every fact of the project with its statement, which it searches before writing that the project
    has no result of some kind. Until 15 December 2026 it saw only the 400 newest usable facts, and on a project of 5,111 facts a
    lead missed fact 2768, which answered half of its plan.
-5. Every round starts with the 30 facts closest to the question, the goal and the current summary (`closest_text`), and with the
-   members' instructions the lead has not answered yet.
+5. Every round starts with the 30 facts closest to the problem (`closest_text`): first those the goal or a waiting instruction
+   names by number, then in turn those closest to the question, goal and waiting instructions, and those closest to the current
+   summary. Until client 1.26.31 all were ranked together, and the summary's two hundred words drowned the question's fifteen.
+   Rounds also start with the members' instructions the lead has not answered yet.
 6. Members' instructions: in the conversation with the main agent, **Instruct** sends an instruction instead of a question. It
    makes a lead due at once and wakes a waiting lead session. The lead changes its guidance and lanes and answers each instruction
    in `lead` (`instructions: [{id, response}]`), which posts its answer in the conversation; until then the workers see it in
-   PROBLEM.md and `guidance_read`.
+   PROBLEM.md and `guidance_read`. A run started on a question whose search is already under way joins that search, which keeps
+   its goal: from client 1.26.31 the run's **Instructions** are sent to its lead as such an instruction, once. Before, they were
+   dropped.
 7. What a search took into account: the client reports, at most once a minute and at the end of each round, the facts each round
    was given at its start, was shown by `fact_search`, read with `fact_read`, cited in `fact_submit` or named in the lead's
    guidance (`POST /api/prover/rounds/{id}/consulted`). The run's card on **Prove new facts** has a **Facts** section with two tabs.
