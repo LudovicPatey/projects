@@ -72,14 +72,30 @@ and fact graph and redesigns the main agent. Its first improvements are adapted 
 3. Worker round: the client refreshes its copy of the project's facts, writes the problem, the guidance and the lane,
    and starts a session (at most `round_minutes`) with the tools below. When it ends, the round is recorded with its
    time, facts and notes.
-4. Lead round: one structured answer from the problem, guidance, notes and usable facts.
-5. Limits, working hours, paused projects and the run's own stops apply between rounds; a session has its own time limit.
+4. Lead round: one structured answer from the problem, guidance, notes, the 80 facts closest to the problem and the 200 newest
+   usable ones, and `facts.jsonl`, every fact of the project with its statement, which it searches before writing that the project
+   has no result of some kind. Until 15 December 2026 it saw only the 400 newest usable facts, and on a project of 5,111 facts a
+   lead missed fact 2768, which answered half of its plan.
+5. Every round starts with the 30 facts closest to the question, the goal and the current summary (`closest_text`), and with the
+   members' instructions the lead has not answered yet.
+6. Members' instructions: in the conversation with the main agent, **Instruct** sends an instruction instead of a question. It
+   makes a lead due at once and wakes a waiting lead session. The lead changes its guidance and lanes and answers each instruction
+   in `lead` (`instructions: [{id, response}]`), which posts its answer in the conversation; until then the workers see it in
+   PROBLEM.md and `guidance_read`.
+7. What a search took into account: the client reports, at most once a minute and at the end of each round, the facts each round
+   was given at its start, was shown by `fact_search`, read with `fact_read`, cited in `fact_submit` or named in the lead's
+   guidance (`POST /api/prover/rounds/{id}/consulted`). The run's card on **Prove new facts** has a **Facts** section with two tabs.
+   **Produced** lists what the search found, this run's facts first: where each stands now (accepted by the verifier, checked by a
+   member, disputed, retracted, or relying on such a fact), the agent and model that found it, what it was built on and what uses
+   it. **Taken into account** lists what it had before it, finds a fact by its number, and opens an instruction asking the lead to
+   read a fact it missed.
+8. Limits, working hours, paused projects and the run's own stops apply between rounds; a session has its own time limit.
 
 ## Tools of a worker (served by the client)
 
 | Tool | What it does |
 |---|---|
-| `fact_search(query, limit)` | Ranked facts of the project, with `usable` |
+| `fact_search(query, limit)` | Ranked facts of the project (BM25, 20 by default), with `usable`. The n-th jump of the empty set is one word however it is written (`0'''`, `\emptyset'''`, `\emptyset^{(3)}`, `∅'''`, "third jump"), and common words weigh less (`search_words`, `ranked`) |
 | `fact_read(id)` | Statement, proof, dependencies, status, `usable` |
 | `note_search(query, kinds)` | Ranked notes of the campaign |
 | `note_add(kind, claim, evidence)` | Shares a finding |
@@ -131,7 +147,9 @@ platform's view of the run are the same:
   caps into the current draft. It does not change settings or start a search. If every project is paused, activate one on **Home** first.
 
   From client 1.26.27 the conversation fills the **Prove new facts** view once the main agent is ready. **Run details** opens
-  the time and usage meters. **Open conversation** returns to the chat, including after the search ends. Suggested questions
+  the run's card: its state, its new facts, the time and usage meters while it runs, and its Facts. **Talk to the main agent**
+  returns to the chat, including after the search ends. From 1.26.30 the AI of the agents is the form's first question and the
+  models of the main agent and the sub-agents are under **Advanced**. Suggested questions
   fill an editable draft. Enter sends it and Shift+Enter inserts a line break. The client shows the latest 24 messages.
   Formulas render locally using KaTeX and MathML. Copying a message preserves the original LaTeX and Markdown.
 - The CLI accepts `--lead-model`, `--lead-effort`, `--model` (sub-agents) and `--worker-effort` with the same defaults.

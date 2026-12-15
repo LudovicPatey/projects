@@ -1,0 +1,116 @@
+// The proof search's reading of the fact base, and members' instructions, in the client. On 15 December 2026 the lead of a search on
+// question 15 of a 5,111-fact project missed fact 2768, which answered half of its plan: the periodic lead saw only the 400 newest
+// usable facts, and searches read ∅'' and ∅''' as the same word and 0''' as unrelated to \emptyset'''.
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { test } from 'node:test';
+
+const CLIENT = path.resolve('client/oq.py');
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'oq-steer-'));
+const LOAD = 'import importlib.util, json, sys, os, pathlib, time\nspec = importlib.util.spec_from_file_location("oq", sys.argv[1]); oq = importlib.util.module_from_spec(spec); spec.loader.exec_module(oq)\n';
+const python = (code) => {
+  const r = spawnSync('python3', ['-c', LOAD + code, CLIENT], { encoding: 'utf8', env: { ...process.env, HOME: tmp, OQ_CONFIG_DIR: path.join(tmp, 'c') }, timeout: 60000 });
+  assert.equal(r.status, 0, r.stderr);
+  return JSON.parse(r.stdout.trim().split('\n').at(-1));
+};
+
+// A fake platform: the facts of a project, the campaign, and what the client sends.
+const FAKE = `
+FACTS = [{"id": 10 + i, "label": f"l{i}", "title": f"Two jumps {i}", "kind": "lemma", "status": "ai_checked", "usable": True, "deps": [], "proof": "P.", "statement": f"Every solution computes a DNC function relative to \\\\emptyset'' number {i}."} for i in range(40)]
+FACTS.append({"id": 2768, "label": "thm:uniform", "title": "Uniform DNC from three colours", "kind": "theorem", "status": "ai_checked", "usable": True, "deps": [], "proof": "P.",
+              "statement": "There is a computable three-coloring for which a single functional computes a DNC(0''') function from any solution of " + "the coloring " * 30})
+FACTS += [{"id": 100 + i, "label": f"n{i}", "title": f"Newer {i}", "kind": "lemma", "status": "ai_checked", "usable": True, "deps": [], "proof": "P.", "statement": f"About ultrafilters {i}."} for i in range(450)]
+class Api:
+    def __init__(self):
+        self.posts, self.waiting = [], 0
+        self.instructions = [{"id": 7, "text": "Read fact 2768 before planning.", "at": "2026-12-15 14:00:00", "status": "waiting", "response": None, "applied_at": None}]
+    def get(self, p):
+        if "/proving-context" in p: return {"facts": FACTS, "notation": []}
+        if "/notes" in p: return {"notes": [], "instructions_waiting": self.waiting}
+        return {"status": "active", "guidance": None, "instructions": self.instructions, "recent_rounds": []}
+    def post(self, p, body):
+        self.posts.append([p, body])
+        if p.endswith("/lead"): return {"ok": True, "instructions_applied": [i["id"] for i in body.get("instructions") or []]}
+        return {"ok": True}
+api = Api()
+campaign = {"id": 4, "project_id": 1, "question_id": 15, "goal": None, "guidance": None, "instructions": api.instructions}
+opts = type("O", (), {"wait_poll": 0.01, "provider": "claude", "workers": 1, "round_seconds": 60, "lead_seconds": 60, "model": "opus", "lead_model": "opus"})()
+`;
+
+test('a search reads every way of writing the n-th jump as one word, and weighs common words less', () => {
+  const r = python(`words = [oq.search_words(s) for s in ["DNC(0''')", "\\\\emptyset'''", "\\\\emptyset^{(3)}", "\\u2205'''", "\\\\emptyset^{\\\\prime\\\\prime\\\\prime}", "the third jump", "\\\\emptyset''", "f(0)=1"]]
+${FAKE}
+order = [f["id"] for f in oq.ranked(FACTS, "computable instance solutions compute DNC \\\\emptyset'''", lambda f: f"{f['title']} {f['statement']}", 20)]
+print(json.dumps([words, order]))`);
+  const [words, order] = r;
+  for (const w of words.slice(0, 6)) assert.ok(w.includes('jump3'), JSON.stringify(w));
+  assert.ok(words[6].includes('jump2') && !words[6].includes('jump3'), 'two jumps stay two');
+  assert.deepEqual(words[7], ['f', '0', '1'], 'a plain 0 stays a number');
+  assert.equal(order[0], 2768, `the fact writing 0''' comes first for \\emptyset''': ${order.slice(0, 5)}`);
+});
+
+test('a round starts with the facts closest to the question and the members\' instructions, and reports what it consulted', () => {
+  const [problem, posts, searched, wake] = python(`${FAKE}
+box = oq.ProverToolbox(api, campaign, {"id": 51, "kind": "worker", "lane": 0, "lane_task": None}, opts, pathlib.Path("."), "lead", time.time() + 600)
+box.question = "Is there a computable instance of HT whose solutions compute a DNC function relative to the third jump?"
+problem = oq.prover_problem(campaign, box, {"id": 51})
+found = box.tool_fact_search("DNC third jump")["results"]
+box.tool_fact_read(2768)
+state = box.tool_state()
+api.waiting = 1
+woke = box.tool_wait(0.05)
+api.waiting = 2
+woke2 = box.tool_wait(0.05)
+saved = box.tool_set_guidance("S", "Build on 2768.", [{"title": "A", "task": "From fact 2768 and 12."}], instructions=[{"id": 7, "response": "Lane A starts from fact 2768."}])
+box.flush(force=True)
+consulted = {}
+for p, b in api.posts:
+    if p.endswith("/consulted"):
+        for k, v in b.items(): consulted.setdefault(k, set()).update(v)
+lead = [b for p, b in api.posts if p.endswith("/lead")][0]
+print(json.dumps([problem, {k: sorted(v) for k, v in consulted.items()}, [len(found), found[0]["id"]], [state["member_instructions"][0]["id"], woke, woke2, lead["instructions"], saved]]))`);
+  assert.match(problem, /## Instructions from members[\s\S]*\[7\][^\n]*Read fact 2768/);
+  assert.match(problem, /## Facts closest to the problem[\s\S]*- 2768 \(ai_checked, usable\): Uniform DNC from three colours/);
+  assert.deepEqual(searched, [20, 2768], 'searches return 20 facts, the third-jump one first');
+  assert.ok(posts.given.includes(2768), 'given at the start');
+  assert.ok(posts.shown.includes(2768)); assert.deepEqual(posts.read, [2768]);
+  assert.deepEqual(posts.cited, [12, 2768], 'the facts its guidance names');
+  const [first, woke, woke2, answered, saved] = wake;
+  assert.equal(first, 7);
+  assert.ok(!woke.member_instructions, 'an instruction the lead has seen does not wake it again');
+  assert.match(woke2.member_instructions, /call state/, 'a new one does');
+  assert.deepEqual(answered, [{ id: 7, response: 'Lane A starts from fact 2768.' }]);
+  assert.equal(saved.saved, true);
+});
+
+test('the periodic lead gets the closest facts, every fact in facts.jsonl, and the instructions, and answers them', () => {
+  const [lead, lines, closest, newest, sent, consulted] = python(`${FAKE}
+seen = {}
+def ai(provider, prompt, schema, folder, model, web, timeout, effort=None):
+    seen["lead"] = json.load(open(folder / "lead.json"))
+    seen["lines"] = [json.loads(x)["id"] for x in open(folder / "facts.jsonl")]
+    seen["prompt"] = prompt
+    return {"summary": "Fact 2768 reaches the third jump.", "elaboration": "", "guidance": "Use 2768.", "lanes": [{"title": "A", "task": "T"}], "routes": [],
+            "checkpoint": {}, "stop": False, "instructions": [{"id": 7, "response": "Read it: lane A uses it."}, {"id": 8, "response": " "}]}, "opus", 5
+oq.run_ai = ai
+oq.html_text = lambda h: h
+api.get_question = None
+orig = api.get
+api.get = lambda p: {"title": "DNC relative to the third jump", "statement_html": "computable instance solutions DNC third jump"} if p.startswith("/api/questions/") else orig(p)
+oq.prover_round(api, campaign, {"id": 60, "kind": "lead", "lane": None}, opts)
+lead = [b for p, b in api.posts if p.endswith("/lead")][0]
+consulted = {}
+for p, b in api.posts:
+    if p.endswith("/consulted"):
+        for k, v in b.items(): consulted.setdefault(k, set()).update(v)
+print(json.dumps([seen["lead"]["member_instructions"], len(seen["lines"]), [f["id"] for f in seen["lead"]["closest_facts"]], len(seen["lead"]["newest_usable_facts"]), lead["instructions"], {k: sorted(v) for k, v in consulted.items()}, ]))`);
+  assert.equal(lead[0].id, 7);
+  assert.equal(lines, 491, 'every fact, for the lead to search');
+  assert.ok(closest.includes(2768), 'the third-jump fact is among the closest, though 450 newer facts came after it');
+  assert.ok(newest <= 200);
+  assert.deepEqual(sent, [{ id: 7, response: 'Read it: lane A uses it.' }], 'an empty answer is not sent');
+  assert.ok(consulted.given.includes(2768)); assert.deepEqual(consulted.cited, [2768]);
+});

@@ -1044,6 +1044,37 @@ CREATE TABLE IF NOT EXISTS prover_checkpoints (
   FOREIGN KEY (campaign_id) REFERENCES prover_campaigns(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+-- What a member tells a running proof search, from its conversation with the main agent: the lead reads it at its next beat, changes
+-- its guidance, and answers in the conversation how it applied it (applied_text). Until then the workers see it too.
+CREATE TABLE IF NOT EXISTS prover_instructions (
+  id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  campaign_id INT UNSIGNED NOT NULL,
+  task_id INT UNSIGNED NULL,              -- the run whose conversation it came from
+  message_id INT UNSIGNED NULL,           -- the member's message in that conversation
+  user_id INT UNSIGNED NOT NULL,
+  body_text TEXT NOT NULL,
+  created_at DATETIME NOT NULL,
+  applied_round_id INT UNSIGNED NULL,     -- the lead round that applied it
+  applied_text TEXT NULL,                 -- the lead's answer: what it changed, or why not
+  applied_at DATETIME NULL,
+  KEY idx_instruction_campaign (campaign_id, id),
+  FOREIGN KEY (campaign_id) REFERENCES prover_campaigns(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- The facts each round of a proof search had before it: given at the start, shown by a search, read in full, or cited by a submitted
+-- fact. Members see which facts a run took into account, and which it never saw (15 December 2026: a lead missed fact 2768).
+CREATE TABLE IF NOT EXISTS prover_consulted (
+  round_id INT UNSIGNED NOT NULL,
+  fact_id INT UNSIGNED NOT NULL,
+  how VARCHAR(8) NOT NULL,                -- given, shown, read, cited
+  campaign_id INT UNSIGNED NOT NULL,
+  times INT UNSIGNED NOT NULL DEFAULT 1,
+  first_at DATETIME NOT NULL,
+  PRIMARY KEY (round_id, fact_id, how),
+  KEY idx_consulted_campaign (campaign_id, fact_id),
+  FOREIGN KEY (campaign_id) REFERENCES prover_campaigns(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 -- A reader set aside a fact flagged as worth reading: it leaves their suggestions.
 CREATE TABLE IF NOT EXISTS fact_highlight_dismissals (
   user_id INT UNSIGNED NOT NULL,

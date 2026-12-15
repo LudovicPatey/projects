@@ -109,8 +109,8 @@ final class ProverController
         $id = $r->int('id');
         $kind = $r->str('kind');
         $text = $r->str('text');
-        if (!in_array($kind, ['question', 'reply'], true) || $text === '' || mb_strlen($text) > ($kind === 'question' ? 4000 : 20000)) {
-            throw new HttpError(422, 'Send a nonempty question or reply within its text limit.');
+        if (!in_array($kind, ['question', 'instruction', 'reply'], true) || $text === '' || mb_strlen($text) > ($kind === 'reply' ? 20000 : 4000)) {
+            throw new HttpError(422, 'Send a nonempty question, instruction or reply within its text limit.');
         }
         Db::tx(function () use ($r, $id, $kind, $text) {
             $run = self::chatRun($id, true);
@@ -118,14 +118,14 @@ final class ProverController
             $me = (int)Auth::id();
             $mail = Db::one('SELECT conversation_id, pending_id FROM prover_run_mail WHERE task_id = ?', [$id]);
             $now = Db::now();
-            if (!$mail && $kind === 'question') {
+            if (!$mail && $kind !== 'reply') {
                 $cid = Db::insert('conversations', ['project_id' => $pid, 'subject' => "Proof search #$id · Conversation with the main agent",
                     'visibility' => 'chosen', 'created_by' => $me, 'created_at' => $now, 'last_message_at' => $now]);
                 Db::insert('conversation_participants', ['conversation_id' => $cid, 'user_id' => $me, 'last_read_at' => $now]);
                 Db::insert('prover_run_mail', ['task_id' => $id, 'conversation_id' => $cid]);
                 $mail = ['conversation_id' => $cid, 'pending_id' => null];
             }
-            if (!$mail) throw new HttpError(409, 'Send a question first.');
+            if (!$mail) throw new HttpError(409, 'Send a question or an instruction first.');
             $cid = (int)$mail['conversation_id'];
             Access::conversation($cid);
             if ($kind === 'question' && $mail['pending_id'] !== null) throw new HttpError(409, 'Retry the outstanding reply before asking another question.');
@@ -139,8 +139,13 @@ final class ProverController
             Activity::touch($pid, 'conversation', $cid, 'message', $mid);
             Db::update('conversations', ['last_message_at' => $now], 'id = :id', ['id' => $cid]);
             Db::run('UPDATE conversation_participants SET archived = 0 WHERE conversation_id = ?', [$cid]);
-            if ($kind === 'question') Db::update('conversation_participants', ['last_read_at' => $now], 'conversation_id = :cid AND user_id = :me', ['cid' => $cid, 'me' => $me]);
-            Db::update('prover_run_mail', ['pending_id' => $kind === 'question' ? $mid : null], 'task_id = :id', ['id' => $id]);
+            if ($kind !== 'reply') Db::update('conversation_participants', ['last_read_at' => $now], 'conversation_id = :cid AND user_id = :me', ['cid' => $cid, 'me' => $me]);
+            if ($kind === 'instruction') {
+                // No reply from the chat: the lead answers it in this conversation once it has changed its guidance (lead()). A lead
+                // is due at once, so that a periodic search does not wait up to 30 minutes for its next one.
+                Db::insert('prover_instructions', ['campaign_id' => $run['campaign_id'], 'task_id' => $id, 'message_id' => $mid, 'user_id' => $me, 'body_text' => $text, 'created_at' => $now]);
+                Db::update('prover_campaigns', ['lead_at' => null, 'updated_at' => $now], 'id = :id', ['id' => $run['campaign_id']]);
+            } else Db::update('prover_run_mail', ['pending_id' => $kind === 'question' ? $mid : null], 'task_id = :id', ['id' => $id]);
         });
         Response::json(self::chatState($id));
     }
@@ -157,7 +162,7 @@ final class ProverController
         if (!$campaign || !Db::value('SELECT 1 FROM prover_campaigns WHERE id = ? AND project_id = ?', [$campaign, $run['project_id']])) {
             throw new HttpError(409, 'This run has no saved native prover campaign yet.');
         }
-        return $run;
+        return $run + ['campaign_id' => $campaign];
     }
 
     private static function chatState(int $task): array
@@ -167,10 +172,18 @@ final class ProverController
         $cid = (int)$mail['conversation_id'];
         Access::conversation($cid);
         $messages = array_reverse(Db::all('SELECT id, author_id, body_html, ai_model FROM messages WHERE conversation_id = ? ORDER BY id DESC LIMIT 24', [$cid]));
+        $told = [];
+        if ($messages) {
+            [$in, $args] = Db::in(array_map(fn($m) => (int)$m['id'], $messages));
+            foreach (Db::all("SELECT id, message_id, applied_at FROM prover_instructions WHERE task_id = ? AND message_id IN $in", array_merge([$task], $args)) as $x) {
+                $told[(int)$x['message_id']] = ['id' => (int)$x['id'], 'status' => $x['applied_at'] ? 'applied' : 'waiting', 'applied_at' => $x['applied_at']];
+            }
+        }
         return ['conversation_id' => $cid, 'pending_id' => $mail['pending_id'] === null ? null : (int)$mail['pending_id'],
             'pending_text' => $mail['pending_id'] === null ? null : Sanitizer::toText((string)Db::value('SELECT body_html FROM messages WHERE id = ? AND conversation_id = ?', [$mail['pending_id'], $cid])),
             'messages' => array_map(fn($m) => ['id' => (int)$m['id'], 'text' => Sanitizer::toText($m['body_html']),
-                'model' => $m['ai_model'], 'speaker' => $m['ai_model'] ? 'Main agent' : ((int)$m['author_id'] === (int)Auth::id() ? 'You' : 'Participant')], $messages)];
+                'model' => $m['ai_model'], 'speaker' => $m['ai_model'] ? 'Main agent' : ((int)$m['author_id'] === (int)Auth::id() ? 'You' : 'Participant'),
+                'instruction' => $told[(int)$m['id']] ?? null], $messages)];
     }
 
     // ----- rounds -----
@@ -292,9 +305,125 @@ final class ProverController
             $checkpoint = Db::insert('prover_checkpoints', ['campaign_id' => $c['id'], 'round_id' => $x['id'], 'trigger_text' => mb_substr(trim((string)($cp['trigger'] ?? '')), 0, 500) ?: 'Audit',
                 'body_json' => json_encode($body, JSON_UNESCAPED_UNICODE), 'ai_model' => $x['ai_model'], 'created_at' => Db::now()]);
         }
+        $applied = self::applyInstructions($x, (array)$r->input('instructions', []));
         $stop = $r->input('stop') === true;
         Db::update('prover_campaigns', ['guidance_json' => json_encode($g, JSON_UNESCAPED_UNICODE), 'strategy_id' => $sid, 'status' => $stop ? 'paused' : $c['status'], 'lead_at' => Db::now(), 'updated_at' => Db::now()], 'id = :id', ['id' => $c['id']]);
-        Response::json(['ok' => true, 'strategy_id' => $sid, 'paused' => $stop, 'checkpoint_id' => $checkpoint]);
+        Response::json(['ok' => true, 'strategy_id' => $sid, 'paused' => $stop, 'checkpoint_id' => $checkpoint, 'instructions_applied' => $applied]);
+    }
+
+    /**
+     * The lead's answers to members' instructions: each is marked applied, and the answer is posted in the run's conversation where
+     * the member wrote it. @param array<mixed> $raw [{id, response}] @return list<int> the instructions answered now
+     */
+    private static function applyInstructions(array $x, array $raw): array
+    {
+        $done = [];
+        foreach (array_slice($raw, 0, 50) as $a) {
+            if (!is_array($a) || !is_numeric($a['id'] ?? null)) continue;
+            $answer = mb_substr(trim(is_scalar($a['response'] ?? null) ? (string)$a['response'] : ''), 0, 4000);
+            if ($answer === '') throw new HttpError(422, 'Answer each instruction you apply: say what you changed, or why you did not.');
+            $i = Db::one('SELECT * FROM prover_instructions WHERE id = ? AND campaign_id = ? AND applied_at IS NULL', [(int)$a['id'], $x['campaign_id']]);
+            if (!$i) continue;
+            $now = Db::now();
+            Db::update('prover_instructions', ['applied_round_id' => $x['id'], 'applied_text' => $answer, 'applied_at' => $now], 'id = :id', ['id' => $i['id']]);
+            $cid = $i['task_id'] ? Db::value('SELECT conversation_id FROM prover_run_mail WHERE task_id = ?', [$i['task_id']]) : null;
+            if ($cid) {
+                $html = Sanitizer::clean(Sanitizer::textToHtml("**The lead applied your instruction.** $answer", (int)$x['project_id']))['html'];
+                $mid = Db::insert('messages', Provenance::stamp($x['ai_model'], null) + ['conversation_id' => $cid, 'author_id' => AiTaskController::assistantId(),
+                    'ai_model' => $x['ai_model'], 'body_html' => $html, 'created_at' => $now]);
+                Activity::touch((int)$x['project_id'], 'conversation', (int)$cid, 'message', $mid);
+                Db::update('conversations', ['last_message_at' => $now], 'id = :id', ['id' => $cid]);
+            }
+            $done[] = (int)$i['id'];
+        }
+        return $done;
+    }
+
+    /** What the members told the search, newest last: those the lead has not answered yet, and the last ten it answered. */
+    private static function instructions(int $cid): array
+    {
+        $rows = array_merge(Db::all('SELECT * FROM prover_instructions WHERE campaign_id = ? AND applied_at IS NULL ORDER BY id', [$cid]),
+            array_reverse(Db::all('SELECT * FROM prover_instructions WHERE campaign_id = ? AND applied_at IS NOT NULL ORDER BY id DESC LIMIT 10', [$cid])));
+        usort($rows, fn($a, $b) => (int)$a['id'] <=> (int)$b['id']);
+        return array_map(fn($i) => ['id' => (int)$i['id'], 'text' => $i['body_text'], 'at' => $i['created_at'], 'status' => $i['applied_at'] ? 'applied' : 'waiting',
+            'response' => $i['applied_text'], 'applied_at' => $i['applied_at']], $rows);
+    }
+
+    // ----- the facts a search took into account -----
+
+    public const CONSULTED = ['given', 'shown', 'read', 'cited'];
+
+    /** The client reports, now and then, which facts a round had before it: {given, shown, read, cited}, lists of fact ids. */
+    public static function consulted(Request $r): never
+    {
+        $x = self::round($r->int('id'), false);
+        $now = Db::now();
+        $n = 0;
+        Db::tx(function () use ($r, $x, $now, &$n) {
+            foreach (self::CONSULTED as $how) {
+                $ids = array_values(array_unique(array_filter(array_map('intval', array_slice((array)$r->input($how, []), 0, 2000)), fn($i) => $i > 0)));
+                foreach (array_chunk($ids, 500) as $chunk) {
+                    [$in, $args] = Db::in($chunk);
+                    $real = array_map('intval', array_column(Db::all("SELECT id FROM facts WHERE project_id = ? AND id IN $in", array_merge([$x['project_id']], $args)), 'id'));
+                    if (!$real) continue;
+                    [$in, $args] = Db::in($real);
+                    $have = array_flip(array_map('intval', array_column(Db::all("SELECT fact_id FROM prover_consulted WHERE round_id = ? AND how = ? AND fact_id IN $in", array_merge([$x['id'], $how], $args)), 'fact_id')));
+                    if ($have) {
+                        [$in2, $args2] = Db::in(array_keys($have));
+                        Db::run("UPDATE prover_consulted SET times = times + 1 WHERE round_id = ? AND how = ? AND fact_id IN $in2", array_merge([$x['id'], $how], $args2));
+                    }
+                    foreach ($real as $fid) if (!isset($have[$fid])) {
+                        Db::insert('prover_consulted', ['round_id' => $x['id'], 'fact_id' => $fid, 'how' => $how, 'campaign_id' => $x['campaign_id'], 'times' => 1, 'first_at' => $now]);
+                    }
+                    $n += count($real);
+                }
+            }
+        });
+        Response::json(['ok' => true, 'recorded' => $n]);
+    }
+
+    /**
+     * Every fact the campaign's rounds had before them, with how: given at the start, shown by a search, read in full, cited by a
+     * submitted fact; and every fact they produced. Optionally one round only (?round=). Members see what a run took into account,
+     * what it never saw, and what came of it.
+     */
+    public static function consultedList(Request $r): never
+    {
+        $c = self::campaign($r->int('id'));
+        $round = (int)($r->query['round'] ?? 0);
+        $rows = Db::all('SELECT k.fact_id, k.how, COUNT(DISTINCT k.round_id) AS rounds, SUM(k.times) AS times, MAX(k.first_at) AS last_at, MIN(k.first_at) AS first_at
+                         FROM prover_consulted k WHERE k.campaign_id = ?' . ($round ? ' AND k.round_id = ?' : '') . ' GROUP BY k.fact_id, k.how', $round ? [$c['id'], $round] : [$c['id']]);
+        $by = [];
+        foreach ($rows as $x) {
+            $f = (int)$x['fact_id'];
+            $by[$f] ??= ['id' => $f] + array_fill_keys(self::CONSULTED, 0) + ['first_at' => $x['first_at'], 'last_at' => $x['last_at']];
+            $by[$f][$x['how']] = (int)$x['rounds'];
+            $by[$f]['first_at'] = min($by[$f]['first_at'], $x['first_at']);
+            $by[$f]['last_at'] = max($by[$f]['last_at'], $x['last_at']);
+        }
+        $graph = array_column(FactController::graph((int)$c['project_id'])['facts'], null, 'id');
+        $usable = FactController::usable($graph);
+        $out = [];
+        foreach ($by as $id => $k) {
+            $g = $graph[$id] ?? null;
+            if (!$g) continue;
+            $out[] = $k + ['label' => $g['label'], 'title' => $g['title'], 'status' => $g['status'], 'usable' => $usable[$id] ?? false];
+        }
+        $rank = fn($k) => [$k['cited'], $k['read'], $k['shown'], $k['given']];
+        usort($out, fn($a, $b) => $rank($b) <=> $rank($a) ?: $a['id'] <=> $b['id']);
+        // What the search produced: each fact its verifier accepted, newest first, with the round that found it and where it stands now.
+        $produced = [];
+        foreach (Db::all("SELECT n.fact_id, n.round_id, n.created_at, x.kind AS round_kind, x.lane, x.ai_model FROM prover_notes n JOIN prover_rounds x ON x.id = n.round_id
+                          WHERE n.campaign_id = ? AND n.kind = 'conclusion' AND n.fact_id IS NOT NULL" . ($round ? ' AND n.round_id = ?' : '') . ' ORDER BY n.id DESC',
+                         $round ? [$c['id'], $round] : [$c['id']]) as $x) {
+            $g = $graph[(int)$x['fact_id']] ?? null;
+            if (!$g || isset($produced[$g['id']])) continue;
+            $produced[$g['id']] = ['id' => $g['id'], 'label' => $g['label'], 'title' => $g['title'], 'kind' => $g['kind'], 'status' => $g['status'], 'chain' => $g['chain'],
+                'usable' => $usable[$g['id']] ?? false, 'depends_on' => array_values(array_unique($g['deps'])), 'used_by' => count(array_unique($g['dependents'])),
+                'round_id' => (int)$x['round_id'], 'round_kind' => $x['round_kind'], 'lane' => $x['lane'] === null ? null : (int)$x['lane'], 'ai_model' => $x['ai_model'], 'created_at' => $x['created_at']];
+        }
+        Response::json(['campaign_id' => (int)$c['id'], 'round' => $round ?: null, 'facts' => $out, 'produced' => array_values($produced), 'project_facts' => count($graph),
+            'rounds' => (int)Db::value('SELECT COUNT(DISTINCT round_id) FROM prover_consulted WHERE campaign_id = ?', [$c['id']])]);
     }
 
     // ----- notes and facts of a round -----
@@ -304,7 +433,9 @@ final class ProverController
         $c = self::campaign($r->int('id'));
         $since = (int)($r->query['since'] ?? 0);
         Response::json(['notes' => array_map(fn($n) => self::ints($n, ['id', 'round_id', 'fact_id']),
-            Db::all('SELECT id, round_id, kind, claim, evidence, fact_id, ai_model, created_at FROM prover_notes WHERE campaign_id = ? AND id > ? ORDER BY id LIMIT 2000', [$c['id'], $since]))]);
+            Db::all('SELECT id, round_id, kind, claim, evidence, fact_id, ai_model, created_at FROM prover_notes WHERE campaign_id = ? AND id > ? ORDER BY id LIMIT 2000', [$c['id'], $since])),
+            // A waiting lead wakes up for a member's instruction as for a new note.
+            'instructions_waiting' => (int)Db::value('SELECT COUNT(*) FROM prover_instructions WHERE campaign_id = ? AND applied_at IS NULL', [$c['id']])]);
     }
 
     public static function addNote(Request $r): never
@@ -538,7 +669,7 @@ final class ProverController
             'status' => $c['status'], 'lead_mode' => $c['lead_mode'] ?? 'periodic', 'strategy_id' => $c['strategy_id'] ? (int)$c['strategy_id'] : null, 'lead_at' => $c['lead_at'], 'created_at' => $c['created_at'],
             'guidance' => $g ?: null, 'checkpoint' => $cp = self::checkpoint((int)$c['id']), 'checkpoints' => (int)Db::value('SELECT COUNT(*) FROM prover_checkpoints WHERE campaign_id = ?', [$c['id']]),
             // The macro audit is due when no checkpoint is recorded since the lead started, or the latest is four hours old.
-            'audit_due' => $g !== [] && (!$cp || strtotime((string)$cp['at']) < time() - self::AUDIT_EVERY), 'team_strategies' => self::teamStrategies($c), 'related_strategies' => self::relatedStrategies($c), 'rounds' => (int)$stats['rounds'], 'running' => (int)$stats['running'], 'seconds' => (int)$stats['seconds'], 'facts' => (int)$stats['facts'], 'rejected' => (int)$stats['rejected']];
+            'audit_due' => $g !== [] && (!$cp || strtotime((string)$cp['at']) < time() - self::AUDIT_EVERY), 'team_strategies' => self::teamStrategies($c), 'related_strategies' => self::relatedStrategies($c), 'instructions' => self::instructions((int)$c['id']), 'rounds' => (int)$stats['rounds'], 'running' => (int)$stats['running'], 'seconds' => (int)$stats['seconds'], 'facts' => (int)$stats['facts'], 'rejected' => (int)$stats['rejected']];
     }
 
     private static function roundStats(int $cid): array

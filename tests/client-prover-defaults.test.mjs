@@ -89,7 +89,7 @@ test('the app offers the platform\'s prover only', () => {
   const [engine, ui] = python('oq.save_prefs(proof_engine="danus")\nprint(json.dumps([oq.proof_engine(), oq.UI_HTML]))');
   assert.equal(engine, 'native');
   for (const gone of ['data-pchoice', 'const danusPage=', 'data-a=danusmode', 'data-a=danusremove', 'Set up proving', 'data-dmode']) assert.ok(!ui.includes(gone), gone);
-  assert.match(ui, /<h2>AI of the agents<\/h2>/);
+  assert.match(ui, /<h3>AI of the agents<\/h3>/);
 });
 
 // Regression (8 December 2026, Mac run with Claude agents and ChatGPT as verifier): ChatGPT reached its limit; each agent's submission

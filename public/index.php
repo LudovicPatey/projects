@@ -144,6 +144,8 @@ $routes = [
     ['POST',   '/api/prover/rounds/{id}/facts',           [ProverController::class, 'addFact']],
     ['POST',   '/api/prover/rounds/{id}/rejected',        [ProverController::class, 'rejected']],
     ['POST',   '/api/prover/rounds/{id}/cited',           [ProverController::class, 'addCited']],
+    ['POST',   '/api/prover/rounds/{id}/consulted',       [ProverController::class, 'consulted']],
+    ['GET',    '/api/prover/campaigns/{id}/consulted',    [ProverController::class, 'consultedList']],
     ['POST',   '/api/projects/{pid}/facts',               [FactController::class, 'create']],
     ['POST',   '/api/projects/{pid}/facts/batch',         [FactController::class, 'batch']],
     ['GET',    '/api/projects/{pid}/facts/match',         [FactController::class, 'match']],

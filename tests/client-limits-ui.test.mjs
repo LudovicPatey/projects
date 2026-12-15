@@ -75,7 +75,7 @@ test('Work offers its own AI’s models and leaves prover models to the proof se
   assert.match(source, /workRow=\(k,l,d,p\)=>.*pickModel\(k,mv\(p,k\),S\.models\.suggest\[p\]/, 'work rows: the tab’s list');
   assert.match(source, /x\.runnable\?pickModel\(x\.id,mv\(p,x\.id\),S\.models\.suggest\[p\]/, 'platform procedures: the tab’s list');
   assert.doesNotMatch(source.slice(source.indexOf('const work='), source.indexOf('const PRESETS=')), /proofModels|danusRow/);
-  assert.match(source, /\$\{proofModels\(\)\}<h3>How long/);
+  assert.match(source, /<summary>Advanced: models, agents, time and limits[^\n]*<\/summary>\$\{proofModels\(\)\}/, 'the models are under Advanced');
   assert.match(source, /Here only the models that check its work are used/, 'the other AI’s tab says which rows it serves');
 });
 
@@ -129,3 +129,22 @@ test('a panel that is also a row keeps the padding of a panel at its sides', () 
   assert.notEqual(parseFloat(sides), 0, `sides: ${own}`);
 });
 
+
+// Asked on 15 December 2026: the proof search page had too many blocks with little in each. The run is one card (its state, what it
+// produced, the conversation with its main agent and the facts it used); the AI is the form's first question; the models are advanced.
+test('the proof search page shows a run as one card and the models under Advanced', () => {
+  const card = source.slice(source.indexOf('const runStatus=r=>{'), source.indexOf('// Ready-made settings for a run'));
+  for (const part of ['data-a=chat-open', 'consultedPanel(r)', 'of computing', 'data-a=danusstop', "meter('Running time'"]) assert.ok(card.includes(part), part);
+  assert.equal((card.match(/<section/g) || []).length, 1, 'one section for the run');
+  assert.doesNotMatch(card, /Last run|<h2>This run/);
+  assert.ok(card.includes('data-fc-tab=produced'), 'the count of new facts opens the facts it produced');
+  const facts = source.slice(source.indexOf('function producedRow('), source.indexOf('const consultedPanel='));
+  // Regression: an unquoted empty class swallowed the next attribute, so the tab not shown could not be chosen.
+  assert.doesNotMatch(facts, /class=\$\{/, 'attributes with an empty value are quoted');
+  for (const part of ["t('produced','Produced'", "t('used','Taken into account'", "group('This run'", 'Earlier runs on this goal', 'built on', 'used by', 'FACT_STATE[f.status]']) assert.ok(facts.includes(part), part);
+  const page = source.slice(source.indexOf('const danus=()=>'), source.indexOf('const size=n=>'));
+  assert.doesNotMatch(page, /proverPanel|consultedPanel/, 'no separate AI or facts block on the page');
+  const form = source.slice(source.indexOf('const runForm=()=>'), source.indexOf('// What to choose for a goal'));
+  assert.ok(form.indexOf('proverPanel(S.danus,pb)') < form.indexOf('data-r=project_id'), 'the AI is chosen first');
+  assert.ok(form.indexOf('${proofModels()}') > form.indexOf('<details class=adv'), 'models under Advanced');
+});

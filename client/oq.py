@@ -32,6 +32,7 @@ import http.client
 import http.server
 import html
 import json
+import math
 import os
 import pathlib
 import platform
@@ -58,7 +59,7 @@ import webbrowser
 import zipfile
 import zlib
 
-VERSION = "1.26.29"
+VERSION = "1.26.30"
 # The oldest desktop app this engine runs in. Raise it, with the app's version, only when the app itself must change (main.js,
 # engine.js, or a module the packaged build lacks): its users then get the full installer instead of an engine update.
 MIN_SHELL_VERSION = "1.26.0"
@@ -6081,10 +6082,15 @@ It is a complete, fresh record, never a delta, and it cannot be changed later. O
 
 PROVER_LEAD = """You are the lead of the project's prover: you own the strategy and give the workers their lanes; you never create facts.
 Read lead.json: the problem, your previous guidance and route board, the latest checkpoint and whether an audit is due, the notes of the
-workers (findings, dead ends, verification outcomes), the usable facts, the activity of each lane, the strategies the team wrote on the
+workers (findings, dead ends, verification outcomes), the facts closest to the problem and the newest usable ones, the activity of each lane,
+the instructions members sent ("member_instructions"), the strategies the team wrote on the
 question ("team_strategies", which you may follow but never change) and those written on its parent, ancestor and sub-questions
 ("related_strategies": read them so as not to repeat a dead route, and reuse what worked). Step back from the local threads and
 control the whole search:
+0. Members' instructions come first: change the guidance and the lanes accordingly, and answer each in "instructions" with its id and
+   what you changed, or why you did not follow it. Leave "instructions" empty when there are none.
+   facts.jsonl lists every fact of the project, one per line: search it (with grep, for several wordings and notations, such as
+   0''' and \\emptyset''') before you write that the project has no result of some kind.
 1. Update the route board: every credible approach, parked and dead ones included, graded as below.
 2. Write "summary": the mathematical verdict in a few sentences. "elaboration": the state, citing fact ids for what is established and
    marking every idea that is not, with closed routes, missing bridge lemmas and dangerous heuristics.
@@ -6102,7 +6108,10 @@ current folder has the problem and the project's notation. Your tools: state, se
 note_add.
 
 Control loop:
-1. Start with state. If there is no guidance yet, or it is stale, set it now with set_guidance.
+1. Start with state. If there is no guidance yet, or it is stale, set it now with set_guidance. PROBLEM.md lists the facts closest to
+   the problem: read those that matter. Search the facts in several wordings before you write that the project has no result of some kind.
+   Members' instructions ("member_instructions" in state) come first: change the guidance and lanes accordingly, and answer each in
+   set_guidance's "instructions" with what you changed, or why you did not follow it; wait wakes you up when one arrives.
 2. A control beat at least every 15 minutes: call state to see the new notes, facts and rejected proofs, and what each lane is doing.
    Update the route board, graded as below. When the synthesis, the board or the guidance materially changes, call set_guidance: "summary" (the mathematical verdict),
    "elaboration" (the state, citing fact ids for what is established and marking every idea that is not, closed routes, missing bridge
@@ -6142,7 +6151,8 @@ PROVER_SCHEMAS = {
     "source": strict({"verdict": {"type": "string", "enum": ["confirmed", "secondhand", "differs", "not_found"]}, "explanation": {"type": "string"}}),
     "lead": strict({"summary": {"type": "string"}, "elaboration": {"type": "string"}, "guidance": {"type": "string"},
                     "lanes": {"type": "array", "items": strict({"title": {"type": "string"}, "task": {"type": "string"}})},
-                    "routes": {"type": "array", "items": strict(ROUTE_FIELDS)}, "checkpoint": strict(CHECKPOINT_FIELDS), "stop": {"type": "boolean"}}),
+                    "routes": {"type": "array", "items": strict(ROUTE_FIELDS)}, "checkpoint": strict(CHECKPOINT_FIELDS), "stop": {"type": "boolean"},
+                    "instructions": {"type": "array", "items": strict({"id": {"type": "integer"}, "response": {"type": "string"}})}}),
 }
 
 PROVER_TOOLS = [
@@ -6174,6 +6184,8 @@ PROVER_TOOLS = [
                      "lanes": {"type": "array", "items": {"type": "object", "properties": {"title": {"type": "string"}, "task": {"type": "string"}}, "required": ["title", "task"]}},
                      "routes": {"type": "array", "items": {"type": "object", "properties": ROUTE_FIELDS, "required": ["name", "mechanism", "status", "progress", "frontier"]}},
                      "checkpoint": {"type": "object", "properties": CHECKPOINT_FIELDS, "required": ["write"]},
+                     "instructions": {"type": "array", "description": "Your answer to each member instruction you took into account (state lists them): its id, and what you changed, or why you did not follow it. The member reads it in their conversation with you.",
+                                      "items": {"type": "object", "properties": {"id": {"type": "integer"}, "response": {"type": "string"}}, "required": ["id", "response"]}},
                      "stop": {"type": "boolean"}}, "required": ["summary", "guidance", "lanes"]}},
     {"name": "wait", "description": "Sleeps until the workers report something new, or for at most this many minutes (up to 20), then says what is new.",
      "inputSchema": {"type": "object", "properties": {"minutes": {"type": "number"}}, "required": ["minutes"]}},
@@ -6232,9 +6244,25 @@ def close_statements(facts, statement, limit=3, share=0.7):
     return [f for score, f in scored[:limit] if score >= share]
 
 
+JUMP_WORDS = {"first": 1, "second": 2, "double": 2, "third": 3, "triple": 3, "fourth": 4, "fifth": 5, "sixth": 6}
+JUMP_RE = re.compile(r"(?:\\emptyset|\\varnothing|\u2205|(?<![\w.])0)\s*(?:\^\s*\{?\s*\(\s*(\d+)\s*\)\s*\}?|\^\s*\{\s*((?:\\prime\s*)+)\}|\^\s*\{\s*('+)\s*\}|((?:'|\u2032)+))")
+
+
+def search_words(s):
+    """The words a search matches: the n-th jump of the empty set is one word, jumpN, however it is written (0''', \\emptyset''',
+    \\emptyset^{(3)}, ∅''', "third jump"). Read as plain words, ∅'' and ∅''' were the same and 0''' shared nothing with \\emptyset''':
+    on 15 December 2026 a search for DNC relative to the third jump ranked fact 2768, which writes 0''', 24th."""
+    def jump(m):
+        n = m.group(1) or (m.group(2) and m.group(2).count("prime")) or len(m.group(3) or m.group(4) or "")
+        return f" jump{int(n)} "
+    s = JUMP_RE.sub(jump, str(s))
+    s = re.sub(r"\b(first|second|double|third|triple|fourth|fifth|sixth)\s+jumps?\b", lambda m: f" jump{JUMP_WORDS[m.group(1).lower()]} ", s, flags=re.I)
+    return re.findall(r"[a-z0-9]+|\\[a-z]+", s.lower())
+
+
 def ranked(rows, query, text, limit):
     """BM25 over a small corpus: enough to find the facts and notes a worker needs, without a server round trip."""
-    words = lambda s: re.findall(r"[a-z0-9]+|\\[a-z]+", str(s).lower())
+    words = search_words
     q = set(words(query))
     docs = [(r, words(text(r))) for r in rows]
     if not q or not docs:
@@ -6245,7 +6273,9 @@ def ranked(rows, query, text, limit):
     out = []
     for r, d in docs:
         tf = collections.Counter(w for w in d if w in q)
-        score = sum((tf[w] * 2.2) / (tf[w] + 1.2 * (0.25 + 0.75 * len(d) / avg)) * (1 + (n - df[w] + 0.5) / (df[w] + 0.5)) for w in tf)
+        # The usual logarithmic weight: without the logarithm a word in 215 facts outweighed one in 745 by 24 to 8, so a fact with the
+        # rare word alone ranked above one with both (15 December 2026).
+        score = sum((tf[w] * 2.2) / (tf[w] + 1.2 * (0.25 + 0.75 * len(d) / avg)) * math.log(1 + (n - df[w] + 0.5) / (df[w] + 0.5)) for w in tf)
         if score > 0:
             out.append((score, r))
     return [r for _, r in sorted(out, key=lambda x: -x[0])[:max(1, min(int(limit or 10), 50))]]
@@ -6261,6 +6291,9 @@ class ProverToolbox:
         self.seen_facts, self.seen_notes = None, 0
         self.lock = threading.Lock()
         self.facts, self.notes, self.loaded, self.last_note = {}, [], 0, 0
+        self.instructions_seen = 0  # how many instructions waited when the lead last looked: wait() wakes up for a new one
+        # The facts this round had before it, sent to the platform now and then (consulted()): members see what a run took into account.
+        self.consulted, self.sent, self.flushed = {k: set() for k in ("given", "shown", "read", "cited")}, {k: set() for k in ("given", "shown", "read", "cited")}, 0
         self.refresh(force=True)
 
     def refresh(self, force=False):
@@ -6276,6 +6309,39 @@ class ProverToolbox:
         if new:
             self.last_note = max(self.last_note, new[-1]["id"])
         self.loaded = time.time()
+
+    def saw(self, how, ids):
+        with_ids = {int(i) for i in ids or [] if str(i).isdigit() and int(i) in self.facts}
+        self.consulted[how] |= with_ids
+        self.flush()
+
+    def flush(self, force=False):
+        """Sends what was consulted since the last call, at most once a minute unless forced (the round's end)."""
+        if not force and time.time() - self.flushed < 60:
+            return
+        new = {k: sorted(v - self.sent[k]) for k, v in self.consulted.items()}
+        if not any(new.values()):
+            return
+        self.flushed = time.time()
+        try:
+            self.api.post(f"/api/prover/rounds/{self.round['id']}/consulted", new)
+            for k, v in new.items():
+                self.sent[k] |= set(v)
+        except (ApiError, OSError):
+            pass  # an older platform, or a passing error: the record is a view, never needed for the search
+
+    def named(self, *texts):
+        """The fact ids a text of the lead names: what it cited in its guidance."""
+        return {int(m) for t in texts for m in re.findall(r"(?<![\w.$])(\d{1,7})(?!\w|\.\d)", str(t or "")) if int(m) in self.facts}
+
+    def closest(self, n=30):
+        """The facts closest to the problem, for the start of a round: the question, the goal and the current guidance's summary."""
+        g = self.campaign.get("guidance") or {}
+        text = " ".join(str(x or "") for x in (getattr(self, "question", None), self.campaign.get("goal"), g.get("summary")))
+        return ranked(list(self.facts.values()), text, lambda f: f"{f['label']} {f['title']} {f['statement']}", n) if text.strip() else []
+
+    def waiting_instructions(self):
+        return [i for i in self.campaign.get("instructions") or [] if i.get("status") == "waiting"]
 
     def brief(self, f):
         return {"id": f["id"], "label": f["label"], "title": f["title"], "kind": f["kind"], "status": f["status"], "usable": f.get("usable", False),
@@ -6299,7 +6365,9 @@ class ProverToolbox:
         lane = self.round.get("lane")
         lanes = g.get("lanes") or []
         mine = lanes[lane] if lane is not None and lane < len(lanes) else None
-        return {"summary": g.get("summary"), "guidance": g.get("guidance"), "your_lane": mine, "lanes": lanes, "updated_at": g.get("at"), "status": c.get("status")}
+        waiting = [{"text": i["text"], "at": i["at"]} for i in c.get("instructions") or [] if i.get("status") == "waiting"]
+        return {"summary": g.get("summary"), "guidance": g.get("guidance"), "your_lane": mine, "lanes": lanes, "updated_at": g.get("at"), "status": c.get("status"),
+                **({"member_instructions": waiting, "member_instructions_note": "The lead has not taken these into its guidance yet: follow them where they concern your lane."} if waiting else {})}
 
     def tool_state(self):
         self.refresh(force=True)
@@ -6308,40 +6376,55 @@ class ProverToolbox:
         notes = [{k: n.get(k) for k in ("id", "kind", "claim", "evidence", "fact_id")} for n in self.notes if n["id"] > self.seen_notes][-80:]
         self.seen_notes = self.notes[-1]["id"] if self.notes else 0
         c = self.campaign_now()
+        self.campaign["instructions"] = c.get("instructions") or []
+        waiting = self.waiting_instructions()
+        self.instructions_seen = len(waiting)
         running = [{"lane": x.get("lane"), "client": x.get("client_name"), "model": x.get("ai_model"), "since": x.get("started_at")} for x in c.get("recent_rounds") or [] if x.get("status") == "running" and x.get("kind") == "worker"]
         recent = [{k: x.get(k) for k in ("kind", "lane", "status", "facts", "rejected", "notes", "summary_text")} for x in (c.get("recent_rounds") or [])[:20] if x.get("status") != "running"]
         return {"minutes_left": max(0, round((self.deadline - time.time()) / 60)), "guidance": c.get("guidance"), "status": c.get("status"),
+                "member_instructions": waiting,
                 "checkpoint": c.get("checkpoint"), "audit_due": c.get("audit_due", False),
                 "new_notes": notes, "new_facts": new_facts[:80], "usable_facts": sum(1 for f in self.facts.values() if f.get("usable")), "running": running, "recent_rounds": recent}
 
-    def tool_set_guidance(self, summary, guidance, lanes, elaboration="", stop=False, routes=None, checkpoint=None):
-        body = {"summary": summary, "elaboration": elaboration, "guidance": guidance, "lanes": lanes, "stop": bool(stop)}
+    def tool_set_guidance(self, summary, guidance, lanes, elaboration="", stop=False, routes=None, checkpoint=None, instructions=None):
+        body = {"summary": summary, "elaboration": elaboration, "guidance": guidance, "lanes": lanes, "stop": bool(stop), "instructions": instructions or []}
+        self.saw("cited", self.named(summary, elaboration, guidance, json.dumps(lanes, ensure_ascii=False)))
         if routes is not None:
             body["routes"] = routes
         if checkpoint:
             body["checkpoint"] = checkpoint
         r = self.api.post(f"/api/prover/rounds/{self.round['id']}/lead", body)
-        return {"saved": True, "paused": r.get("paused", False), "checkpoint_id": r.get("checkpoint_id")}
+        left = [i["id"] for i in self.waiting_instructions() if i["id"] not in set(r.get("instructions_applied") or [])]
+        self.campaign["instructions"] = [i for i in self.campaign.get("instructions") or [] if i.get("id") in left or i.get("status") != "waiting"]
+        self.instructions_seen = len(left)
+        return {"saved": True, "paused": r.get("paused", False), "checkpoint_id": r.get("checkpoint_id"),
+                **({"instructions_still_waiting": left} if left else {})}
 
     def tool_wait(self, minutes):
         end = min(time.time() + max(0.0, min(float(minutes), 20.0)) * 60, self.deadline - 60)
         last = self.notes[-1]["id"] if self.notes else 0
         while time.time() < end:
-            new = self.api.get(f"/api/prover/campaigns/{self.campaign['id']}/notes?since={last}").get("notes") or []
-            if new:
-                return {"new_notes": len(new), "minutes_left": max(0, round((self.deadline - time.time()) / 60))}
+            got = self.api.get(f"/api/prover/campaigns/{self.campaign['id']}/notes?since={last}")
+            new = got.get("notes") or []
+            told = int(got.get("instructions_waiting") or 0) > self.instructions_seen
+            if new or told:
+                return {"new_notes": len(new), "minutes_left": max(0, round((self.deadline - time.time()) / 60)),
+                        **({"member_instructions": "A member sent an instruction: call state."} if told else {})}
             time.sleep(max(0.05, min(self.opts.wait_poll, end - time.time())))
         return {"new_notes": 0, "minutes_left": max(0, round((self.deadline - time.time()) / 60))}
 
-    def tool_fact_search(self, query, limit=10):
+    def tool_fact_search(self, query, limit=20):
         self.refresh()
-        return {"results": [self.brief(f) for f in ranked(list(self.facts.values()), query, lambda f: f"{f['label']} {f['title']} {f['statement']}", limit)]}
+        found = ranked(list(self.facts.values()), query, lambda f: f"{f['label']} {f['title']} {f['statement']}", limit)
+        self.saw("shown", [f["id"] for f in found])
+        return {"results": [self.brief(f) for f in found]}
 
     def tool_fact_read(self, id):
         self.refresh()
         f = self.facts.get(int(id))
         if not f:
             return {"error": f"No fact {id} in this project."}
+        self.saw("read", [f["id"]])
         return {**self.brief(f), "statement": f["statement"], "proof": f["proof"], "depends_on": f["deps"], "glossary": f.get("glossary"),
                 "references": f.get("external_refs"), "basis": f.get("basis")}
 
@@ -6400,6 +6483,7 @@ class ProverToolbox:
         bad = self.unusable(deps)
         if bad:
             return {"accepted": False, "error": f"Facts {bad} are not usable yet: verify them with fact_verify, or do without them."}
+        self.saw("cited", deps)
         empty = proof_precheck(statement, proof)
         if empty:
             return {"accepted": False, "error": empty + " The verifier was not called."}
@@ -6566,14 +6650,39 @@ def team_strategies_text(strategies, related=None):
 
 def prover_problem(campaign, toolbox, round_):
     g = campaign.get("guidance") or {}
-    lane = round_.get("lane_task")
+    lane = (round_ or {}).get("lane_task")
     parts = [f"# Problem\n\nCampaign {campaign['id']} of project {campaign['project_id']}.", campaign.get("goal") or "",
              f"Question: {toolbox.question}" if getattr(toolbox, "question", None) else "",
              danus_notation(toolbox.notation and [{"symbol": e["symbol"], "meaning": e["meaning"], "note": e.get("note")} for e in toolbox.notation]),
              f"## The lead's guidance\n\n{g.get('summary') or ''}\n\n{g.get('guidance') or ''}" if g else "## The lead's guidance\n\nNone yet: start from the problem.",
              team_strategies_text(campaign.get("team_strategies"), campaign.get("related_strategies")) if getattr(toolbox, "role", "") == "lead" else "",
+             instructions_text(campaign, getattr(toolbox, "role", "") == "lead"),
+             closest_text(toolbox) if round_ is not None else "",
              f"## Your lane: {lane['title']}\n\n{lane['task']}" if lane else "## Your lane\n\nFree: choose the most useful open direction."]
     return "\n\n".join(x for x in parts if x)
+
+
+def instructions_text(campaign, lead):
+    """What members told the search and the lead has not answered yet: the lead answers each in set_guidance."""
+    waiting = [i for i in campaign.get("instructions") or [] if i.get("status") == "waiting"]
+    if not waiting:
+        return ""
+    how = ("Members sent these instructions from their conversation with you. They come first: change the guidance and the lanes "
+           "accordingly, and answer each one in \"instructions\" (its id, and what you changed, or why you did not follow it).") if lead else (
+           "Members sent these instructions, and the lead has not taken them into its guidance yet: follow them where they concern your lane.")
+    return "## Instructions from members\n\n" + how + "\n\n" + "\n".join(f"- [{i['id']}] ({i.get('at') or ''}) {i['text']}" for i in waiting)
+
+
+def closest_text(box, n=30):
+    """The facts closest to the problem, given at the start of every round. A lead that only searched missed fact 2768, which
+    answered half of its plan (15 December 2026): search further, but begin with these."""
+    found = box.closest(n) if hasattr(box, "closest") else []
+    if not found:
+        return ""
+    box.saw("given", [f["id"] for f in found])
+    lines = [f"- {f['id']} ({f['status']}{', usable' if f.get('usable') else ''}): {f['title']} — {' '.join(str(f['statement']).split())[:300]}" for f in found]
+    return ("## Facts closest to the problem\n\nThe facts of the project whose words are closest to the question and the current summary. "
+            "Read those that matter in full with fact_read, and search for more: a fact can state what you need in other words.\n\n" + "\n".join(lines))
 
 
 def prover_chat(run, raw):
@@ -6583,6 +6692,10 @@ def prover_chat(run, raw):
         raise Stop("The proof search must have started before you can talk to its main agent.")
     api, _ = connect()
     path = f"/api/prover/runs/{s['task_id']}/chat"
+    instruction = str(raw.get("instruction") or "").strip()
+    if instruction:
+        # No AI here: the lead reads it at once (wait and the beat wake it up) and answers in this conversation once applied.
+        return api.post(path, {"kind": "instruction", "text": instruction[:4000]})
     question = str(raw.get("question") or "").strip()
     if not question and not raw.get("retry"):
         return api.get(path)
@@ -6599,7 +6712,7 @@ def prover_chat(run, raw):
         campaign = api.get(f"/api/prover/campaigns/{s['campaign_id']}")
         notes = api.get(f"/api/prover/campaigns/{s['campaign_id']}/notes").get("notes") or []
         recent = campaign.get("recent_rounds") or []
-        context = {"goal": campaign.get("goal"), "status": s.get("status"), "latest_plan": campaign.get("guidance"),
+        context = {"goal": campaign.get("goal"), "status": s.get("status"), "latest_plan": campaign.get("guidance"), "member_instructions": campaign.get("instructions") or [],
                    "checkpoint": campaign.get("checkpoint"), "rounds": recent[:16], "facts_from_run": (s.get("facts") or [])[-80:],
                    "notes": [{**n, "claim": (n.get("claim") or "")[:800], "evidence": (n.get("evidence") or "")[:1200]} for n in notes[-30:]],
                    "member_question": chat.get("pending_text"),
@@ -6609,7 +6722,9 @@ def prover_chat(run, raw):
             context["question"] = {"title": q.get("title"), "statement": (q.get("statement_text") or "")[:6000]}
         prompt = (f"{SAFETY}\n\nYou are the main agent of this proof search. Answer member_question using the saved "
                   "plan, notes, rounds and conversation. Distinguish checked results, attempts and open points. "
-                  "Say when the saved information does not answer the question. This reply is for discussion and cannot change the run. "
+                  "Say when the saved information does not answer the question. This reply is for discussion and cannot change the run: "
+                  "to change it, the member sends an instruction (Instruct, next to Ask), which the lead applies and answers here; "
+                  "member_instructions shows those sent and how the lead answered them. "
                   "Read chat.json in the current folder to begin.")
         with ai_folder("oq-prover-chat-") as tmp:
             folder = pathlib.Path(os.path.realpath(tmp))
@@ -6628,6 +6743,18 @@ def prover_chat(run, raw):
         return api.post(path, {"kind": "reply", "question_id": chat["pending_id"], "text": reply, "ai_model": used, "generation_seconds": seconds})
     finally:
         run.chat_lock.release()
+
+
+def prover_consulted(run, raw):
+    """The facts the run's search took into account, as the platform recorded them for its campaign."""
+    s = run.read()
+    if int(raw.get("task_id") or 0) != s.get("task_id") or not s.get("campaign_id"):
+        raise Stop("The proof search must have started before its facts can be shown.")
+    api, _ = connect()
+    try:
+        return api.get(f"/api/prover/campaigns/{int(s['campaign_id'])}/consulted")
+    except ApiError as e:
+        raise Stop("The platform does not record the facts a search reads yet." if e.status == 404 else str(e)) from e
 
 
 def resolve_prover_model(provider, model):
@@ -6658,16 +6785,31 @@ def prover_round(api, campaign, round_, opts):
             except ApiError:
                 box.question = None
         if round_["kind"] == "lead" and not session:
-            usable = [box.brief(f) for f in box.facts.values() if f.get("usable")][-400:]
+            # Before 15 December 2026 this lead saw only the 400 newest usable facts, and on a project of 5,111 facts it missed fact
+            # 2768, which answered half of its plan. It now gets the facts closest to the problem, the newest, and every fact in
+            # facts.jsonl, which it can search.
+            closest = box.closest(80)
+            box.saw("given", [f["id"] for f in closest])
+            near = {f["id"] for f in closest}
+            usable = [box.brief(f) for f in box.facts.values() if f.get("usable") and f["id"] not in near][-200:]
+            with open(workdir / "facts.jsonl", "w", encoding="utf-8") as out:
+                for f in box.facts.values():
+                    out.write(json.dumps({"id": f["id"], "title": f["title"], "status": f["status"], "usable": bool(f.get("usable")),
+                                          "statement": f["statement"]}, ensure_ascii=False) + "\n")
             stats = api.get(f"/api/prover/campaigns/{campaign['id']}").get("recent_rounds") or []
-            (workdir / "lead.json").write_text(json.dumps({"problem": prover_problem(campaign, box, {}), "previous": campaign.get("guidance"),
+            (workdir / "lead.json").write_text(json.dumps({"problem": prover_problem(campaign, box, None), "previous": campaign.get("guidance"),
                                                            "checkpoint": campaign.get("checkpoint"), "audit_due": campaign.get("audit_due", False), "notes": box.notes[-300:],
-                                                           "usable_facts": usable, "rounds": stats[:60], "team_strategies": campaign.get("team_strategies") or [],
+                                                           "member_instructions": box.waiting_instructions(),
+                                                           "closest_facts": [box.brief(f) for f in closest], "newest_usable_facts": usable,
+                                                           "rounds": stats[:60], "team_strategies": campaign.get("team_strategies") or [],
                                                            "related_strategies": campaign.get("related_strategies") or []},
                                                           ensure_ascii=False, indent=1), encoding="utf-8")
             prompt = f"{SAFETY}\n\n" + PROVER_LEAD.format(lanes=max(1, opts.workers * 2), rules=PROVER_RULES, strategy=PROVER_STRATEGY) + "\n\nRead lead.json in the current folder to begin."
             answer, model, seconds = run_ai(opts.provider, prompt, PROVER_SCHEMAS["lead"], workdir, model, True, opts.round_seconds, **({"effort": effort} if effort else {}))
-            api.post(f"/api/prover/rounds/{round_['id']}/lead", {**answer, "generation_seconds": seconds})
+            box.saw("cited", box.named(answer.get("summary"), answer.get("elaboration"), answer.get("guidance"), json.dumps(answer.get("lanes") or [], ensure_ascii=False)))
+            box.flush(force=True)
+            api.post(f"/api/prover/rounds/{round_['id']}/lead", {**answer, "instructions": [i for i in answer.get("instructions") or [] if str(i.get("response") or "").strip()],
+                                                                "generation_seconds": seconds})
             return round(seconds), str(answer.get("summary") or "")[:500]
         (workdir / "PROBLEM.md").write_text(prover_problem(campaign, box, round_), encoding="utf-8")
         gate = ProverGateway(box)
@@ -6720,6 +6862,7 @@ def prover_round(api, campaign, round_, opts):
                 prompt = f"{SAFETY}\n\n{role}\n\nYou are woken up again: call state to see what changed since your last look, then continue the control loop."
         finally:
             gate.close()
+            box.flush(force=True)
         return round(active if session else time.time() - started), said[:1000]
 
 
@@ -6798,7 +6941,9 @@ def prover_wake(api, box, opts):
             c = api.get(f"/api/prover/campaigns/{box.campaign['id']}")
             if c.get("status") != "active":
                 return False
-            if api.get(f"/api/prover/campaigns/{box.campaign['id']}/notes?since={last}").get("notes"):
+            got = api.get(f"/api/prover/campaigns/{box.campaign['id']}/notes?since={last}")
+            # A member's instruction wakes the lead too: it is answered at once, not at the next beat.
+            if got.get("notes") or int(got.get("instructions_waiting") or 0) > box.instructions_seen:
                 return True
         except ApiError:
             pass
@@ -7420,6 +7565,8 @@ def make_handler(service, token, port):
                 service.danus.request_stop()
             elif path == "/api/prover/chat":
                 return service.danus.chat(b)
+            elif path == "/api/prover/consulted":
+                return prover_consulted(service.danus, b)
             elif path == "/api/danus/options":
                 return danus_options(int(b.get("project_id") or 0))
             else:
@@ -8973,6 +9120,34 @@ main.chat-page{max-width:none;padding:0;background:var(--panel);height:100vh;hei
 .chat-send:enabled:hover{background:var(--accent)}.chat-send:disabled{background:var(--line);opacity:1;color:var(--muted);cursor:default}
 .chat-privacy{justify-content:center;gap:6px;color:var(--muted);font-size:12px;line-height:1.45;margin:12px 0 16px}
 .chat-retry{justify-content:space-between;gap:8px;background:var(--panel2);padding:12px 16px;border-radius:16px;text-align:left}
+.run-card{padding:0;overflow:hidden}.run-card>.hero{border-radius:0}.run-card .hero>div>span{display:block}.run-tally{display:block;margin-top:4px;color:var(--muted);font-size:13px;font-variant-numeric:tabular-nums}
+.run-card .hero>.run-acts{display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end;flex:none}.run-body{padding:6px 22px 14px}.run-limit{color:var(--muted);font-size:13px}
+.run-card>details.fc{border-top:1px solid var(--line);padding:14px 22px}.run-card>details.fc>summary{cursor:pointer;font-weight:650}
+@media(max-width:680px){.run-card .hero>.run-acts{flex:1 1 100%}.run-acts .btn{flex:1 1 auto}.run-body,.run-card>details.fc{padding-inline:18px}}
+.run-form>h3:first-of-type{margin-top:4px}.run-form>.note{margin:8px 0 0}.adv .proof-models{margin:0 0 12px;padding:4px 0 12px;border-top:0}
+.fc-tabs{display:inline-flex;gap:2px;padding:3px;margin:12px 0 10px;border-radius:99px;background:var(--panel2);border:1px solid var(--line)}
+.fc-tabs button{border:0;background:none;color:var(--muted);font:inherit;font-size:13px;font-weight:600;padding:6px 14px;border-radius:99px;cursor:pointer}
+.fc-tabs button.on{background:var(--panel);color:var(--text);box-shadow:var(--shadow)}.fc-tabs button span{font-variant-numeric:tabular-nums;color:var(--muted);font-weight:500;margin-left:2px}
+.fc-group{margin:16px 0 0;font-size:13px;font-weight:650}.fc-group span{color:var(--muted);font-weight:500;margin-left:4px}
+.fc-meta{grid-column:2;color:var(--muted);font-size:12.5px;line-height:1.5;overflow-wrap:anywhere}.fc-state.bad{background:var(--badbg,#fee4e2);border-color:transparent;color:var(--bad)}.fc-state.warn{background:var(--warnbg);border-color:transparent;color:var(--warn)}
+button.linkish{border:0;background:none;padding:0;font:inherit;color:var(--accent);cursor:pointer;text-decoration:underline;text-underline-offset:2px}
+.fc summary small{display:block;color:var(--muted);font-size:13px;font-weight:400;margin-top:2px}
+.fc-list{list-style:none;margin:10px 0 0;padding:0;display:grid;gap:2px}
+.fc-row{display:grid;grid-template-columns:3.5em minmax(0,1fr);gap:6px 12px;align-items:baseline;padding:10px 4px;border-top:1px solid var(--line)}
+.fc-id{font-variant-numeric:tabular-nums;color:var(--muted)}.fc-title{min-width:0;overflow-wrap:anywhere}
+.fc-hows{grid-column:2;display:flex;flex-wrap:wrap;gap:5px;align-items:center}
+.fc-how,.fc-state{font-size:12px;padding:2px 8px;border-radius:99px;background:var(--panel2);border:1px solid var(--line);white-space:nowrap}
+.fc-how.cited{background:var(--soft);border-color:transparent;color:var(--accent2)}.fc-state.good{background:var(--goodbg);border-color:transparent;color:var(--good)}
+.fc-hows .btn{padding:4px 10px;font-size:12px}
+.fc-none{display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between;background:var(--panel2);border-radius:12px;padding:10px 14px;margin-top:10px}
+@media(max-width:640px){.fc-row{grid-template-columns:2.8em minmax(0,1fr)}}
+.chat-mode{display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin:0 0 10px -6px;font-size:12px;color:var(--muted)}
+.chat-mode button{padding:5px 12px;border-radius:99px;border-color:var(--line);font-size:13px;font-weight:550;color:var(--muted)}
+.chat-mode button.on{background:var(--text);border-color:var(--text);color:var(--panel)}
+.chat-mode-note{flex:1 1 220px;line-height:1.4}
+.chat-kind{display:flex;align-items:center;gap:5px;justify-content:flex-end;font-size:12px;color:var(--muted);margin:0 6px 5px}
+.chat-kind.done{color:var(--good)}.chat-kind svg{flex:none}
+.instruction .chat-text{border:1px solid color-mix(in srgb,var(--accent2) 45%,var(--line));background:var(--soft)}
 @media(max-width:900px){.chat-header{padding:14px 16px;gap:3px}.chat-header .chat-action{padding:8px}.chat-stop span{display:none}.chat-prompts{max-width:390px}}
 @media(max-width:680px){
   .app:has(.chat-page){display:flex;height:100dvh;min-height:0;flex-direction:column;align-items:stretch}
@@ -9105,9 +9280,16 @@ const runLabels={starting:['Starting','warn'],running:['Running','good'],finishi
 const limitPlace=r=>{r=String(r||'');return/^Outside your working hours|^Daily (?:task|time|token) limit reached|usage is at \d+%, and your limit is \d+%/.test(r)?'limits':/reached your cap of \$/.test(r)?'accounts':/\(stop set at \d+%\)/.test(r)?'run':/^Paused by you|paused on this computer/.test(r)?'paused':null};
 const limitLink=r=>{const p=limitPlace(r);return p==='limits'?'<button class="btn sm" data-go=limits title="Opens the Limits page, where the daily caps, the working hours and the share of your subscription this computer may use are set.">Change the limit</button>':p==='accounts'?'<button class="btn sm" data-go=account title="Opens the Accounts page, where the monthly cap of your Claude API key is set.">Change the cap</button>':''};
 const waitText=r=>{const left=r.retry_at?Math.max(0,r.retry_at-Date.now()/1000):0;return`${e(r.wait_reason||'Your usage limit is reached.')} It continues by itself${r.retry_at?`, in about ${fmtMin(left/60)}`:' once the limit resets'}: keep this app open and this computer awake. Nothing found so far is lost, and the waiting time does not count in the ${r.minutes?fmtMin(r.minutes)+' of ':''}running time.`};
-const runStatus=r=>{if(!r.status||r.status==='idle')return'';const l=runLabels[r.status]||[r.status,''];const active=r.active;let h=`<section class="panel hero ${r.status==='running'?'on':active?'hold':''}"><span class=dot></span><div><b>${r.status==='waiting'?(r.retry_at?`Proof search paused until ${e(when(r.retry_at))}`:'Proof search paused until the limit resets'):`Proof search: ${e(l[0])}`}</b><span>${r.status==='waiting'?waitText(r)+(limitPlace(r.wait_reason)==='run'?' This is the stop chosen for this run: a new run can use a higher one.':''):r.status==='finishing'?'The time is up: each agent finishes the round it is in, so that its work is not lost, then stops (at most 60 more minutes).':active?'Your limits are checked continuously.':r.stop_reason?(r.status==='failed'?'Stopped: '+e(r.stop_reason):'Stopped at '+e(r.stop_reason)+'.'):''}</span></div>${r.status==='waiting'?limitLink(r.wait_reason):''}${active?`<button class="btn danger" data-a=danusstop ${r.status==='stopping'?'disabled':''}>${r.status==='stopping'?'Stopping…':'Stop now'}</button>`:''}</section>`;
- if(active){const sec=r.active_seconds||0;h+='<section class=panel><h2>This run</h2>'+(r.minutes?meter('Running time',sec/60,r.minutes,`${fmtMin(sec/60)} of ${fmtMin(r.minutes)}`):meter('Running time',0,0,`${fmtMin(sec/60)}, no time limit`));for(const w of S.windows||[]){const cap=w.name==='weekly'?Math.min(r.stop_weekly,S.limits.max_weekly_percent):Math.min(r.stop_session,S.limits.max_session_percent);h+=meter(`${w.name==='weekly'?'Weekly':'Session'} usage`,w.used,100,`${w.used}%, stops at ${cap}%`+(w.resets_at?' · resets '+when(w.resets_at):''),cap)}h+=`<div class=row><div><b>New facts</b><small>${r.on_limit==='resume'?'Continues automatically after each reset':'Ends at the first limit'}</small></div><span class="pill good">${r.fact_count}</span></div></section>`}
- else if(r.status&&r.status!=='idle')h+=`<section class=panel><div class=row><div><b>Last run</b><small>${fmtMin((r.active_seconds||0)/60)} of computing</small></div><span class="pill good">${r.fact_count} new fact${r.fact_count===1?'':'s'}</span></div></section>`;return h};
+// The run in one card: its state, what it produced, the conversation with its main agent, the meters while it runs, and the facts it used.
+const runStatus=r=>{if(!r.status||r.status==='idle')return'';const l=runLabels[r.status]||[r.status,''];const active=r.active,sec=r.active_seconds||0;
+ const title=r.status==='waiting'?(r.retry_at?`Proof search paused until ${e(when(r.retry_at))}`:'Proof search paused until the limit resets'):`Proof search: ${e(l[0])}`;
+ const why=r.status==='waiting'?waitText(r)+(limitPlace(r.wait_reason)==='run'?' This is the stop chosen for this run: a new run can use a higher one.':''):r.status==='finishing'?'The time is up: each agent finishes the round it is in, so that its work is not lost, then stops (at most 60 more minutes).':active?'Your limits are checked continuously.':r.stop_reason?(r.status==='failed'?'Stopped: '+e(r.stop_reason):'Stopped at '+e(r.stop_reason)+'.'):'';
+ const ai=r.engine?(r.engine==='claude'?'Claude':'ChatGPT')+' agents':'';
+ const nf=`${r.fact_count||0} new fact${r.fact_count===1?'':'s'}`,tally=[S.connected&&canChat(r)?`<button class=linkish data-fc-tab=produced title="Show the facts this run produced">${nf}</button>`:nf,active?'':`${fmtMin(sec/60)} of computing`,ai].filter(Boolean).join(' · ');
+ const chat=S.connected&&canChat(r)?`<button class="btn ${active?'':'primary'}" data-a=chat-open title="Ask about this run’s strategy and progress, or tell its main agent what to change. Replies are saved in Mail. This does not start a new search.">${chatIcon('chat',16)} Talk to the main agent</button>`:'';
+ let h=`<section class="panel run-card"><div class="hero ${r.status==='running'?'on':active?'hold':''}"><span class=dot></span><div><b>${title}</b><span>${why}</span><small class=run-tally>${tally}</small></div><div class=run-acts>${r.status==='waiting'?limitLink(r.wait_reason):''}${chat}${active?`<button class="btn danger" data-a=danusstop ${r.status==='stopping'?'disabled':''}>${r.status==='stopping'?'Stopping…':'Stop now'}</button>`:''}</div></div>`;
+ if(active){h+='<div class=run-body>'+(r.minutes?meter('Running time',sec/60,r.minutes,`${fmtMin(sec/60)} of ${fmtMin(r.minutes)}`):meter('Running time',0,0,`${fmtMin(sec/60)}, no time limit`));for(const w of S.windows||[]){const cap=w.name==='weekly'?Math.min(r.stop_weekly,S.limits.max_weekly_percent):Math.min(r.stop_session,S.limits.max_session_percent);h+=meter(`${w.name==='weekly'?'Weekly':'Session'} usage`,w.used,100,`${w.used}%, stops at ${cap}%`+(w.resets_at?' · resets '+when(w.resets_at):''),cap)}h+=`<small class=run-limit>${r.on_limit==='resume'?'Continues automatically after each reset.':'Ends at the first limit.'}</small></div>`}
+ return h+(S.connected?consultedPanel(r):'')+'</section>'};
 // Ready-made settings for a run, the suggestion for the goal first; the detailed fields are under Advanced, where a change makes it "Custom".
 const runChoices=o=>{const a=danusAdvice(o,R.goal,S.danus.engine);return[['suggested','Suggested',`${a.workers} agent${a.workers===1?'':'s'}, ${fmtMin(a.minutes)}. Based on your goal.`,{workers:a.workers,minutes:a.minutes,on_limit:'resume',finish_round:1}],
  ['short','Short try','1 agent, 1 h. A first look; it ends at a usage limit.',{workers:1,minutes:60,on_limit:'stop',finish_round:1}],
@@ -9127,10 +9309,10 @@ const runForm=()=>{const l=S.limits;if(!R||!S.projects.some(p=>p.id===R.project_
  R.stop_weekly=Math.min(R.stop_weekly,l.max_weekly_percent);
  R.stop_session=Math.min(R.stop_session,l.max_session_percent);
  const o=O[R.project_id]||{questions:[],requests:[]};const time=R.minutes?fmtMin(R.minutes):'no time limit';const ch=runChoices(o);
- return`<section class="panel run-form"><h2>New proof search</h2><div class=grid><div><label class=f>Project<select data-r=project_id>${S.projects.map(p=>`<option value=${p.id} ${p.id===R.project_id?'selected':''} ${p.paused?'disabled':''}>${e(p.title)}${p.paused?' (paused)':''}</option>`).join('')}</select></label><label class=f>Goal<select data-r=goal><option value="">The whole project</option>${o.requests.length?`<optgroup label="Waiting requests">${o.requests.map(x=>`<option value="t${x.id}" ${R.goal==='t'+x.id?'selected':''}>${e(x.label)}</option>`).join('')}</optgroup>`:''}${o.questions.length?`<optgroup label="Questions">${o.questions.map(x=>`<option value="q${x.id}" ${R.goal==='q'+x.id?'selected':''}>${e(x.title)}</option>`).join('')}</optgroup>`:''}</select></label></div><div><label class=f>Instructions (optional)<textarea data-r=prompt rows=4 maxlength=4000 placeholder="For example: focus on the case k = 3">${e(R.prompt)}</textarea></label></div></div>
-${proofModels()}<h3>How long, and with how many agents</h3><div class="presets run-presets" role=radiogroup aria-label="Settings of the run">${ch.map(([id,label,desc])=>`<label class="preset ${R.preset===id?'on':''}"><input type=radio name=rpreset data-rp=${id} ${R.preset===id?'checked':''}><b>${label}</b><small>${e(desc)}</small></label>`).join('')}</div>
-<details class=adv data-keep=danus-advanced ${OPEN.has('danus-advanced')?'open':''}><summary>Advanced: agents, time and limits${R.preset==='custom'?' (custom)':''}</summary><div class=grid><div><label class=f><span>Parallel agents: <span id=rw>${R.workers}</span></span><small>More agents use your subscription faster.</small><input type=range min=1 max=7 data-r=workers value="${R.workers}"></label><label class=f>Running time (minutes)<small>Time spent waiting does not count.${S.danus.engine==='claude'?' Required with Claude.':' 0 means no time limit.'}</small><input type=number required min=${S.danus.engine==='claude'?1:0} max=43200 step=1 data-r=minutes value="${R.minutes}"></label><label class=check title="A round stopped in the middle is lost: nothing of it is kept for a later run."><input type=checkbox data-r=finish_round ${R.finish_round?'checked':''}> <span><b>Let each agent finish its round</b> when the time is up, at most 60 more minutes. Otherwise all stop at once.</span></label></div><div>${S.danus.engine==='claude'?`<div class=note>Claude does not report its usage percentage. The run stops at this time, or when Claude reports a limit. Your daily caps of the Limits page do not apply to it.</div>`:`<label class=f><span>Session usage reaches <span id=rs>${R.stop_session}</span>%</span><small>Your general limit is ${l.max_session_percent}%.</small><input type=range min=1 max=${l.max_session_percent} step=1 data-r=stop_session value="${R.stop_session}"></label><label class=f><span>Weekly usage reaches <span id=rk>${R.stop_weekly}</span>%</span><small>Your general limit is ${l.max_weekly_percent}%.</small><input type=range min=1 max=${l.max_weekly_percent} step=1 data-r=stop_weekly value="${R.stop_weekly}"></label>`}<h3>When a usage limit is reached</h3><label class=check><input type=radio name=onlimit data-r=on_limit value=stop ${R.on_limit==='stop'?'checked':''}> <span><b>End the run</b></span></label><label class=check><input type=radio name=onlimit data-r=on_limit value=resume ${R.on_limit==='resume'?'checked':''}> <span><b>Wait, and continue after the reset</b></span></label></div></div></details>
-<div id=adv>${adviceBox()}</div><div class=note id=runsum aria-live=polite>${runSummary(time)}</div><button class="btn primary run-btn" data-a=danusrun>▶ Start proving</button></section>`};
+ const pb=proverProblem(S.danus);return`<section class="panel run-form"><h2>New proof search</h2>${proverPanel(S.danus,pb)}<div class=grid><div><label class=f>Project<select data-r=project_id>${S.projects.map(p=>`<option value=${p.id} ${p.id===R.project_id?'selected':''} ${p.paused?'disabled':''}>${e(p.title)}${p.paused?' (paused)':''}</option>`).join('')}</select></label><label class=f>Goal<select data-r=goal><option value="">The whole project</option>${o.requests.length?`<optgroup label="Waiting requests">${o.requests.map(x=>`<option value="t${x.id}" ${R.goal==='t'+x.id?'selected':''}>${e(x.label)}</option>`).join('')}</optgroup>`:''}${o.questions.length?`<optgroup label="Questions">${o.questions.map(x=>`<option value="q${x.id}" ${R.goal==='q'+x.id?'selected':''}>${e(x.title)}</option>`).join('')}</optgroup>`:''}</select></label></div><div><label class=f>Instructions (optional)<textarea data-r=prompt rows=4 maxlength=4000 placeholder="For example: focus on the case k = 3">${e(R.prompt)}</textarea></label></div></div>
+<h3>How long, and with how many agents</h3><div class="presets run-presets" role=radiogroup aria-label="Settings of the run">${ch.map(([id,label,desc])=>`<label class="preset ${R.preset===id?'on':''}"><input type=radio name=rpreset data-rp=${id} ${R.preset===id?'checked':''}><b>${label}</b><small>${e(desc)}</small></label>`).join('')}</div>
+<details class=adv data-keep=danus-advanced ${OPEN.has('danus-advanced')?'open':''}><summary>Advanced: models, agents, time and limits${R.preset==='custom'?' (custom)':''}</summary>${proofModels()}<div class=grid><div><label class=f><span>Parallel agents: <span id=rw>${R.workers}</span></span><small>More agents use your subscription faster.</small><input type=range min=1 max=7 data-r=workers value="${R.workers}"></label><label class=f>Running time (minutes)<small>Time spent waiting does not count.${S.danus.engine==='claude'?' Required with Claude.':' 0 means no time limit.'}</small><input type=number required min=${S.danus.engine==='claude'?1:0} max=43200 step=1 data-r=minutes value="${R.minutes}"></label><label class=check title="A round stopped in the middle is lost: nothing of it is kept for a later run."><input type=checkbox data-r=finish_round ${R.finish_round?'checked':''}> <span><b>Let each agent finish its round</b> when the time is up, at most 60 more minutes. Otherwise all stop at once.</span></label></div><div>${S.danus.engine==='claude'?`<div class=note>Claude does not report its usage percentage. The run stops at this time, or when Claude reports a limit. Your daily caps of the Limits page do not apply to it.</div>`:`<label class=f><span>Session usage reaches <span id=rs>${R.stop_session}</span>%</span><small>Your general limit is ${l.max_session_percent}%.</small><input type=range min=1 max=${l.max_session_percent} step=1 data-r=stop_session value="${R.stop_session}"></label><label class=f><span>Weekly usage reaches <span id=rk>${R.stop_weekly}</span>%</span><small>Your general limit is ${l.max_weekly_percent}%.</small><input type=range min=1 max=${l.max_weekly_percent} step=1 data-r=stop_weekly value="${R.stop_weekly}"></label>`}<h3>When a usage limit is reached</h3><label class=check><input type=radio name=onlimit data-r=on_limit value=stop ${R.on_limit==='stop'?'checked':''}> <span><b>End the run</b></span></label><label class=check><input type=radio name=onlimit data-r=on_limit value=resume ${R.on_limit==='resume'?'checked':''}> <span><b>Wait, and continue after the reset</b></span></label></div></div></details>
+<div id=adv>${adviceBox()}</div><div class=note id=runsum aria-live=polite>${runSummary(time)}</div><button class="btn primary run-btn" data-a=danusrun ${pb?'disabled title="Choose an AI that is installed and signed in first"':''}>▶ Start proving</button></section>`};
 // What to choose for a goal: one question is deepened by few agents for longer; a question with open sub-questions or a whole project
 // shares out. Each agent first spends a round reading the project (often 20-30 minutes with Claude): a short run stops there.
 const danusAdvice=(o,goal,engine)=>{const q=goal&&goal[0]==='q'?(o.questions||[]).find(x=>'q'+x.id===goal):null,subs=q?q.open_subs||0:0,claude=engine==='claude';
@@ -9173,9 +9355,11 @@ return h+'</fieldset>'};
 const proverTool=d=>d.engine==='claude'?'claude':'codex';
 const proverProblem=d=>{const t=S.tools?.[proverTool(d)]||{},n=d.engine==='claude'?'Claude':'ChatGPT';return!t.installed?`${n} is not installed on ${here()}. Install it on the Accounts page, or choose the other AI below.`:!t.signed_in?`Sign in to ${n} on the Accounts page first.`:''};
 const PROVER_WARNING=d=>d.engine==='claude'?CLAUDE_WARNING():'Prove with ChatGPT, directly on '+here()+'?\n\nThe agents run in the Codex read-only sandbox: they have no shell, write nothing and have no network of their own, and they reach the project only through the prover\'s tools. But they CAN READ the files of your account, and what they read can be sent to ChatGPT as part of their work. They can search the web. This uses your ChatGPT subscription.';
-const proverPanel=(d,r)=>{const off=r.active?'disabled':'';return`<section class=panel><h2>AI of the agents</h2><div class=mode-pick role=radiogroup aria-label="AI of the agents"><label class=check><input type=radio name=pai data-pai=chatgpt ${d.engine!=='claude'?'checked':''} ${off}> <span><b>ChatGPT</b>. Stops at the session and weekly usage limits you set.</span></label><label class=check><input type=radio name=pai data-pai=claude ${d.engine==='claude'?'checked':''} ${off}> <span><b>Claude</b>. ${d.api_only?'Uses your Claude API key, as chosen on the Accounts page.':'Uses your plan and requires a time limit.'}</span></label><small class=block>A separate session checks each proof. If both AIs are signed in, the other AI checks it.${r.active?' Stop the proof search to change the AI.':''}</small></div></section>`};
+const proverPanel=(d,pb)=>{const off='';return`<h3>AI of the agents</h3><div class=mode-pick role=radiogroup aria-label="AI of the agents"><label class=check><input type=radio name=pai data-pai=chatgpt ${d.engine!=='claude'?'checked':''} ${off}> <span><b>ChatGPT</b>. Stops at the session and weekly usage limits you set.</span></label><label class=check><input type=radio name=pai data-pai=claude ${d.engine==='claude'?'checked':''} ${off}> <span><b>Claude</b>. ${d.api_only?'Uses your Claude API key, as chosen on the Accounts page.':'Uses your plan and requires a time limit.'}</span></label><small class=block>A separate session checks each proof. If both AIs are signed in, the other AI checks it.</small></div>${pb?`<div class=note role=status>${e(pb)} <button class=btn data-go=account>Open Accounts</button></div>`:''}`};
 // Proof-search chat. Keep the transcript scoped to the run, including requests still in flight.
-const chatState=r=>({id:r.task_id,open:!!r.active,data:null,error:'',busy:false,draft:'',sending:'',scroll:null,revision:0});
+const chatState=r=>({id:r.task_id,open:!!r.active,data:null,error:'',busy:false,draft:'',sending:'',sendingKind:'',mode:'ask',loaded:0,scroll:null,revision:0});
+// An instruction the lead has not answered yet: the conversation is read again every 20 seconds until it does.
+const chatWaiting=()=>(PC.data?.messages||[]).some(m=>m.instruction?.status==='waiting');
 let PC=chatState({});
 const canChat=r=>!!(r?.campaign_id&&r.task_id&&r.lead_model);
 const chatSendKey=ev=>ev.key==='Enter'&&!ev.shiftKey&&!ev.isComposing&&ev.keyCode!==229&&!ev.repeat;
@@ -9242,35 +9426,37 @@ function chatMarkdown(source,singleLine=false){
 
 async function requestLead(body={}){
   const state=PC;if(state.busy||!state.id)return;
-  state.busy=true;state.error='';state.sending=body.question||'';
+  const said=body.question||body.instruction||'';
+  state.busy=true;state.error='';state.sending=said;state.sendingKind=body.instruction?'instruction':'question';
   const refresh=()=>{
     state.revision++;
     if(PC===state&&view==='danus'&&state.open)render()
   };
-  if(body.question||body.retry){state.scroll=null;refresh()}
+  if(said||body.retry){state.scroll=null;refresh()}
   const post=async data=>{
     const r=await fetch('/api/prover/chat',{method:'POST',headers:{'Content-Type':'application/json','X-OQ-Token':T},body:JSON.stringify({task_id:state.id,...data})});
     const d=await r.json();if(!r.ok)throw new Error(d.error||'The conversation could not be loaded.');return d
   };
-  try{state.data=await post(body);if(body.question)state.draft=''}
+  try{state.data=await post(body);state.loaded=Date.now();if(said)state.draft=''}
   catch(err){
     state.error=err.message;
     // The question may already be in Mail even if the answer failed. Avoid resubmitting it.
-    if(body.question||body.retry)try{
-      state.data=await post({});
+    if(said||body.retry)try{
+      state.data=await post({});state.loaded=Date.now();
       if(body.question&&state.data.pending_id)state.draft=''
     }catch{state.data=null}
   }finally{
     state.sending='';state.busy=false;refresh();
-    if(PC===state&&view==='danus'&&state.open&&(body.question||body.retry)&&state.scroll==null&&!state.data?.pending_id)
+    if(PC===state&&view==='danus'&&state.open&&(said||body.retry)&&state.scroll==null&&!state.data?.pending_id)
       document.getElementById('prover-question')?.focus({preventScroll:true})
   }
 }
 function chatTurn(m,i){
-  const mine=m.speaker==='You',participant=m.speaker==='Participant';
-  const by=mine?'You':participant?'Participant':'Main agent';
-  return `<article class="chat-turn ${mine?'mine':participant?'participant':'agent'}" aria-label="${by}">
-    ${participant?'<b>Participant</b>':''}<div class=chat-text dir=auto>${chatMarkdown(m.text)}</div>
+  const mine=m.speaker==='You',participant=m.speaker==='Participant',told=m.instruction;
+  const by=(mine?'You':participant?'Participant':'Main agent')+(told?', instruction to the lead':'');
+  const kind=told?`<span class="chat-kind ${told.status==='applied'?'done':''}" ${told.status==='applied'?'':'role=status'}>${chatIcon(told.status==='applied'?'tick':'strategy',14)}Instruction to the lead · ${told.status==='applied'?'applied, its answer below':told.status==='sending'?'sending…':S.danus_run?.active?'the lead applies it at its next look, usually within minutes':'waiting: the search is stopped, and its lead applies it when a search on this goal runs again'}</span>`:'';
+  return `<article class="chat-turn ${mine?'mine':participant?'participant':'agent'}${told?' instruction':''}" aria-label="${by}">
+    ${participant?'<b>Participant</b>':''}${kind}<div class=chat-text dir=auto>${chatMarkdown(m.text)}</div>
     ${i==null?'':`<div class=chat-tools><button class=chat-action data-chat-copy="${i}" aria-label="Copy ${mine?'question':'message'}" title="Copy original text">${chatIcon('copy',16)}</button><span>${e(chatModel(m.model))}</span></div>`}
   </article>`
 }
@@ -9290,15 +9476,20 @@ const proverConversation=r=>{
   const welcome=`<div class=chat-welcome>${chatMark}<h2>Ask the main agent</h2>
     <p>Explore the latest plan, results and open questions from this proof search.</p>
     <div class=chat-prompts>${chatPrompts.map(([icon,label,text],i)=>`<button class=chat-action data-chat-prompt=${i} title="Insert this draft without sending it. ${e(text)}">${chatIcon(icon,16)}${label}</button>`).join('')}</div></div>`;
-  const composer=`<div class=chat-composer>
-    <textarea id=prover-question rows=1 maxlength=4000 aria-label="Ask the main agent" placeholder="Ask the main agent…" ${busy?'disabled':''}>${e(sending?'':draft)}</textarea>
+  const instruct=PC.mode==='instruct';
+  const modes=`<div class=chat-mode role=group aria-label="Kind of message">
+      <button class="chat-action ${instruct?'':'on'}" data-chat-mode=ask aria-pressed=${!instruct} title="Ask a question: the main agent answers from the saved progress, without changing the run">Ask</button>
+      <button class="chat-action ${instruct?'on':''}" data-chat-mode=instruct aria-pressed=${instruct} title="Tell the lead what to change: it updates its plan and lanes, and answers here how it applied it">Instruct</button>
+      <span class=chat-mode-note>${instruct?(r.active?'The lead changes its plan and the workers’ lanes, then answers here. It can decline, and says why.':'The search is stopped: its lead applies this when a search on this goal runs again, then answers here.'):'Answers come from the saved progress and do not change the run.'}</span></div>`;
+  const composer=`<div class=chat-composer>${modes}
+    <textarea id=prover-question rows=1 maxlength=4000 aria-label="${instruct?'Instruction to the lead':'Ask the main agent'}" placeholder="${instruct?'Tell the lead what to change, for example: read fact 2768 before planning…':'Ask the main agent…'}" ${busy?'disabled':''}>${e(sending?'':draft)}</textarea>
     <div class=chat-controls><span class=chat-model title="${e(r.lead_model)}">${chatIcon('model',16)}<b>${e(chatModel(r.lead_model))}</b> · ${e(r.lead_effort||'high')} effort</span>
-      <span id=chat-length></span><button class=chat-send data-a=prover-send ${busy||!draft.trim()?'disabled':''} aria-label="Send question" title="Send with Enter. Shift+Enter adds a line.">${chatIcon('up',22)}</button></div></div>`;
+      <span id=chat-length></span><button class=chat-send data-a=prover-send ${busy||!draft.trim()?'disabled':''} aria-label="${instruct?'Send instruction':'Send question'}" title="Send with Enter. Shift+Enter adds a line.">${chatIcon('up',22)}</button></div></div>`;
   return `<section class=prover-chat data-task="${+r.task_id}" data-revision="${PC.revision}" aria-label="Conversation with the main agent">
     <header class=chat-header>${chatHeader(r)}</header>
     <div class=prover-chat-history tabindex=0 role=log aria-label="Recent messages"><div class=chat-column>
     ${empty?welcome:history.map(chatTurn).join('')}
-    ${sending?chatTurn({speaker:'You',text:sending}):''}
+    ${sending?chatTurn({speaker:'You',text:sending,instruction:PC.sendingKind==='instruction'?{status:'sending'}:null}):''}
     ${busy?`<div class=chat-wait role=status>${chatMark}${data?'Reading the saved progress…':'Loading conversation…'}</div>`:''}
     </div></div>
     <footer class="chat-column chat-footer">
@@ -9317,7 +9508,7 @@ function fitQuestion(t){
   document.getElementById('chat-length').textContent=n>=3600?`${n}/4000`:'';
   const send=document.querySelector('[data-a=prover-send]');
   send.disabled=PC.busy||!t.value.trim();
-  send.title=PC.busy?'Wait for the current reply.':send.disabled?'Write a question to send it.':'Send with Enter. Shift+Enter adds a line.';
+  send.title=PC.busy?'Wait for the current reply.':send.disabled?(PC.mode==='instruct'?'Write an instruction to send it.':'Write a question to send it.'):'Send with Enter. Shift+Enter adds a line.';
 }
 // Keep a short question visible. Long replies begin at their first line, with a shortcut to the end.
 function chatPosition(saved,height,viewport,question,answer){
@@ -9344,7 +9535,7 @@ function mountChat(){
 function submitChat(){
   if(PC.busy||!PC.draft.trim()||PC.data?.pending_id||!PC.data)return;
   document.getElementById('prover-question')?.blur();
-  return requestLead({question:PC.draft.trim()})
+  return requestLead(PC.mode==='instruct'?{instruction:PC.draft.trim()}:{question:PC.draft.trim()})
 }
 document.addEventListener('keydown',ev=>{
   if(ev.target.id==='prover-question'&&chatSendKey(ev)){ev.preventDefault();submitChat()}
@@ -9354,6 +9545,10 @@ document.addEventListener('click',async ev=>{
   pressing=false;const x=b.dataset.a;
   if(x==='chat-details'||x==='chat-open'){
     PC.open=x==='chat-open';return render()
+  }
+  if(b.dataset.chatMode){
+    PC.mode=b.dataset.chatMode;PC.revision++;render();
+    document.getElementById('prover-question')?.focus({preventScroll:true});return
   }
   if(x==='chat-jump'){
     const el=document.querySelector('.prover-chat-history');el.scrollTop=el.scrollHeight;return
@@ -9378,7 +9573,74 @@ function chatEntry(r){
   return canChat(r)?`<section class="panel chat-entry">${chatMark}<div><h2>Main agent</h2><small>Ask about this run’s strategy and progress. Replies are saved in Mail.</small></div>
     <button class="btn primary" data-a=chat-open title="Open the conversation for this run without starting a new search">${chatIcon('chat',16)} Open conversation</button></section>`:''
 }
-const danus=()=>{const d=S.danus,r=S.danus_run||{};if(!r.active&&(S.loading_projects||S.checking_tools))return'<h1>Prove new facts</h1><p class=sub role=status>Loading projects and accounts…</p>'+chatEntry(r);const pb=proverProblem(d);return`<h1>Prove new facts</h1><p class=sub>Search for proofs using your project’s facts. This can use a large share of your subscription. Only you can start a run here.</p>${pb&&!r.active?`<div class=note role=status>${e(pb)} <button class=btn data-go=account>Open Accounts</button></div>`:''}${S.connected?chatEntry(r):''}${runStatus(r)}${proverPanel(d,r)}${r.active||pb?'':runForm()}`};
+// The facts of the run's search: those it produced, and those it had before it (given, shown, read, cited). Read again every minute
+// while the section is open. The tab first shown is Produced once the run has a fact.
+let FC={id:null,data:null,error:'',busy:false,loaded:0,q:'',tab:''};
+async function loadConsulted(r){
+  if(FC.id!==r.task_id)FC={id:r.task_id,data:null,error:'',busy:false,loaded:0,q:'',tab:FC.tab};
+  if(FC.busy)return;FC.busy=true;
+  try{const x=await fetch('/api/prover/consulted',{method:'POST',headers:{'Content-Type':'application/json','X-OQ-Token':T},body:JSON.stringify({task_id:r.task_id})});
+    const d=await x.json();if(!x.ok)throw new Error(d.error||'The facts could not be loaded.');FC.data=d;FC.error=''}
+  catch(err){FC.error=err.message}
+  finally{FC.busy=false;FC.loaded=Date.now();const box=document.getElementById('fc-body');if(box)box.innerHTML=consultedBody(r)}
+}
+const HOW=[['cited','cited'],['read','read in full'],['shown','shown by a search'],['given','given at the start']];
+const factLink=(r,id)=>/^https?:\/\//i.test(S.url||'')?`${S.url.replace(/\/$/,'')}/#/p/${r.project_id}/facts/${id}`:'';
+function consultedRows(r){
+  const d=FC.data,q=FC.q.trim().toLowerCase(),num=/^#?\d+$/.test(q)?+q.replace('#',''):null;
+  const list=(d.facts||[]).filter(f=>!q||(num!=null?f.id===num:(`${f.title} ${f.label}`).toLowerCase().includes(q)));
+  const ask=(id,title)=>`<button class=btn data-fc-instruct=${id} data-fc-title="${e(title||'')}" title="Open the conversation with an instruction to the lead to read this fact, ready to send">Ask the lead to read it</button>`;
+  if(num!=null&&!list.length)return`<div class=fc-none role=status><span>Fact ${num} was never given, shown or read in this search.</span>${ask(num,'')}</div>`;
+  if(!list.length)return`<p class=sub role=status>${q?'No fact the search had before it matches.':'Nothing recorded yet: the record starts with this version, at the next round.'}</p>`;
+  const rows=list.slice(0,q?200:120).map(f=>{const link=factLink(r,f.id);const how=HOW.filter(([k])=>f[k]).map(([k,l])=>`<span class="fc-how ${k}" title="In ${f[k]} round${f[k]===1?'':'s'}">${l}${f[k]>1?' ×'+f[k]:''}</span>`).join('');
+    return`<li class=fc-row><span class=fc-id>${link?`<a href="${e(link)}" target=_blank rel="noopener noreferrer" title="Open fact ${f.id} on the site">${f.id}</a>`:f.id}</span><span class=fc-title>${chatMarkdown(f.title||f.label||'',true)}</span><span class=fc-hows>${how}<span class="fc-state ${f.usable?'good':''}" title="${f.usable?'The search may build on it':'Not usable as it stands: the search may read it, not build on it'}">${f.usable?'usable':e(String(f.status||'').replace(/_/g,' '))}</span>${f.cited||f.read?'':ask(f.id,f.title)}</span></li>`}).join('');
+  return`<ul class=fc-list>${rows}</ul>${list.length>(q?200:120)?`<p class=sub>${list.length-(q?200:120)} more: find one by its id or title.</p>`:''}`
+}
+// Where a produced fact stands now, in the site's words: what the verifier accepted may since have been checked, disputed or retracted.
+const FACT_STATE={retracted:['retracted','bad'],disputed:['disputed','bad'],proof_disputed:['proof disputed','bad'],human_checked:['checked by a member','good'],
+ double_checked:['checked twice','good'],ai_checked:['accepted by the verifier',''],unchecked:['unchecked','']};
+const CHAIN={broken:'relies on a disputed or retracted fact',unproved:'relies on a fact whose proof is disputed',unchecked:'relies on an unchecked fact',conjectural:'relies on a conjecture',incomplete:'relies on an outside result'};
+const sqlTime=t=>t?Date.parse(String(t).replace(' ','T')+'Z')/1000:0;
+const factRef=(r,id)=>{const l=factLink(r,id);return l?`<a href="${e(l)}" target=_blank rel="noopener noreferrer" title="Open fact ${id} on the site">${id}</a>`:String(id)};
+function producedRow(r,f){
+  const st=FACT_STATE[f.status]||[String(f.status||'').replace(/_/g,' '),''],who=f.round_kind==='lead'?'main agent':'sub-agent'+(f.lane?' on lane '+f.lane:'');
+  const deps=(f.depends_on||[]).slice(0,12).map(d=>factRef(r,d)).join(', ')+((f.depends_on||[]).length>12?` and ${f.depends_on.length-12} more`:'');
+  return`<li class="fc-row produced"><span class=fc-id>${factRef(r,f.id)}</span><span class=fc-title>${chatMarkdown(f.title||f.label||'',true)}</span>
+   <span class=fc-hows><span class="fc-state ${st[1]}">${e(st[0])}</span>${f.chain&&f.chain!=='ok'&&CHAIN[f.chain]?`<span class="fc-state warn">${e(CHAIN[f.chain])}</span>`:''}${f.used_by?`<span class=fc-how title="Facts of the project that rely on it now">used by ${f.used_by} fact${f.used_by===1?'':'s'}</span>`:''}</span>
+   <small class=fc-meta>Found by the ${who}${f.ai_model?' · '+e(f.ai_model):''}${f.created_at?' · '+e(when(sqlTime(f.created_at))):''}${deps?` · built on ${deps}`:' · built on no other fact'}</small></li>`
+}
+function producedBody(r){
+  const d=FC.data,list=d.produced;
+  if(!list){const ids=r.facts||[];return ids.length?`<p class=sub>This run produced facts ${ids.map(i=>factRef(r,i)).join(', ')}. Update the platform to see where each stands.</p>`:'<p class=sub>No fact yet.</p>'}
+  if(!list.length)return`<p class=sub role=status>No fact yet. A fact appears here once its verifier accepts a proof${r.active?': the first ones usually come after an agent’s first round':''}.</p>`;
+  const mine=new Set(r.facts||[]),now=list.filter(f=>mine.has(f.id)),before=list.filter(f=>!mine.has(f.id)),bad=list.filter(f=>(FACT_STATE[f.status]||[])[1]==='bad').length;
+  const group=(t,xs)=>xs.length?`<h4 class=fc-group>${t} <span>${xs.length}</span></h4><ul class=fc-list>${xs.map(f=>producedRow(r,f)).join('')}</ul>`:'';
+  return`<p class=sub>Every fact here was accepted by the search’s verifier before it was recorded. Beside each: where it stands now, who found it, and what it was built on.${bad?` <b>${bad} ${bad===1?'has':'have'} since been disputed or retracted.</b>`:''}</p>
+    ${group('This run',now)}${group(now.length?'Earlier runs on this goal':'Runs on this goal',before)}`
+}
+function usedBody(r){
+  const d=FC.data,f=d.facts||[],n=k=>f.filter(x=>x[k]).length;
+  return`<p class=sub>Of the project’s ${d.project_facts} facts, this search had ${f.length} before it, in ${d.rounds} round${d.rounds===1?'':'s'}: ${n('cited')} cited in a plan or a proof, ${n('read')} read in full, ${n('shown')} shown by a search, ${n('given')} given at the start. A fact it never saw can be pointed out to the lead.</p>
+    <label class=f>Find a fact<input id=fc-q type=search value="${e(FC.q)}" placeholder="Fact number or words of its title" aria-describedby=fc-list></label>
+    <div id=fc-list aria-live=polite>${consultedRows(r)}</div>`
+}
+const fcTab=r=>FC.tab||((r.facts||[]).length||(FC.data?.produced||[]).length?'produced':'used');
+function consultedBody(r){
+  if(!FC.data)return FC.error?`<div class=err role=alert>${e(FC.error)}</div>`:'<p class=sub role=status>Loading the facts…</p>';
+  const d=FC.data,tab=fcTab(r),np=d.produced?d.produced.length:(r.facts||[]).length;
+  const t=(id,label,n)=>`<button role=tab aria-selected="${tab===id}" class="${tab===id?'on':''}" data-fc-tab="${id}">${label} <span>${n}</span></button>`;
+  return`<div class=fc-tabs role=tablist aria-label="Facts of the search">${t('produced','Produced',np)}${t('used','Taken into account',(d.facts||[]).length)}</div>
+    ${FC.error?`<div class=err role=alert>${e(FC.error)}</div>`:''}<div role=tabpanel>${tab==='produced'?producedBody(r):usedBody(r)}</div>`
+}
+const consultedPanel=r=>{
+  if(!canChat(r))return'';
+  const open=OPEN.has('consulted');
+  if(open&&!FC.busy&&(FC.id!==r.task_id||Date.now()-FC.loaded>60000))setTimeout(()=>loadConsulted(r));
+  const d=FC.id===r.task_id?FC.data:null,np=(r.facts||[]).length;
+  return`<details class=fc data-keep=consulted ${OPEN.has('consulted')?'open':''}><summary><b>Facts</b><small>${np} produced by this run${d?` · ${(d.facts||[]).length} taken into account`:''} · what the search found, and what it read to get there</small></summary>
+    <div id=fc-body>${d?consultedBody(r):'<p class=sub role=status>Loading the facts…</p>'}</div></details>`
+};
+const danus=()=>{const d=S.danus,r=S.danus_run||{};if(!r.active&&(S.loading_projects||S.checking_tools))return'<h1>Prove new facts</h1><p class=sub role=status>Loading projects and accounts…</p>'+chatEntry(r);return`<h1>Prove new facts</h1><p class=sub>Search for proofs using your project’s facts. This can use a large share of your subscription. Only you can start a run here.</p>${r.status&&r.status!=='idle'?runStatus(r):S.connected?chatEntry(r):''}${r.active?'':runForm()}`};
 const size=n=>n>=1048576?(n/1048576).toFixed(1)+' MB':n?Math.max(1,Math.round(n/1024))+' KB':'0 KB';
 const longDate=t=>t?new Date(t*1000).toLocaleDateString([],{day:'numeric',month:'short',year:'numeric'}):'';
 const backupDirty=()=>!!BD&&Object.keys(BD).some(k=>BD[k]!==S.backup.settings[k]);
@@ -9402,7 +9664,15 @@ function restoreControl(key){
 function redrawControl(t){
   const key=controlKey(t);t.blur();render();restoreControl(key)
 }
-const OPEN=new Set();document.addEventListener('toggle',ev=>{const d=ev.target;if(d?.dataset?.keep){if(d.open)OPEN.add(d.dataset.keep);else OPEN.delete(d.dataset.keep)}},true);
+const OPEN=new Set();document.addEventListener('toggle',ev=>{const d=ev.target;if(d?.dataset?.keep){if(d.open)OPEN.add(d.dataset.keep);else OPEN.delete(d.dataset.keep);if(d.dataset.keep==='consulted'&&d.open&&canChat(S.danus_run))loadConsulted(S.danus_run)}},true);
+// A fact the search missed: the conversation opens with an instruction to the lead, ready to send (nothing is sent before Send).
+document.addEventListener('click',ev=>{const b=ev.target.closest('[data-fc-tab]');if(!b)return;const r=S.danus_run||{};FC.tab=b.dataset.fcTab;
+  const d=document.querySelector('details.fc');if(d&&!d.open){d.open=true;d.scrollIntoView({block:'start',behavior:'smooth'})}
+  const box=document.getElementById('fc-body');if(box&&FC.id===r.task_id&&FC.data){box.innerHTML=consultedBody(r);box.querySelector(`[data-fc-tab=${FC.tab}]`)?.focus()}});
+document.addEventListener('click',ev=>{const b=ev.target.closest('[data-fc-instruct]');if(!b)return;
+  const id=+b.dataset.fcInstruct,title=b.dataset.fcTitle;
+  PC.open=true;PC.mode='instruct';PC.draft=`Read fact ${id}${title?` (${title})`:''} in full and take it into account in the plan.`;PC.revision++;render();
+  const t=document.getElementById('prover-question');if(t){t.focus();t.setSelectionRange(t.value.length,t.value.length)}});
 // Keep the DOM and keyboard focus across identical three-second refreshes.
 const render=(poll=false)=>{
   if(pressing)return;
@@ -9423,6 +9693,7 @@ const render=(poll=false)=>{
   m.classList.toggle('chat-page',!!chat);
   if(chat){
     if(!PC.busy&&!PC.data&&!PC.error)requestLead();
+    else if(!PC.busy&&chatWaiting()&&Date.now()-PC.loaded>20000)requestLead();
     // The three-second state poll must leave the transcript, selection and composer in place.
     const mounted=m.querySelector('.prover-chat');
     if(mounted&&+mounted.dataset.task===+PC.id&&+mounted.dataset.revision===PC.revision){
@@ -9457,7 +9728,7 @@ document.addEventListener('click',ev=>{pressing=false;const b=ev.target.closest(
   const time=document.querySelector('[data-r=minutes]');
   if(time&&!time.validity.valid){time.closest('details').open=true;time.reportValidity();return}
   document.activeElement?.blur();const g=R.goal||'',b={...proofSettings(),project_id:R.project_id,prompt:R.prompt,minutes:R.minutes,stop_session:R.stop_session,stop_weekly:R.stop_weekly,on_limit:R.on_limit,workers:R.workers,finish_round:!!R.finish_round,task_id:g[0]==='t'?+g.slice(1):null,question_id:g[0]==='q'?+g.slice(1):null};if(R.on_limit==='resume'&&!R.minutes&&!confirm('This run continues after every reset until you stop it. Start it?'))return;if(S.danus.prover!=='danus'&&!(S.danus.prover_accepted||{})[proverTool(S.danus)]){if(!confirm(PROVER_WARNING(S.danus)))return;b.accept=true}call('/api/danus/run',b).then(()=>{if(!msg)O={}})}if(x==='useadvice'){const a=danusAdvice(O[R.project_id]||{},R.goal,S.danus.engine);R.workers=a.workers;R.minutes=a.minutes;render()}});
-document.addEventListener('pointerdown',()=>{pressing=true});for(const n of ['pointerup','pointercancel'])document.addEventListener(n,()=>setTimeout(()=>{pressing=false},0));document.addEventListener('input',ev=>{const t=ev.target;if(t.dataset.proofSetting)proofSettings()[t.dataset.proofSetting]=t.value.trim();if(t.id==='prover-question'){PC.draft=t.value;fitQuestion(t);return}if(t.dataset.c){CF[t.dataset.c]=t.value;connectErr=''}if(t.dataset.b&&BD){const k=t.dataset.b;BD[k]=k==='enabled'?t.checked:k==='folder'?t.value:+t.value;document.getElementById('backup-note').textContent=backupNotice()}if(t.dataset.l){draft[t.dataset.l]=t.type==='text'?t.value:+t.value;if(t.type==='range'){t.closest('label').firstChild.textContent=t.closest('label').firstChild.textContent.replace(/\d+%/,t.value+'%')}syncPreset();refreshBar()}if(t.dataset.k){draft.kinds=[...document.querySelectorAll('[data-k]')].filter(x=>x.checked).map(x=>x.dataset.k);render()}if('danus'in t.dataset)draft.danus_enabled=t.checked;if(t.dataset.r&&R){const k=t.dataset.r;R[k]=k==='finish_round'?(t.checked?1:0):['goal','prompt','on_limit'].includes(k)?t.value:+t.value;if(['workers','minutes','on_limit','finish_round','stop_session','stop_weekly'].includes(k)&&R.preset!=='custom'){R.preset='custom';OPEN.add('danus-advanced');document.querySelectorAll('[data-rp]').forEach(x=>{x.checked=false;x.closest('.preset')?.classList.remove('on')})}if(k==='goal'&&R.preset!=='custom'){applyChoice(R.preset);redrawControl(t)}if(k==='project_id'){R.goal='';if(R.preset!=='custom')applyChoice(R.preset);options();redrawControl(t)}const set=(i,v)=>{const x=document.getElementById(i);if(x)x.textContent=v};if(k==='workers')set('rw',t.value);if(k==='stop_session')set('rs',t.value);if(k==='stop_weekly')set('rk',t.value);const n=document.getElementById('runsum');if(n)n.innerHTML=runSummary(R.minutes?fmtMin(R.minutes):'no time limit');const ad=document.getElementById('adv');if(ad)ad.innerHTML=adviceBox()}});
+document.addEventListener('pointerdown',()=>{pressing=true});for(const n of ['pointerup','pointercancel'])document.addEventListener(n,()=>setTimeout(()=>{pressing=false},0));document.addEventListener('input',ev=>{const t=ev.target;if(t.dataset.proofSetting)proofSettings()[t.dataset.proofSetting]=t.value.trim();if(t.id==='prover-question'){PC.draft=t.value;fitQuestion(t);return}if(t.id==='fc-q'){FC.q=t.value;const l=document.getElementById('fc-list');if(l&&FC.data)l.innerHTML=consultedRows(S.danus_run||{});return}if(t.dataset.c){CF[t.dataset.c]=t.value;connectErr=''}if(t.dataset.b&&BD){const k=t.dataset.b;BD[k]=k==='enabled'?t.checked:k==='folder'?t.value:+t.value;document.getElementById('backup-note').textContent=backupNotice()}if(t.dataset.l){draft[t.dataset.l]=t.type==='text'?t.value:+t.value;if(t.type==='range'){t.closest('label').firstChild.textContent=t.closest('label').firstChild.textContent.replace(/\d+%/,t.value+'%')}syncPreset();refreshBar()}if(t.dataset.k){draft.kinds=[...document.querySelectorAll('[data-k]')].filter(x=>x.checked).map(x=>x.dataset.k);render()}if('danus'in t.dataset)draft.danus_enabled=t.checked;if(t.dataset.r&&R){const k=t.dataset.r;R[k]=k==='finish_round'?(t.checked?1:0):['goal','prompt','on_limit'].includes(k)?t.value:+t.value;if(['workers','minutes','on_limit','finish_round','stop_session','stop_weekly'].includes(k)&&R.preset!=='custom'){R.preset='custom';OPEN.add('danus-advanced');document.querySelectorAll('[data-rp]').forEach(x=>{x.checked=false;x.closest('.preset')?.classList.remove('on')})}if(k==='goal'&&R.preset!=='custom'){applyChoice(R.preset);redrawControl(t)}if(k==='project_id'){R.goal='';if(R.preset!=='custom')applyChoice(R.preset);options();redrawControl(t)}const set=(i,v)=>{const x=document.getElementById(i);if(x)x.textContent=v};if(k==='workers')set('rw',t.value);if(k==='stop_session')set('rs',t.value);if(k==='stop_weekly')set('rk',t.value);const n=document.getElementById('runsum');if(n)n.innerHTML=runSummary(R.minutes?fmtMin(R.minutes):'no time limit');const ad=document.getElementById('adv');if(ad)ad.innerHTML=adviceBox()}});
 document.addEventListener('change',ev=>{const t=ev.target,d=t.dataset||{};if(d.rp&&R){applyChoice(d.rp);redrawControl(t);return}if(d.pk){draft.procedures={...(draft.procedures||{}),[d.pk]:t.checked};redrawControl(t)}if('autop'in d){draft.auto_procedures=t.checked;redrawControl(t)}
  if(d.preset&&d.preset!=='custom'){Object.assign(draft,PRESETS[d.preset][2]);redrawControl(t)}if(d.preset==='custom')syncPreset('custom')
  if('hall'in d){draft.hours=t.checked?'':'9-18';redrawControl(t)}if(d.h!==undefined){const v=[...document.querySelectorAll('[data-h]')].map(x=>x.value);draft.hours=v[0]===v[1]?'':v.join('-');redrawControl(t)}
