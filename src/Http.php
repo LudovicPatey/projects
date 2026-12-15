@@ -98,8 +98,33 @@ final class Response
         header('Content-Type: application/json; charset=utf-8');
         header('Cache-Control: no-store');
         self::timing();
-        echo json_encode($data, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        // A list given as a generator is written one item at a time, never held whole: a proof search's facts with their proofs
+        // went past the live site's 256 MB on 5,111 facts (15 December 2026). The answer is the same JSON as for an array.
+        $streams = [];
+        $data = self::markStreams($data, $streams);
+        $json = json_encode($data, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        if (!$streams) { echo $json; exit; }
+        foreach ($streams as $i => $items) {
+            [$before, $json] = explode(json_encode("\0oq-stream-$i\0"), (string)$json, 2);
+            echo $before, '[';
+            $first = true;
+            foreach ($items as $item) {
+                echo $first ? '' : ',', json_encode($item, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+                $first = false;
+            }
+            echo ']';
+        }
+        echo $json;
         exit;
+    }
+
+    /** Each generator in the data, replaced by a marker the encoded JSON is cut at. @param list<\Generator> $streams */
+    private static function markStreams(mixed $data, array &$streams): mixed
+    {
+        if ($data instanceof \Generator) { $streams[] = $data; return "\0oq-stream-" . (count($streams) - 1) . "\0"; }
+        if (!is_array($data)) return $data;
+        foreach ($data as $k => $v) if (is_array($v) || $v instanceof \Generator) $data[$k] = self::markStreams($v, $streams);
+        return $data;
     }
 
     /** In development, how many statements an answer took and how long, and what it computed: tests keep each page's work bounded. */

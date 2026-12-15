@@ -1,7 +1,7 @@
 {
  "min_version": "1.0.0",
  "client_version": "1.26.29",
- "fingerprint": "2f61149481f9393f0463c0026509c08af65c4fc53abced2cc913b6bf0f95c939",
+ "fingerprint": "32ac2c63b0538a9b29264f5dd43beccfe609c89faa47afc04770560ab9cccfeb",
  "routes": [
   "GET /api/ai/procedures AiTaskController::procedures",
   "GET /api/audit/traces AuditController::traces",
@@ -123,7 +123,7 @@
   "AiTaskController::computeSummaries": "0ff973cd40faef524ee9204fd3cb986a904e2cc3932c318854e92d26477038cb",
   "AiTaskController::computers": "1d1667209dbadf9cf8483badb1988b333a7ace1980707d9efa1864b448395872",
   "AiTaskController::constructionsUsed": "6031a5d5d7c3dc8cee1abfa394a2cf05b800ec5024d4299aa5a48fb5c393ff9e",
-  "AiTaskController::context": "18945355eae53b026c81ea1021d3d146f7700b8a9943013557397ef5e8894348",
+  "AiTaskController::context": "02caa2d1ea611597c4428fe3aef30137962329e5655dd26ff180e3a3ad7849c4",
   "AiTaskController::conversationBlocked": "f32758b0c318c285be52be714f866a1368c141c814a73ed17274f29767916a6e",
   "AiTaskController::conversationComments": "5e6966d4aa5a5837698eb6f45632134ce5f7512306728fcf630e3e229a582f33",
   "AiTaskController::conversationHash": "edee696dcf4e3013026a75be4b20f37b502f78bc1eed6128113f66a7d8af0276",
@@ -339,7 +339,7 @@
   "FactController::createCited": "2b3adfe8e71e3cbf6f984fcbc7808e3329da7f8ef65b5bcee525cd8bdbb5f3a3",
   "FactController::createForAi": "14cacdfdeff4bbbc3bafe718a78a1ffe5de1e6e94814ab839fdd3393b7720a96",
   "FactController::credit": "215111b6c3dd8774ef7ee66eafeb1296fc922999d3e0e103657fd0b74bb8f396",
-  "FactController::currentRewrites": "44e7f4e6016f9f7e8c2a1f1cd92d880ca2d25802cdac446d9a7e00147aeb6f76",
+  "FactController::currentRewrites": "93ddb1f0fcaa62a05be6caec5e463faf54f28ed8fd9a6afcea199dc8da6bfbec",
   "FactController::danusNames": "85b2f3c6d45be542e9f29a2a6b8bae45f592db845954fa08d7c1af2068684472",
   "FactController::definitions": "227f3dda761c7279db6ab53ba7a265ee3454b07a622e9070ca802e6bfe5aed8f",
   "FactController::deps": "4aab06f4e86d52fd8afd70dd455bfca3105c8dcbb3b25b7b42ca08d8e90eef78",
@@ -372,8 +372,9 @@
   "FactController::proof": "d7e3d8c35694e57b80ffe49a074be6df196d3cb67dfbcc5a60f7bc8e212d2f1c",
   "FactController::proposeProof": "5fac4e0914d1988066dda73e48a190264f969627db75b7de0afdbf38ade18953",
   "FactController::provenance": "ee075c6f9668905f148a9797b608c2908934fbbecbcf3131d0a0f3ea4fe5ae7b",
-  "FactController::provingContext": "1982b5b1394c2e03e24574e2044fe6617e45ea39d8469f35923577da1a58a204",
-  "FactController::provingFacts": "ea75fa1be28ea20259c77b7473921469723b01b3f599a8025868476bd8c48a67",
+  "FactController::provingContext": "d7c405c30dc4ef23003d9eb775c942f1a48edc32352a6c00ac78d72f5365641b",
+  "FactController::provingFacts": "9e216fc1966c03bc1d1f319c9b8d8d6a53ce3f843e36cdc37443045375f2f6d2",
+  "FactController::provingFactsEach": "e6ee6cbf3ef2b6d33782ad7b991ae64bbb614efe81b61c326c6f420f4e8b5bd7",
   "FactController::recordReview": "a42c8edde9cfd08d5319b02ab7d6f2003d4486f725322c2e9cfc38cb074e978c",
   "FactController::replaceDependency": "aa6d45a4bc4c2cb3636e0844800577349360a6a11a416e648ab8fa78cba10dc6",
   "FactController::requireAi": "93402e521b4ce6bcc9fe56d4629494537eef316f6651ed64125cbbf5b6f8217b",
@@ -3160,6 +3161,20 @@
     "AiTaskController::factList",
     "FactController::currentRewrites",
     "FactController::provingFacts"
+   ]
+  },
+  {
+   "date": "2026-12-15",
+   "decision": "compatible",
+   "client_version": "1.26.29",
+   "min_version": "1.0.0",
+   "note": "Proof searches get the same facts JSON, now streamed 250 facts at a time; a proof search's claim no longer carries the 500-fact list it replaced anyway",
+   "changed": [
+    "AiTaskController::context",
+    "FactController::currentRewrites",
+    "FactController::provingContext",
+    "FactController::provingFacts",
+    "+FactController::provingFactsEach"
    ]
   }
  ]

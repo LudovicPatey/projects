@@ -1310,7 +1310,7 @@ final class AiTaskController
             // Each fact with what it says and the notation it defines, not only its title: an AI that sees titles alone cannot tell
             // what is already known, nor build on it. Proofs are added for a proof search, below.
             // Not for a rewrite or its check, which read each fact on its own (unset below).
-            'facts' => $t['kind'] === 'rewrite_check' || $t['kind'] === 'notation' && in_array($t['source_type'], ['fact', 'sweep'], true) ? [] : self::factList($pid),
+            'facts' => $t['kind'] === 'rewrite_check' || $t['kind'] === 'derive' || $t['kind'] === 'notation' && in_array($t['source_type'], ['fact', 'sweep'], true) ? [] : self::factList($pid),
             'bibliography' => Db::all('SELECT id, cite_key, title, authors, year, doi FROM bib_entries WHERE project_id = ? ORDER BY id LIMIT 500', [$pid]),
         ];
         $type = $t['source_type']; $id = (int)$t['source_id'];
@@ -1487,7 +1487,10 @@ final class AiTaskController
         // question also sees the answers proposed for it, and the people's verdicts on them: closing the gap of an almost answer is the best step.
         if ($t['kind'] === 'derive') {
             $keep = array_flip(['id', 'label', 'title', 'kind', 'basis', 'status', 'usable', 'deps', 'statement', 'proof', 'glossary', 'external_refs', 'in_project_notation']);
-            $ctx['facts'] = array_values(array_map(fn($f) => array_intersect_key($f, $keep), array_filter(FactController::provingFacts($pid), fn($f) => $f['status'] !== 'retracted')));
+            // Streamed when the claim is answered (Response::json): the whole database with its proofs does not fit in memory at once.
+            $ctx['facts'] = (function () use ($pid, $keep) {
+                foreach (FactController::provingFactsEach($pid) as $f) if ($f['status'] !== 'retracted') yield array_intersect_key($f, $keep);
+            })();
             $ctx['facts_note'] = 'Each fact has its statement and proof. Build on facts whose "usable" is true: their proofs were checked or their sources are cited, '
                 . 'with everything they rely on. Name a fact you use by its label in your proof and in "depends_on". You may adapt a proof of the database to a new setting.';
             if ($type === 'question' && $ctx['question']) {

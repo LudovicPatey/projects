@@ -136,11 +136,11 @@ final class FactController
         return sha1(json_encode(['browse-v1', $parts, gmdate('Y-m-d'), \App\Config::get('sweeps.review', true)]));
     }
 
-    private static function currentRewrites(int $pid, bool $includeProof, ?array $only = null): array
+    private static function currentRewrites(int $pid, bool $includeProof, ?array $only = null, ?array $current = null): array
     {
         $notation = [];
         $extra = $includeProof ? ', proof_html, local_json' : '';
-        $current = NotationController::currentIds($pid); // rewrite ids by fact id
+        $current ??= NotationController::currentIds($pid); // rewrite ids by fact id
         if ($only !== null) $current = array_intersect_key($current, array_flip($only));
         foreach (array_chunk($current, 500) as $ids) {
             [$in, $args] = Db::in($ids);
@@ -405,25 +405,29 @@ final class FactController
      * status, and whether it may be built on (trusted: established with its whole chain; usable: what a proof search may build on).
      * @return list<array>
      */
+    /** How many facts' texts provingFacts turned into text in this request: the Server-Timing header reports it in development. */
+    public static int $textsRead = 0;
+
     /**
      * @param ?list<int> $only these facts only, in this order: the texts of every fact of a large project do not fit in a request's
      * memory (every task's claim ran out of 256 MB on 5,111 facts, 15 December 2026, to keep 500 statements of them).
      */
-    /** How many facts' texts provingFacts turned into text in this request: the Server-Timing header reports it in development. */
-    public static int $textsRead = 0;
-
     public static function provingFacts(int $pid, ?array $only = null): array
     {
+        return iterator_to_array(self::provingFactsEach($pid, $only), false);
+    }
+
+    /**
+     * The facts a proof search builds on, one at a time: their texts are read 250 facts at a time and let go once sent, so that a
+     * search's whole database is never held at once (Response::json streams a generator). Read whole, 5,111 facts with their
+     * proofs went past the live site's 256 MB (15 December 2026).
+     * @param ?list<int> $only these facts only, in this order
+     */
+    public static function provingFactsEach(int $pid, ?array $only = null): \Generator
+    {
         $byId = array_column(self::graph($pid)['facts'], null, 'id');
-        $rev = [];
         $sql = 'SELECT r.fact_id, r.revision_no, r.statement_html, r.proof_html, r.glossary_json, r.external_refs_json FROM fact_revisions r
                 JOIN facts f ON f.id = r.fact_id AND r.revision_no = f.current_revision WHERE f.project_id = ? AND f.deleted_at IS NULL';
-        if ($only === null) foreach (Db::run($sql, [$pid]) as $x) $rev[(int)$x['fact_id']] = $x;
-        else foreach (array_chunk(array_map('intval', $only), 500) as $ids) {
-            [$in, $args] = Db::in($ids);
-            foreach (Db::run("$sql AND f.id IN $in", array_merge([$pid], $args)) as $x) $rev[(int)$x['fact_id']] = $x;
-        }
-        $notation = self::currentRewrites($pid, true, $only);
         // A fact may be built on when it is established, and everything it relies on too.
         $trusted = [];
         $ok = function (int $id, array $seen = []) use (&$ok, &$trusted, $byId): bool {
@@ -440,32 +444,37 @@ final class FactController
             $g = json_decode((string)$json, true);
             return is_array($g) ? array_map(fn($v) => is_string($v) ? $v : json_encode($v, JSON_UNESCAPED_UNICODE), $g) : null;
         };
-        $facts = [];
-        $chosen = $byId;
-        if ($only !== null) { $chosen = []; foreach ($only as $id) if (isset($byId[(int)$id])) $chosen[(int)$id] = $byId[(int)$id]; }
-        foreach ($chosen as $id => $f) {
-            $x = $rev[$id] ?? null;
-            if (!$x) continue;
-            self::$textsRead++;
-            $n = $notation[$id] ?? null;
-            $facts[] = ['id' => $id, 'label' => $f['label'], 'title' => $n['title'] ?? $f['title'], 'kind' => $f['display_kind'], 'revision' => (int)$x['revision_no'],
-                'basis' => $f['basis'], 'status' => $f['status'], 'chain' => $f['chain'], 'incomplete' => $f['incomplete'], 'trusted' => $ok($id), 'usable' => $use($id),
-                'ai_model' => $f['ai_model'], 'tool' => $f['tool'], 'external_id' => $f['external_id'], 'deps' => array_map('intval', $f['deps']),
-                'statement' => Sanitizer::toText((string)($n['statement_html'] ?? $x['statement_html'])),
-                'proof' => Sanitizer::toText((string)($n ? ($n['proof_html'] ?: $x['proof_html']) : $x['proof_html'])),
-                'glossary' => $gloss($n['local_json'] ?? $x['glossary_json']),
-                'external_refs' => json_decode((string)$x['external_refs_json'], true) ?: null, 'in_project_notation' => $n !== null,
-                // The fact as written, whatever its rewrite: a proof search tells a changed result from a rewrite that came or went.
-                'original_statement' => Sanitizer::toText((string)$x['statement_html']), 'original_glossary' => $gloss($x['glossary_json'])];
+        $order = $only === null ? array_keys($byId) : array_values(array_filter(array_map('intval', $only), fn($id) => isset($byId[$id])));
+        $currentIds = NotationController::currentIds($pid);
+        foreach (array_chunk($order, 250) as $ids) {
+            [$in, $args] = Db::in($ids);
+            $rev = [];
+            foreach (Db::run("$sql AND f.id IN $in", array_merge([$pid], $args)) as $x) $rev[(int)$x['fact_id']] = $x;
+            $notation = self::currentRewrites($pid, true, $ids, $currentIds);
+            foreach ($ids as $id) {
+                $f = $byId[$id];
+                $x = $rev[$id] ?? null;
+                if (!$x) continue;
+                self::$textsRead++;
+                $n = $notation[$id] ?? null;
+                yield ['id' => $id, 'label' => $f['label'], 'title' => $n['title'] ?? $f['title'], 'kind' => $f['display_kind'], 'revision' => (int)$x['revision_no'],
+                    'basis' => $f['basis'], 'status' => $f['status'], 'chain' => $f['chain'], 'incomplete' => $f['incomplete'], 'trusted' => $ok($id), 'usable' => $use($id),
+                    'ai_model' => $f['ai_model'], 'tool' => $f['tool'], 'external_id' => $f['external_id'], 'deps' => array_map('intval', $f['deps']),
+                    'statement' => Sanitizer::toText((string)($n['statement_html'] ?? $x['statement_html'])),
+                    'proof' => Sanitizer::toText((string)($n ? ($n['proof_html'] ?: $x['proof_html']) : $x['proof_html'])),
+                    'glossary' => $gloss($n['local_json'] ?? $x['glossary_json']),
+                    'external_refs' => json_decode((string)$x['external_refs_json'], true) ?: null, 'in_project_notation' => $n !== null,
+                    // The fact as written, whatever its rewrite: a proof search tells a changed result from a rewrite that came or went.
+                    'original_statement' => Sanitizer::toText((string)$x['statement_html']), 'original_glossary' => $gloss($x['glossary_json'])];
+            }
         }
-        return $facts;
     }
 
     public static function provingContext(Request $r): never
     {
         $pid = $r->int('pid');
         Access::member($pid);
-        $facts = self::provingFacts($pid);
+        $facts = self::provingFactsEach($pid); // streamed (Response::json)
         $qid = (int)($r->query['question'] ?? 0);
         $strategies = [];
         if ($qid && Db::value('SELECT 1 FROM open_questions WHERE id = ? AND project_id = ? AND deleted_at IS NULL', [$qid, $pid])) {
