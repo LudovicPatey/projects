@@ -49,7 +49,7 @@ test('a campaign of the native prover on the question shows its running round, t
   assert.equal((await app.call(ann, 'GET', `/api/questions/${qid}`)).data.ai_work.find((x) => x.kind === 'prover'), undefined, 'a finished campaign is gone');
 });
 
-test('the page says what each piece of work will show, and when a Danus search posts its strategy', () => {
+test('the page says what each piece of work will show', () => {
   const rows = aiWorkRows([
     { id: 1, kind: 'derive', status: 'running', client: 'Computer (danus)', ai_model: 'fable', owner: 'Ann', started_at: '2026-12-04 12:53:37' },
     { id: 2, kind: 'derive', status: 'running', client: 'Computer (claude)', ai_model: 'opus', owner: 'Bob', started_at: '2026-12-04 12:53:37' },
@@ -62,8 +62,9 @@ test('the page says what each piece of work will show, and when a Danus search p
   assert.match(rows[4].text, /revises its strategy/);
   assert.equal(rows[0].head, 'Proof search running');
   assert.equal(rows[0].who, 'Computer (danus) · fable · for Ann');
-  assert.match(rows[0].text, /strategy appears below after its first round/);
-  assert.doesNotMatch(rows[1].text, /strategy/, 'only a Danus search posts one');
+  // A search by Danus, the proof engine removed on 15 December 2026, is shown as any other client's: it no longer runs.
+  assert.equal(rows[0].text, 'The facts it proves are linked to this question when it stops.');
+  assert.doesNotMatch(rows[1].text, /strategy/);
   assert.match(rows[2].text, /starts when a member starts a proof search/);
   assert.equal(rows[2].who, 'Asked by Ann');
   assert.equal(rows[3].on, 'Via ultrafilters');

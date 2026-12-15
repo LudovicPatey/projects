@@ -14,9 +14,6 @@ Open Questions AI client. It runs on your computer, with your own Claude or Chat
     python3 oq.py backup    back up your projects now (--list, --if-due, --every-days, --keep, --folder, --on, --off)
     python3 oq.py projects  list your projects (pause ID, resume ID: choose which ones this computer works for)
     python3 oq.py limits    show or change what the client may use of your subscription
-    python3 oq.py danus setup|status|remove    install Danus in an isolated machine
-    python3 oq.py danus run --project ID --minutes 120 --stop-session 40 --stop-weekly 50 --on-limit resume
-    python3 oq.py danus push|pull|watch|serve PATH    synchronize your own Danus fact graph
 
 The AI runs in a read-only sandbox and never receives your API key. It returns a structured
 answer, which this program checks and sends to the platform. Python 3.8+, no dependency.
@@ -60,7 +57,7 @@ import webbrowser
 import zipfile
 import zlib
 
-VERSION = "1.26.32"
+VERSION = "1.26.33"
 # The oldest desktop app this engine runs in. Raise it, with the app's version, only when the app itself must change (main.js,
 # engine.js, or a module the packaged build lacks): its users then get the full installer instead of an engine update.
 MIN_SHELL_VERSION = "1.26.0"
@@ -69,8 +66,6 @@ GITHUB_REPO = "LudovicPatey/projects"
 KINDS = ["extract", "ask", "bib", "derive", "review", "lean", "notation", "consolidate", "latex"]
 KIND_NAMES = {"extract": "Extract facts", "ask": "Answer a question", "bib": "Suggest references", "derive": "Prove new facts", "review": "Independent review", "lean": "Lean proof", "notation": "Project notation", "consolidate": "Consolidate the facts", "latex": "LaTeX document"}
 FACT_KINDS = ["definition", "lemma", "proposition", "theorem", "corollary", "conjecture", "remark"]
-DANUS_LABELS = {"conclusion", "example", "counterexample", "proof_attempt", "plan", "dead_end",
-                "direction", "obstacle", "master_guidance", "verification", "elaboration"}
 BATCH = 400
 SINKS = []
 # The task under way and the last ones, for the window of the app: what this computer does, as it does it.
@@ -256,10 +251,10 @@ def set_debug(on):
 
 
 def known_secrets():
-    """The values that must never leave this computer: the platform key, the Claude API key and token, and secrets in the environment."""
+    """The values that must never leave this computer: the platform key, the Claude API key, and secrets in the environment."""
     if time.time() - TRACE["secrets_at"] > 60:
         found = set()
-        for read in (lambda: load_config().get("key"), read_claude_api_key, read_claude_token):
+        for read in (lambda: load_config().get("key"), read_claude_api_key):
             try:
                 value = read()
             except Exception:
@@ -651,7 +646,7 @@ def model_fits(provider, model):
     return claude if provider == "claude" else not claude
 
 
-def save_models(provider, choices, danus=None):
+def save_models(provider, choices):
     if provider not in MODEL_AUTO:
         raise Stop("Unknown AI tool.")
     clean = {}
@@ -664,14 +659,7 @@ def save_models(provider, choices, danus=None):
                 raise Stop(f"{value} is not a model of {'Claude' if provider == 'claude' else 'ChatGPT'}.")
             clean[kind] = value
     all_models = load_prefs().get("models") or {}
-    update = {"models": {**all_models, provider: clean}}
-    if danus is not None:
-        danus = str(danus).strip()
-        engine = "claude" if danus_engine() == "claude" else "codex"
-        if danus and danus != "auto" and (not MODEL_NAME.fullmatch(danus) or not model_fits(engine, danus)):
-            raise Stop(f"This proof search runs on {'Claude' if engine == 'claude' else 'ChatGPT'}: {danus[:40]} cannot be used.")
-        update["danus_claude_model" if engine == "claude" else "danus_model"] = "" if danus == "auto" else danus
-    save_prefs(**update)
+    save_prefs(models={**all_models, provider: clean})
 
 
 CODEX_MODELS = {"at": 0, "rows": [], "busy": False}
@@ -1308,6 +1296,7 @@ def billing_setting(value, current=None):
 # cannot call Claude.
 CLAUDE_API_KEY = re.compile(r"sk-ant-(?!oat|ort|admin)[a-z]{2,8}\d{0,2}-[A-Za-z0-9_-]{20,400}")
 CLAUDE_ADMIN_KEY = re.compile(r"sk-ant-admin\d{0,2}-[A-Za-z0-9_-]{20,400}")
+CLAUDE_TOKEN = re.compile(r"sk-ant-[A-Za-z0-9_-]{20,400}")  # what `claude setup-token` prints: a subscription token, not an API key
 # What Claude Code says when the API account has no credit left: the key is then held, like a limit, and the work waits.
 AUTH_TEXT = re.compile(r"invalid x-api-key|authentication_error|invalid api key|\b401\b[^\n]{0,60}(?:auth|key)", re.I)
 CREDIT_TEXT = re.compile(r"credit balance is too low|insufficient[_ ]credit|billing_error", re.I)
@@ -1851,7 +1840,7 @@ FACT_SCHEMA = strict({
     "local_notation": {"type": "array", "items": strict({"symbol": {"type": "string"}, "meaning": {"type": "string"}})},
 })
 COMMENT_LINK = {"id": {"type": "integer"}, "quote": {"type": "string"}, "role": {"type": "string", "enum": ["supports", "disputes", "clarifies"]}}
-EXTRACT_LABELS = ["conclusion", "example", "counterexample", "obstacle"]  # what a fact of a paper or a discussion is, among the Danus labels
+EXTRACT_LABELS = ["conclusion", "example", "counterexample", "obstacle"]  # what a fact of a paper or a discussion is, among the labels of facts
 EXTRACT_FACT_SCHEMA = strict({**FACT_SCHEMA["properties"], "label": {"type": "string", "enum": EXTRACT_LABELS}, "message_id": nullable("integer"), "comments": {"type": "array", "items": strict(COMMENT_LINK)}})
 SCHEMAS = {
     "extract": strict({"summary": {"type": "string"}, "facts": {"type": "array", "items": EXTRACT_FACT_SCHEMA},
@@ -2659,89 +2648,7 @@ def cmd_run(a):
     return code
 
 
-# ----- Danus -----
-
-def scalar(text):
-    text = text.strip()
-    if text in ("", "null", "~"):
-        return None
-    if len(text) >= 2 and text[0] == text[-1] and text[0] in "'\"":
-        return text[1:-1]
-    return text
-
-
-def read_frontmatter(text):
-    """The simple subset of YAML used by Danus. PyYAML is used when it is installed."""
-    try:
-        import yaml
-        return yaml.safe_load(text) or {}
-    except ImportError:
-        pass
-    out, key = {}, None
-    for line in text.splitlines():
-        if not line.strip() or line.lstrip().startswith("#"):
-            continue
-        m = re.match(r"^([\w-]+):\s*(.*)$", line)
-        if m:
-            key, value = m.group(1), m.group(2).strip()
-            if key == "external_refs" and value.startswith("["):  # Danus writes this one as JSON, with commas inside its strings
-                try:
-                    out[key] = json.loads(value)
-                except ValueError:
-                    out[key] = []
-            elif value.startswith("[") and value.endswith("]"):
-                out[key] = [scalar(x) for x in value[1:-1].split(",") if x.strip()]
-            else:
-                out[key] = scalar(value)
-        elif key and line.lstrip().startswith("- "):
-            if not isinstance(out.get(key), list):
-                out[key] = []
-            out[key].append(scalar(line.lstrip()[2:]))
-    return out
-
-
-def parse_danus(path):
-    m = re.match(r"\A---\s*\n(.*?)\n---\s*\n(.*)\Z", path.read_text(encoding="utf-8"), re.S)
-    if not m:
-        raise Stop(f"{path.name}: no frontmatter")
-    meta = read_frontmatter(m.group(1))
-    parts = re.split(r"^##[ \t]+(statement|proof|intuition)[ \t]*$", m.group(2), flags=re.M | re.I)
-    sections = {parts[i].lower(): parts[i + 1].strip() for i in range(1, len(parts) - 1, 2)}
-    if not sections.get("statement"):
-        raise Stop(f"{path.name}: no statement section")
-    return {"fact_id": str(meta.get("fact_id") or path.stem), "predecessors": [str(p) for p in meta.get("predecessors") or []], "author": str(meta.get("author") or ""),
-            "glossary_introduces": meta["glossary_introduces"] if isinstance(meta.get("glossary_introduces"), dict) and meta["glossary_introduces"] else None,
-            "external_refs": meta["external_refs"] if isinstance(meta.get("external_refs"), list) and meta["external_refs"] else None,
-            "statement": sections["statement"], "proof": sections.get("proof", ""), "intuition": sections.get("intuition", "")}
-
-
-def danus_labels(graph):
-    labels = {}
-    memory = graph.parent / "global_memory"
-    # A finding is linked to its fact in the status log. "verification" is only the trace of the check, present for every fact.
-    promoted = {}
-    status_log = memory / "_status.jsonl"
-    if status_log.exists():
-        for line in status_log.read_text(encoding="utf-8").splitlines():
-            try:
-                rec = json.loads(line)
-            except ValueError:
-                continue
-            if isinstance(rec, dict) and rec.get("id") and rec.get("fact_id"):
-                promoted[rec["id"]] = rec["fact_id"]
-    for path in memory.glob("*.jsonl"):
-        if path.stem not in DANUS_LABELS or path.stem == "verification":
-            continue
-        for line in path.read_text(encoding="utf-8").splitlines():
-            try:
-                entry = json.loads(line)
-            except ValueError:
-                continue
-            fact = entry.get("fact_id") or promoted.get(entry.get("id")) if isinstance(entry, dict) else None
-            if fact:
-                labels.setdefault(str(fact), set()).add(path.stem)
-    return labels
-
+# ----- the project's text, as the prover reads it -----
 
 def html_text(value):
     """Plain text from the platform's rich text, keeping the LaTeX."""
@@ -2749,8 +2656,8 @@ def html_text(value):
     return html.unescape(re.sub(r"<[^>]+>", "", text)).strip()
 
 
-def danus_notation(entries):
-    """The project's agreed notation, so that Danus writes its facts the way the team reads them."""
+def notation_note(entries):
+    """The project's agreed notation, so that the prover's agents write their facts the way the team reads them."""
     entries = [e for e in entries or [] if e.get("status", "agreed") == "agreed"]
     if not entries:
         return ""
@@ -2763,216 +2670,13 @@ def danus_notation(entries):
     return "\n".join(lines)
 
 
-def danus_target(ctx):
-    """The subject of the run, with a fact written in the project's notation when the platform has that version."""
-    target = dict(ctx.get("question") or ctx.get("strategy") or ctx.get("fact") or {})
-    if target.get("statement_in_project_notation"):
-        target["statement"] = target.pop("statement_in_project_notation")
-        if target.get("proof_in_project_notation"):
-            target["proof"] = target.pop("proof_in_project_notation")
-    return target
-
-
-def danus_order(facts):
-    by_id = {f["fact_id"]: f for f in facts}
-    left = {i: sum(p in by_id for p in f["predecessors"]) for i, f in by_id.items()}
-    users = {}
-    for i, f in by_id.items():
-        for p in f["predecessors"]:
-            if p in by_id:
-                users.setdefault(p, []).append(i)
-    queue = [i for i, n in left.items() if n == 0]
-    for i in queue:
-        for u in users.get(i, []):
-            left[u] -= 1
-            if left[u] == 0:
-                queue.append(u)
-    if len(queue) != len(by_id):
-        raise Stop("The Danus fact graph contains a cycle.")
-    return [by_id[i] for i in queue]
-
-
-def danus_push(api, graph, project, model, dry, skip=(), translate=None, aliases=None):
-    """Sends the facts of a Danus graph. `skip`: facts not to send (sent already, or merged from the platform).
-    `translate`: Danus ids of facts that are platform facts, so that what relies on them, and what names them, is the platform fact.
-    `aliases`, filled in: facts the platform already had with the same statement, by Danus id."""
-    files = sorted(p for p in (graph / "facts").glob("*.md") if not p.name.startswith("."))
-    if not files:
-        raise Stop(f"No facts found in {graph / 'facts'}. Give the path of the fact_graph folder.")
-    translate = translate or {}
-    parsed = [parse_danus(p) for p in files if p.stem not in skip and p.stem not in translate]
-    parsed = [f for f in parsed if f["author"] != "platform" and f["fact_id"] not in translate]
-    names = re.compile(r"(?<![0-9A-Za-z{:@/-])(" + "|".join(map(re.escape, translate)) + r")(?![0-9A-Za-z}])") if translate else None
-    for f in parsed:
-        f["predecessors"] = [str(translate.get(x, x)) for x in f["predecessors"]]
-        for k in ("statement", "proof", "intuition"):
-            if names and isinstance(f.get(k), str):
-                f[k] = names.sub(lambda m: "@{fact:%s}" % translate[m.group(1)], f[k])
-    if not parsed:
-        return [], 0
-    facts = danus_order(parsed)
-    labels = danus_labels(graph)
-    for f in facts:
-        f["labels"] = sorted(labels.get(f["fact_id"], {"conclusion"}))
-        f.pop("author", None)
-    if dry:
-        facts = facts[:BATCH]
-    created, skipped = [], 0
-    for start in range(0, len(facts), BATCH):
-        try:
-            d = api.post(f"/api/projects/{project}/facts/batch", {"format": "danus", "ai_model": model, "dry_run": dry, "facts": facts[start:start + BATCH]})
-        except ApiError as e:
-            detail = "; ".join(f"{x['ref']}: {x['error']}" for x in (e.data.get("errors") or [])[:5])
-            raise Stop(f"The platform refused this batch: {e}. {detail}")
-        created += [x.get("id") for x in d["created"]]
-        skipped += len(d["skipped"])
-        if aliases is not None:
-            aliases.update({x["ref"]: x["id"] for x in d["skipped"] if x.get("reason") == "same_statement" and x.get("id")})
-    return created, skipped
-
-
-def danus_pull(api, graph, project):
-    """Writes the platform's facts next to the graph. The Danus graph itself is never modified."""
-    target = graph.parent / "platform_facts"
-    target.mkdir(parents=True, exist_ok=True)
-    rows = api.get(f"/api/projects/{project}/facts")["facts"]
-    try:
-        entries = api.get(f"/api/projects/{project}/notation")["entries"]
-    except ApiError:
-        entries = []  # a platform without project notation
-    note = danus_notation([{"symbol": e["symbol"], "meaning": e.get("meaning_text", ""), "note": e.get("note_text"), "status": e["status"]} for e in entries])
-    if note and (not (target / "NOTATION.md").exists() or (target / "NOTATION.md").read_text(encoding="utf-8") != note + "\n"):
-        (target / "NOTATION.md").write_text(note + "\n", encoding="utf-8")
-    written = 0
-    for row in rows:
-        if row.get("tool") == "danus" or row.get("retracted_at"):
-            continue
-        f = api.get(f"/api/facts/{row['id']}")
-        x = next((r for r in f.get("rephrasings") or [] if r.get("current") and not r.get("unchanged") and r.get("check_verdict") != "unfaithful"), None)
-        if x:  # the version in the project's notation, so that Danus does not mix meanings
-            f = {**f, "statement_text": html_text(x["statement_html"]), "proof_text": html_text(x.get("proof_html") or "") or f.get("proof_text")}
-        name = re.sub(r"[^\w.-]+", "_", f"{f['id']}_{f.get('label') or 'fact'}")
-        status = f.get("status") or "unchecked"
-        text = (f"---\nplatform_id: {f['id']}\nlabel: {json.dumps(f.get('label'))}\ntitle: {json.dumps(f.get('title'), ensure_ascii=False)}\n"
-                f"kind: {f.get('kind')}\nstatus: {status}\norigin: {f.get('origin')}\nproof_origin: {f.get('proof_origin')}\nnotation: {'project' if x else 'source'}\n---\n\n"
-                f"## statement\n\n{f.get('statement_text') or ''}\n\n## proof\n\n{f.get('proof_text') or ''}\n")
-        path = target / f"{name}.md"
-        if not path.exists() or path.read_text(encoding="utf-8") != text:
-            path.write_text(text, encoding="utf-8")
-            written += 1
-    return written, target
-
-
-def cmd_danus(a):
-    if a.action == "claude-token":
-        # Connects Claude to the isolated machine: the token of `claude setup-token`, read without echo, never printed.
-        if getattr(a, "remove_token", False):
-            remove_claude_token()
-            print("The Claude token was removed from this computer.")
-            return 0
-        token = getpass.getpass("Paste the token of claude setup-token (it is not shown): ") if sys.stdin.isatty() else sys.stdin.readline()
-        save_claude_token(token)
-        print("Claude is connected to the isolated machine. It is copied there when a proof search starts.")
-        return 0
-    if a.action in ("setup", "status", "remove", "run", "stop"):
-        if a.action == "run" and not a.project:
-            raise Stop("Give the project: --project ID.")
-        return cmd_danus_managed(a)
-    if not a.path or not a.project:
-        raise Stop("Give the fact_graph folder and --project.")
-    api, _ = connect()
-    graph = pathlib.Path(a.path).expanduser().resolve()
-    if a.action in ("push", "watch", "serve") and not a.model:
-        raise Stop("Give the model used by Danus, for example --model claude-opus-5-5.")
-    if a.action == "pull":
-        n, target = danus_pull(api, graph, a.project)
-        print(f"{n} fact(s) written to {target}. Your Danus graph was not modified.")
-        return 0
-    if a.action == "push":
-        created, skipped = danus_push(api, graph, a.project, a.model, a.dry_run)
-        print(f"{'Would create' if a.dry_run else 'Created'} {len(created)} fact(s), skipped {skipped} already present.")
-        return 0
-    if a.action == "watch":
-        print(f"Watching {graph}. Press Ctrl+C to stop.", flush=True)
-        seen = None
-        try:
-            while True:
-                state = sorted((p.name, p.stat().st_mtime_ns) for p in (graph / "facts").glob("*.md"))
-                if state != seen:
-                    if state:
-                        created, _ = danus_push(api, graph, a.project, a.model, False)
-                        if created:
-                            print(f"{time.strftime('%H:%M:%S')}  {len(created)} new fact(s) sent.", flush=True)
-                    seen = state
-                time.sleep(a.interval)
-        except KeyboardInterrupt:
-            print("\nStopped.")
-        return 0
-    return danus_serve(api, graph, a)
-
-
-def danus_serve(api, graph, a):
-    """Handles "derive" tasks with your Danus command, then sends the new facts."""
-    if not a.command:
-        raise Stop('Give the command that runs Danus, for example --command "danus run {graph} --goal-file {task}".')
-    template = shlex.split(a.command)
-    print(f"Serving derivation tasks of project {a.project} with Danus. Press Ctrl+C to stop.", flush=True)
-    try:
-        while True:
-            allowed, why, _, _ = guard("codex")
-            if not allowed:
-                print(f"{time.strftime('%H:%M:%S')}  On hold: {why}", flush=True)
-                if a.once:
-                    return 0
-                time.sleep(a.interval)
-                continue
-            body = {"kinds": ["derive"], "client_name": f"{platform.node() or 'computer'} (danus)", "ai_model": a.model, "project_id": a.project}
-            task = api.post("/api/ai/tasks/claim", body).get("task")
-            if not task:
-                if a.once:
-                    return 0
-                time.sleep(a.interval)
-                continue
-            print(f"{time.strftime('%H:%M:%S')}  {describe(task)}", flush=True)
-            beat = Heartbeat(api, task)
-            beat.start()
-            url = f"/api/ai/tasks/{task['id']}"
-            try:
-                with tempfile.TemporaryDirectory(prefix="oq-danus-") as tmp:
-                    goal = pathlib.Path(tmp) / "task.json"
-                    goal.write_text(json.dumps({"task": {k: task.get(k) for k in ("id", "kind", "source_type", "source_id", "prompt_text")}, **task["context"]}, ensure_ascii=False, indent=1), encoding="utf-8")
-                    cmd = [x.replace("{task}", str(goal)).replace("{graph}", str(graph)) for x in template]
-                    started = time.time()
-                    p = subprocess.run(cmd, env=safe_env(), timeout=a.timeout)
-                    seconds = round(time.time() - started, 3)
-                if p.returncode != 0:
-                    raise RuntimeError(f"Danus stopped with code {p.returncode}.")
-                created, skipped = danus_push(api, graph, a.project, a.model, False)
-                api.post(url + "/complete", {"lease": task["lease"], "ai_model": a.model, "generation_seconds": seconds, "fact_ids": created,
-                                             "summary": f"Danus: {len(created)} new fact(s), {skipped} already present."})
-                print(f"          done: {len(created)} new fact(s)", flush=True)
-            except KeyboardInterrupt:
-                safe_fail(api, url, task, "The client was stopped by its user.", False)
-                raise
-            except (RuntimeError, Stop, OSError, subprocess.SubprocessError, ApiError) as e:
-                print(f"          failed: {e}", flush=True)
-                safe_fail(api, url, task, str(e)[:900], False)
-            finally:
-                beat.done.set()
-            if a.once:
-                return 0
-    except KeyboardInterrupt:
-        print("\nStopped.")
-    return 0
-
-
 # ----- usage limits -----
 
 DEFAULT_LIMITS = {
     "max_session_percent": 50, "max_weekly_percent": 50,  # share of the subscription this client may reach
     "tasks_per_day": 20, "minutes_per_day": 120, "tokens_per_day": 2000000,  # 0 = no cap
     "task_minutes": 30, "hours": "", "kinds": ["extract", "ask", "bib", "review", "notation", "consolidate", "latex"], "review_offered": True, "notation_offered": True, "consolidate_offered": True, "latex_offered": True, "paused": False,  # derivation is the costliest: opt-in
-    "danus_enabled": False, "danus_workers": 1, "danus_minutes": 60,
+    "danus_workers": 1,  # parallel agents of a proof search, by default (its name comes from an earlier proof engine)
     "ai_billing": {"claude": "subscription", "codex": "subscription"},  # "api" must be chosen explicitly, for each tool: it is charged per use
     "claude_api_cap_usd": 100,  # Claude's API spending this month, in dollars, at which the API is no longer used. 0 = no cap
     "procedures": {}, "auto_procedures": False,  # the platform's procedures: each one is off until its user turns it on
@@ -3014,7 +2718,7 @@ def in_hours(spec, hour):
 def clean_limits(raw):
     out = dict(DEFAULT_LIMITS)
     ranges = {"max_session_percent": (1, 100), "max_weekly_percent": (1, 100), "tasks_per_day": (0, 1000), "minutes_per_day": (0, 1440),
-              "tokens_per_day": (0, 10 ** 10), "task_minutes": (0, 720), "danus_workers": (1, 7), "danus_minutes": (5, 1440)}
+              "tokens_per_day": (0, 10 ** 10), "task_minutes": (0, 720), "danus_workers": (1, 7)}
     for k, (low, high) in ranges.items():
         if k in raw:
             try:
@@ -3024,7 +2728,7 @@ def clean_limits(raw):
             if not low <= v <= high:
                 raise Stop(f"{k} must be between {low} and {high}.")
             out[k] = v
-    for k in ("paused", "danus_enabled", "auto_procedures"):
+    for k in ("paused", "auto_procedures"):
         if k in raw:
             out[k] = bool(raw[k])
     if "claude_api_cap_usd" in raw:
@@ -3459,1512 +3163,45 @@ def other_tool(provider):
     return None
 
 
-# ----- Danus, managed in an isolated Linux machine -----
-
-DANUS_COMMIT = "6d92e8d415933ca2ef52fd1a4da73fdfcd418f1c"
-LIMA_VERSION = "2.3.0"
-LIMA_SHA256 = {"arm64": "b7af444bd8f91d3c307477e562f2cf3bd7595d62b9429185e4fa841563578cfc", "x86_64": "d58bc7d6b8158d638720d8c8fdb17eb58527dfead6a29a5b60f48a35ee4a65a6"}
-VM_NAME = "oq-danus"
-DANUS_HOME = "/opt/danus"
-# Before every start, the project's facts enter the Danus project, so that it builds on them instead of starting from scratch.
-# It runs inside Danus with Danus's own storage code; the platform's data arrives on its input, and no key enters the machine.
-# Facts established on the platform, with all they rely on, join the fact graph, which Danus builds on. The others become
-# claims in its shared memory, which its verifier may check. Strategies of the team become directions, or dead ends.
-# platform_map.json remembers what was merged, so that the next merge adds only what changed.
-DANUS_MERGE = r'''
-import hashlib, json, sys
-from danus.core import FactGraph, GlobalMemory
-from danus.execution.layout import project_dir
-
-name = sys.argv[1]
-data = json.load(sys.stdin)
-root = project_dir(name)
-if not root.is_dir():
-    raise SystemExit("no Danus project " + name)
-fg, gm = FactGraph(root), GlobalMemory(root)
-path = root / "platform_map.json"
-try:
-    m = json.loads(path.read_text(encoding="utf-8"))
-except (OSError, ValueError):
-    m = {}
-facts, strategies = m.setdefault("facts", {}), m.setdefault("strategies", {})
-own = {str(x) for x in data.get("own_strategies") or []}
-out = {"facts": 0, "claims": 0, "known": 0, "revoked": 0, "strategies": 0}
-by = {str(f["id"]): f for f in data.get("facts") or []}
-BAD = ("disputed", "retracted")
-
-def digest(*parts):
-    return hashlib.sha256(json.dumps(parts, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()[:16]
-
-def refs_text(f):
-    refs = [r for r in f.get("external_refs") or [] if isinstance(r, dict)]
-    return "; ".join(", ".join(str(r[k]) for k in ("authors", "title", "year", "cited_for") if r.get(k)) for r in refs) or "a reference of the project"
-
-def statement_of(fid):
-    raw = fg.get_raw(fid) or ""
-    part = raw.split("\n## statement\n", 1)
-    return part[1].split("\n## ", 1)[0].strip() if len(part) == 2 else None
-
-def revoke(fid, why):
-    if fid and fg.exists(fid):
-        out["revoked"] += len(fg.revoke(fid, why))
-
-order, seen = [], set()
-def visit(pid, stack=()):
-    if pid in seen or pid in stack or pid not in by:
-        return
-    for d in by[pid]["deps"]:
-        visit(str(d), stack + (pid,))
-    seen.add(pid)
-    order.append(pid)
-for pid in by:
-    visit(pid)
-
-for pid in order:
-    f = by[pid]
-    bad = f["status"] in BAD
-    gloss = {str(k): str(v) for k, v in (f.get("glossary") or {}).items()}
-    h = digest(f["statement"], f["proof"], gloss, sorted(f["deps"]), f["trusted"], bad)
-    old = facts.get(pid) or {}
-    # A fact Danus wrote in this project and sent to the platform is already here.
-    ext = f.get("external_id")
-    if f.get("tool") == "danus" and ext and fg.exists(ext):
-        if bad:
-            revoke(ext, "disputed or retracted on the platform")
-        else:
-            out["known"] += 1
-        facts[pid] = {"h": h, "danus": None if bad else ext, "revision": f["revision"], "own": True}
-        continue
-    # A new proof, new links or a reworded explanation leave the statement Danus builds on as it was: its fact stays, with all that
-    # Danus proved from it. Only a changed statement or definition, or a fact no longer established, takes it back. The fact as
-    # written decides, not its rewrite in the project notation, which comes and goes as the notation changes.
-    sh = digest(f["statement"], gloss, f["trusted"])
-    written = f.get("original_statement", f["statement"])
-    oh = digest(written, f.get("original_glossary", f.get("glossary")) or {}, f["trusted"])
-    if old.get("h") == h and (not old.get("danus") or fg.exists(old["danus"])) and not old.get("own"):
-        # Unchanged since the last merge: what it says as written is recorded now, so that a later rewrite keeps it.
-        if old.get("danus") and not old.get("o"):
-            facts[pid] = {**old, "o": oh}
-        continue
-    if (not bad and f["trusted"] and old.get("danus") and not old.get("own") and fg.exists(old["danus"])
-            and (old["o"] == oh if old.get("o") else statement_of(old["danus"]) in (f["statement"].strip(), written.strip()))):
-        facts[pid] = {**old, "h": h, "s": sh, "o": oh, "revision": f["revision"]}
-        out["kept"] = out.get("kept", 0) + 1
-        continue
-    if old.get("danus") and old["danus"] != ext:
-        revoke(old["danus"], "changed, or no longer established, on the platform")
-    entry = {"h": h, "s": sh, "o": oh, "revision": f["revision"], "danus": None, "gm": old.get("gm"), "gm_h": old.get("gm_h")}
-    if bad:
-        facts[pid] = entry
-        continue
-    preds = [(facts.get(str(d)) or {}).get("danus") for d in f["deps"]]
-    if f["trusted"] and all(preds):
-        proof = f["proof"].strip()
-        if f["basis"] == "cited" or not proof:
-            proof = "Cited result: " + refs_text(f) + ". A member of the project who read the source accepted it."
-        try:
-            entry["danus"] = fg.add(problem_id=name, author="platform", statement=f["statement"], proof=proof, predecessors=preds,
-                                    glossary_introduces=gloss, external_refs=[r for r in f.get("external_refs") or [] if isinstance(r, dict)])
-            out["facts"] += 1
-        except ValueError:
-            entry["danus"] = None  # a revoked predecessor: it stays a claim
-    if not entry["danus"] and entry.get("gm_h") != h:
-        proved = f["basis"] == "proved" and f["proof"].strip()
-        entry["gm"] = gm.append("conclusion", claim=f["statement"],
-                                evidence=f["proof"] if proved else "Stated without proof on the platform: " + refs_text(f),
-                                author="platform", verifiable=bool(proved), links={"predecessors": [p for p in preds if p]},
-                                glossary=gloss, platform_id=f["id"], platform_label=f["label"], platform_status=f["status"])
-        entry["gm_h"] = h
-        out["claims"] += 1
-    facts[pid] = entry
-
-for s in data.get("strategies") or []:
-    sid = str(s["id"])
-    h = digest(s["title"], s["body"], s["status"])
-    if sid in own or (strategies.get(sid) or {}).get("h") == h:
-        continue
-    kind = "dead_end" if s["status"] in ("failed", "abandoned") else "direction"
-    gid = gm.append(kind, claim=s["title"] + " (team strategy " + sid + ", " + s["status"] + ")", evidence=s["body"] or s["title"],
-                    author="platform", verifiable=False, platform_strategy=s["id"])
-    strategies[sid] = {"h": h, "gm": gid}
-    out["strategies"] += 1
-
-path.write_text(json.dumps(m, ensure_ascii=False), encoding="utf-8")
-out["building_on"] = sum(1 for e in facts.values() if e.get("danus"))
-print(json.dumps(out))
-'''
-DANUS_SETUP = f"""set -e
-export DEBIAN_FRONTEND=noninteractive
-sudo -n true 2>/dev/null && SUDO="sudo -n" || SUDO=""
-$SUDO apt-get update -qq
-$SUDO apt-get install -y -qq git python3 python3-venv curl tar xz-utils ca-certificates >/dev/null
-$SUDO mkdir -p {DANUS_HOME}
-$SUDO chown "$(id -u):$(id -g)" {DANUS_HOME}
-if [ ! -d {DANUS_HOME}/.git ]; then git clone --quiet --branch codex https://github.com/frenzymath/Danus {DANUS_HOME}; fi
-cd {DANUS_HOME}
-git fetch --quiet origin codex
-git checkout --quiet {DANUS_COMMIT}
-bash scripts/bootstrap.sh
-mkdir -p runtime/codex-home  # Codex refuses to start, even to sign in, if this folder is missing
-[ -f config/codex.env ] || cp config/codex.env.example config/codex.env
-[ -f config/danus.env ] || cp config/danus.env.example config/danus.env
-grep -q '^CODEX_BACKEND=chatgpt' config/danus.env || echo 'CODEX_BACKEND=chatgpt' >> config/danus.env
-"""
-
-
-# Only the image: Lima's ready-made Ubuntu templates also mount the user's home folder.
-LIMA_SPEC = """minimumLimaVersion: 2.0.0
-base: template:_images/ubuntu-26.04
-cpus: 2
-memory: 4GiB
-disk: 30GiB
-ssh:
-  forwardAgent: false
-portForwards:
-- guestPortRange: [1, 65535]
-  ignore: true
-"""
-
-
-class LimaVm:
-    name = "macOS virtual machine"
-    isolation_check = "! findmnt -n -t virtiofs,9p,fuse.sshfs | grep -q ."
-
-    def __init__(self):
-        self.root = data_dir() / "lima"
-        self.bin = self.root / "bin" / "limactl"
-        self.env = {**safe_env(), "LIMA_HOME": str(self.root / "home")}
-
-    def exists(self):
-        return self.bin.exists() and (self.root / "home" / VM_NAME / "lima.yaml").exists()
-
-    def install_runtime(self, say):
-        if self.bin.exists():
-            return
-        arch = "arm64" if platform.machine() in ("arm64", "aarch64") else "x86_64"
-        name = f"lima-{LIMA_VERSION}-Darwin-{arch}.tar.gz"
-        say("Downloading the virtual machine runtime")
-        self.root.mkdir(parents=True, exist_ok=True)
-        tmp = self.root / name
-        h = hashlib.sha256()
-        with urllib.request.urlopen(f"https://github.com/lima-vm/lima/releases/download/v{LIMA_VERSION}/{name}", timeout=600) as r, tmp.open("wb") as f:
-            for chunk in iter(lambda: r.read(1 << 20), b""):
-                h.update(chunk)
-                f.write(chunk)
-        if h.hexdigest() != LIMA_SHA256[arch]:
-            tmp.unlink()
-            raise Stop("The downloaded runtime failed its integrity check. Nothing was installed.")
-        with tarfile.open(tmp) as t:
-            safe_extract(t, self.root)
-        tmp.unlink()
-
-    def start(self, say):
-        self.install_runtime(say)
-        if not self.exists():
-            say("Creating the isolated machine (several minutes)")
-            spec = self.root / "machine.yaml"
-            spec.write_text(LIMA_SPEC, encoding="utf-8")
-            cmd = [str(self.bin), "start", f"--name={VM_NAME}", "--tty=false", "--mount-none", str(spec)]
-        else:
-            cmd = [str(self.bin), "start", "--tty=false", VM_NAME]
-        p = subprocess.run(cmd, env=self.env, capture_output=True, text=True, timeout=1800)
-        if p.returncode != 0 and "already running" not in (p.stderr + p.stdout).lower():
-            raise Stop("The isolated machine could not start: " + (p.stderr or p.stdout).strip()[-300:])
-
-    def command(self, script):
-        return [str(self.bin), "shell", "--workdir", "/", VM_NAME, "bash", "-lc", script]
-
-    def stop(self):
-        if self.exists():
-            subprocess.run([str(self.bin), "stop", VM_NAME], env=self.env, capture_output=True, timeout=180)
-
-    def remove(self):
-        if self.bin.exists():
-            subprocess.run([str(self.bin), "delete", "--force", VM_NAME], env=self.env, capture_output=True, timeout=300)
-        shutil.rmtree(str(self.root), ignore_errors=True)
-
-
-class ContainerVm:
-    """Linux, or any computer with Docker or Podman: a container with no folder of the computer."""
-
-    def __init__(self, tool):
-        self.tool, self.env, self.name = tool, safe_env(), f"{tool} container"
-
-    def isolated(self):
-        """The engine itself lists the folders shared with the container: there must be none."""
-        p = subprocess.run([self.tool, "inspect", "-f", "{{len .Mounts}}", VM_NAME], stdin=subprocess.DEVNULL, capture_output=True, text=True, env=self.env)
-        return p.returncode == 0 and p.stdout.strip() == "0"
-
-    def exists(self):
-        return subprocess.run([self.tool, "inspect", VM_NAME], capture_output=True, env=self.env).returncode == 0
-
-    def start(self, say):
-        if self.exists():
-            subprocess.run([self.tool, "start", VM_NAME], capture_output=True, env=self.env)
-            return
-        say("Creating the isolated container")
-        p = subprocess.run([self.tool, "run", "-d", "--name", VM_NAME, "--memory", "4g", "--cpus", "2", "--cap-drop", "ALL", "--cap-add", "CHOWN", "--cap-add", "DAC_OVERRIDE", "--cap-add", "FOWNER", "--cap-add", "SETUID", "--cap-add", "SETGID", "--security-opt", "no-new-privileges", "ubuntu:24.04", "sleep", "infinity"], capture_output=True, text=True, env=self.env)
-        if p.returncode != 0:
-            raise Stop("The container could not start: " + p.stderr.strip()[-300:])
-
-    def command(self, script):
-        return [self.tool, "exec", "-i", VM_NAME, "bash", "-lc", script]
-
-    def stop(self):
-        subprocess.run([self.tool, "stop", VM_NAME], capture_output=True, env=self.env)
-
-    def remove(self):
-        subprocess.run([self.tool, "rm", "-f", VM_NAME], capture_output=True, env=self.env)
-
-
-def wsl_text(raw):
-    """wsl.exe writes UTF-16 to a pipe."""
-    if b"\0" in raw[:200]:
-        return raw.decode("utf-16-le", "replace")
-    return raw.decode("utf-8", "replace")
-
-
-def wsl_problem(code, text):
-    """What stops WSL, from its exit code and its words: "missing" (not enabled), "old" (no --name), "virtualization" (off in the
-    firmware), or "" (none recognised)."""
-    t = text.lower()
-    if "0x80370102" in t or "virtualization" in t or "virtualisation" in t:
-        return "virtualization"
-    if ("--name" in t and ("invalid" in t or "unknown" in t or "unrecognized" in t)) or "invalid command line option" in t:
-        return "old"
-    # Windows words this in the user's language: the command it proposes and its link are the same in all of them (a French Windows,
-    # 8 December 2026, says "n'est pas installé ... wsl.exe --install", and proving failed instead of asking to install WSL).
-    if code != 0 and ("0x8007019e" in t or "not installed" in t or "not enabled" in t or "optional component" in t or "virtual machine platform" in t
-                      or re.search(r"\bwsl(?:\.exe)? --install\b", t) or "aka.ms/wslinstall" in t):
-        return "missing"
-    if code != 0 and not t.strip():
-        return "missing"
-    return ""
-
-
-WSL_HELP = {
-    "declined": "Proving needs Windows's Linux subsystem (WSL), and its installation was not approved. Press Set up proving again and approve it in the window Windows shows, or run this in a PowerShell opened as administrator: wsl --install --no-distribution",
-    "restart": "Windows installed its Linux subsystem. Restart the computer, then press Set up proving again.",
-    "virtualization": "Windows's Linux subsystem needs virtualization. Run this in a PowerShell opened as administrator: wsl --install --no-distribution, and restart the computer. If it still fails, turn on virtualization (Intel VT-x or AMD-V, sometimes called SVM) in the computer's firmware settings.",
-    "old": "Windows's Linux subsystem is too old to create a separate machine. Run this in a PowerShell opened as administrator: wsl --update, then press Set up proving again.",
-    "missing": "Proving needs Windows's Linux subsystem (WSL), which is not installed. Press Set up proving again and approve the installation, or run this in a PowerShell opened as administrator: wsl --install --no-distribution, then restart the computer.",
-    "other": "Windows could not create the Linux machine.",
-}
-
-
-class WslVm:
-    name = "Windows Linux subsystem"
-    isolation_check = "! mountpoint -q /mnt/c && ! command -v cmd.exe >/dev/null"
-
-    def __init__(self):
-        self.env = safe_env()
-
-    def exists(self):
-        p = subprocess.run(["wsl", "--list", "--quiet"], capture_output=True, env=self.env)
-        return VM_NAME in p.stdout.replace(b"\0", b"").decode("utf-8", "replace")
-
-    def run(self, *args):
-        p = subprocess.run(["wsl", *args], capture_output=True, env=self.env)
-        return p.returncode, wsl_text(p.stdout + p.stderr)
-
-    def elevated(self, *args):
-        """Runs wsl as administrator: Windows shows its approval window. Returns False if it was declined or failed."""
-        quoted = ",".join("'" + a.replace("'", "''") + "'" for a in args)
-        script = f"$p = Start-Process wsl -ArgumentList {quoted} -Verb RunAs -Wait -PassThru; exit $p.ExitCode"
-        p = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script], capture_output=True, env=self.env)
-        return p.returncode == 0
-
-    def start(self, say):
-        if self.exists():
-            return
-        code, text = self.run("--status")
-        if wsl_problem(code, text) == "missing":
-            say("Windows asks you to approve the installation of its Linux subsystem")
-            if not (self.elevated("--install", "--no-distribution") or self.elevated("--install")):
-                raise Stop(WSL_HELP["declined"])
-            raise Stop(WSL_HELP["restart"])
-        say("Creating the isolated Linux machine")
-        code, text = self.run("--install", "Ubuntu-24.04", "--name", VM_NAME, "--no-launch")
-        if code != 0 and wsl_problem(code, text) == "old":
-            say("Updating Windows's Linux subsystem: Windows asks you to approve it")
-            self.elevated("--update")
-            code, text = self.run("--install", "Ubuntu-24.04", "--name", VM_NAME, "--no-launch")
-        if code != 0:
-            raise Stop(WSL_HELP.get(wsl_problem(code, text), WSL_HELP["other"]) + (f" Windows said: {text.strip()[-300:]}" if text.strip() else ""))
-        conf = "[automount]\nenabled=false\nmountFsTab=false\n[interop]\nenabled=false\nappendWindowsPath=false\n"
-        p = subprocess.run(["wsl", "-d", VM_NAME, "-u", "root", "--", "sh", "-c", "cat > /etc/wsl.conf"], input=conf.encode("utf-8"), capture_output=True, env=self.env)
-        if p.returncode != 0:
-            raise Stop("The Linux machine could not be isolated from Windows.")
-        subprocess.run(["wsl", "--terminate", VM_NAME], capture_output=True, env=self.env)
-
-    def command(self, script):
-        return ["wsl", "-d", VM_NAME, "--cd", "~", "--", "bash", "-lc", script]
-
-    def stop(self):
-        subprocess.run(["wsl", "--terminate", VM_NAME], capture_output=True, env=self.env)
-
-    def remove(self):
-        subprocess.run(["wsl", "--unregister", VM_NAME], capture_output=True, env=self.env)
-
-
-# Danus (Apache-2.0) at DANUS_COMMIT, changed for macOS: Codex keeps its sandbox on instead of bypassing it,
-# the gateway is passed explicitly, and finished processes are detected with kqueue.
-DANUS_MACOS_PATCH = r'''diff --git a/danus/authoring/driver.py b/danus/authoring/driver.py
-index 89279aa..373fd69 100644
---- a/danus/authoring/driver.py
-+++ b/danus/authoring/driver.py
-@@ -22,7 +22,7 @@ Two exec tails share this one driver (see ``run_codex``):
- - the **offline default** (writer / auditor / reviser) — ``--sandbox read-only``,
-   no MCP, no web; the empty cwd + embedded prompt are the whole world;
- - the **networked variant** (the reference verifier) — mirrors
--  ``danus.verify.launcher``: ``--dangerously-bypass-approvals-and-sandbox`` with
-+  the verifier role: read-only filesystem access with
-   the danus gateway injected via ``-c`` at ``DANUS_ROLE=verifier`` (the read-only
-   ``search_arxiv_theorems`` role — no new gateway role) plus codex's built-in
-   ``web_search``. The empty cwd is kept, so codex still cannot read/write the
-@@ -53,19 +53,6 @@ DEFAULT_EFFORT = codex.DEFAULT_EFFORT
- DEFAULT_TIMEOUT = 7200
- 
- 
--def _gateway_config_arg(gateway_role: str) -> str:
--    """The ``-c`` MCP-injection string that mounts the danus gateway into codex,
--    mirroring ``danus.verify.launcher._mcp_config_arg`` exactly: it runs the
--    installed package (``python3 -m danus.gateway``) with the given ``DANUS_ROLE``,
--    independent of CODEX_HOME. Reuse ``DANUS_ROLE=verifier`` for minimum privilege —
--    that gateway role exposes ONLY ``search_arxiv_theorems`` (read-only). We do NOT
--    define a new gateway role for the paper verifier."""
--    return (
--        'mcp_servers.danus={command="python3",args=["-m","danus.gateway"],'
--        f'env={{DANUS_ROLE="{gateway_role}"}}}}'
--    )
--
--
- def default_model() -> str:
-     """The neutral default codex model (``DANUS_MAIN_MODEL``, back-compat alias
-     ``DANUS_CODEX_MODEL``). Each renderer's server resolves its own per-service
-@@ -105,8 +92,8 @@ def run_codex(
-       nothing. This is what the writer / auditor / reviser use.
- 
-     - **Networked (``networked=True``)** — the reference-verifier path, mirroring
--      ``danus.verify.launcher.build_codex_command``: replace the read-only sandbox
--      with ``--dangerously-bypass-approvals-and-sandbox`` (net-capable), inject the
-+      ``danus.verify.launcher.build_codex_command``: retain the read-only sandbox,
-+      inject the
-       danus gateway via ``-c`` at ``DANUS_ROLE=<gateway_role>`` (default
-       ``verifier`` — exposes ONLY ``search_arxiv_theorems``, minimum privilege; no
-       new gateway role is created), and enable codex's built-in ``web_search``
-@@ -117,9 +104,9 @@ def run_codex(
-     codex_bin = codex.resolve_bin()
-     if networked:
-         tail = (
--            "-c", _gateway_config_arg(gateway_role),
-+            *codex.gateway_args(gateway_role),
-             "--config", "tools.web_search=true",
--            "--dangerously-bypass-approvals-and-sandbox",
-+            "--sandbox", "read-only",
-             "--skip-git-repo-check",
-             "-",  # read the prompt from stdin
-         )
-diff --git a/danus/codex.py b/danus/codex.py
-index a5ceec7..976e25e 100644
---- a/danus/codex.py
-+++ b/danus/codex.py
-@@ -29,6 +29,7 @@ import json
- import os
- import re
- import shutil
-+import sys
- from dataclasses import dataclass
- from pathlib import Path
- from typing import Dict, List, Optional
-@@ -191,7 +192,7 @@ def subprocess_env(codex_bin: str, *, worker_project: Optional[str] = None) -> D
-     """
-     env = os.environ.copy()
-     if os.path.dirname(codex_bin):
--        codex_dir = os.path.dirname(os.path.abspath(codex_bin))
-+        codex_dir = os.path.realpath(os.path.dirname(codex_bin))
-         if codex_dir and codex_dir != ".":
-             existing = env.get("PATH", "")
-             parts = existing.split(os.pathsep) if existing else []
-@@ -204,6 +205,19 @@ def subprocess_env(codex_bin: str, *, worker_project: Optional[str] = None) -> D
-     return env
- 
- 
-+def gateway_args(role: str, **env: str) -> List[str]:
-+    """Set the local role explicitly even when Codex skips project config."""
-+    cfg = {"command": sys.executable, "args": ["-m", "danus.gateway"],
-+           "required": True, "default_tools_approval_mode": "approve",
-+           "tool_timeout_sec": 3600, "env.DANUS_ROLE": role,
-+           **{"env." + key: value for key, value in env.items()}}
-+    out = ["-c", 'approval_policy="never"', "-c", 'mcp_servers.write-paper={command="/usr/bin/false",enabled=false}',
-+           "-c", 'mcp_servers.human-summary={command="/usr/bin/false",enabled=false}']
-+    for key, value in cfg.items():
-+        out.extend(["-c", f"mcp_servers.danus.{key}={json.dumps(value)}"])
-+    return out
-+
-+
- def exec_cmd(codex_bin: str, model: str, effort: str, *tail: str) -> List[str]:
-     """The uniform ``codex exec`` command prefix + the caller's exact tail.
- 
-diff --git a/danus/execution/loop.py b/danus/execution/loop.py
-index 70ab1b5..3ae07f2 100644
---- a/danus/execution/loop.py
-+++ b/danus/execution/loop.py
-@@ -143,7 +143,10 @@ def run_round(wl: L.WorkerLayout, role: dict, prompt: str, log_path: Path,
-         # on an install without .git (tarball download), codex's
-         # trusted-directory check refuses to run the worker round
-         "--skip-git-repo-check",
--        "--dangerously-bypass-approvals-and-sandbox",
-+        "--sandbox", "workspace-write",
-+        *codex.gateway_args("worker", DANUS_AUTHOR=wl.name,
-+                            DANUS_PROJECT_DIR=str(wl.project_dir),
-+                            DANUS_VERIFY_URL=scaffold._verify_url()),
-         prompt,
-     )
-     with open(log_path, "w", encoding="utf-8") as logf:
-@@ -215,7 +218,11 @@ def main(worker_dir: str) -> int:
- 
-     signal.signal(signal.SIGTERM, _on_term)
- 
--    write_status(wl, state="running", round=0, started_at=time.time())
-+    # Keep round history when a new single-round run is started from the UI.
-+    prior = max((int(m.group(1)) for p in wl.logs.glob("round_*.log")
-+                 if (m := re.fullmatch(r"round_(\d+)\.log", p.name))), default=0)
-+    write_status(wl, state="running", round=prior, started_at=time.time(), error=None,
-+                 last_rc=None, round_started_at=None, last_round_at=None)
-     rnd = 0
-     consec_fail = 0
-     try:
-@@ -232,11 +239,11 @@ def main(worker_dir: str) -> int:
-                 break
- 
-             rnd += 1
--            log_path = wl.logs / f"round_{rnd}.log"
--            write_status(wl, state="running", round=rnd, round_started_at=time.time())
-+            log_path = wl.logs / f"round_{prior + rnd}.log"
-+            write_status(wl, state="running", round=prior + rnd, round_started_at=time.time())
-             rc = run_round(wl, role, prompt, log_path, hard_timeout)
-             write_status(
--                wl, state="idle", round=rnd, last_round_at=time.time(),
-+                wl, state="idle", round=prior + rnd, last_round_at=time.time(),
-                 last_rc=rc, last_fact_id=_parse_last_fact_id(log_path),
-             )
- 
-diff --git a/danus/orchestration/cli.py b/danus/orchestration/cli.py
-index db7a1b1..f6daa6d 100644
---- a/danus/orchestration/cli.py
-+++ b/danus/orchestration/cli.py
-@@ -25,6 +25,9 @@ import argparse
- import fcntl
- import json
- import os
-+import select
-+import sys
-+from contextlib import closing
- import signal
- import time
- from pathlib import Path
-@@ -62,6 +65,18 @@ def _alive(pid: Optional[int]) -> bool:
-         return False
-     except PermissionError:
-         return True  # exists but not ours
-+    if sys.platform == "darwin":
-+        # NOTE_EXIT is immediately ready for a zombie, without reaping it.
-+        try:
-+            with closing(select.kqueue()) as queue:
-+                watch = select.kevent(pid, filter=select.KQ_FILTER_PROC,
-+                                      flags=select.KQ_EV_ADD | select.KQ_EV_ONESHOT,
-+                                      fflags=select.KQ_NOTE_EXIT)
-+                return not queue.control([watch], 1, 0)
-+        except ProcessLookupError:
-+            return False
-+        except OSError:
-+            return True  # unable to inspect a process known to exist
-     # The pid exists — but a zombie (killed, not yet reaped by its parent) is
-     # effectively dead. Linux /proc tells us the process state.
-     try:
-diff --git a/danus/verify/launcher.py b/danus/verify/launcher.py
-index 7d4ac3b..c4250cf 100644
---- a/danus/verify/launcher.py
-+++ b/danus/verify/launcher.py
-@@ -94,13 +94,6 @@ def _timeout() -> Optional[int]:
-     return int(os.getenv("CODEX_TIMEOUT_SECONDS", "0")) or None
- 
- 
--def _mcp_config_arg() -> str:
--    """Inject the danus gateway (role=verifier) into the codex agent via `-c`,
--    independent of CODEX_HOME. Runs the installed package (``python3 -m
--    danus.gateway``); the verifier role exposes only search_arxiv_theorems."""
--    return 'mcp_servers.danus={command="python3",args=["-m","danus.gateway"],env={DANUS_ROLE="verifier"}}'
--
--
- # --------------------------------------------------------------------------- #
- # run-dir allocation                                                          #
- # --------------------------------------------------------------------------- #
-@@ -160,8 +153,8 @@ def build_codex_command(run_id: str, statement: str, proof: str) -> List[str]:
-         # on an install without .git (tarball download), codex's
-         # trusted-directory check refuses to run (exit 1 → /verify HTTP 500)
-         "--skip-git-repo-check",
--        "-c", _mcp_config_arg(),
--        "--dangerously-bypass-approvals-and-sandbox",
-+        *codex.gateway_args("verifier"),
-+        "--sandbox", "workspace-write", "--add-dir", str(_results_dir(run_id)),
-         build_prompt(run_id=run_id, statement=statement, proof=proof),
-     )
- 
-'''
-DANUS_NATIVE_SETUP = f"""set -e
-mkdir -p {DANUS_HOME}
-if [ ! -d {DANUS_HOME}/.git ]; then git clone --quiet --branch codex https://github.com/frenzymath/Danus {DANUS_HOME}; fi
-cd {DANUS_HOME}
-git fetch --quiet origin codex
-git checkout --quiet --force {DANUS_COMMIT}
-git apply --whitespace=nowarn -
-if [ "$(uname)" = Darwin ]; then sed -i '' 's/-linux-\\$NARCH/-darwin-$NARCH/' scripts/bootstrap.sh; fi
-bash scripts/bootstrap.sh </dev/null
-mkdir -p runtime/codex-home
-[ -f config/codex.env ] || cp config/codex.env.example config/codex.env
-[ -f config/danus.env ] || cp config/danus.env.example config/danus.env
-grep -q '^CODEX_BACKEND=chatgpt' config/danus.env || echo 'CODEX_BACKEND=chatgpt' >> config/danus.env
-"""
-
-
-DANUS_CLAUDE_ADAPTER = r'''# Copyright (C) 2026 Ludovic Patey
-# SPDX-License-Identifier: AGPL-3.0-only
-"""
-Lets Danus run its workers and verifier on Claude Code, with no change to Danus.
-
-Danus launches every agent through one command, set by DANUS_CODEX_BIN. This program accepts
-that `codex exec ...` command line and runs `claude -p` instead. Its settings are in
-danus-claude.json, and it reports usage to the client in danus-claude-events.jsonl.
-
-The agent has no shell. It can read only its folder, its project and the Danus instructions,
-and write only in its folder and the folders Danus adds. Paid API keys and the user's Claude
-settings, memory, hooks and MCP servers are not passed on. Unknown options stop the launch.
-"""
-import json
-import os
-import pathlib
-import pwd
-import re
-import shutil
-import signal
-import subprocess
-import sys
-import tempfile
-import time
-
-REPO = pathlib.Path(os.environ.get("DANUS_ROOT") or ".").resolve()
-HERE = pathlib.Path(__file__).resolve().parent
-EFFORTS = ("low", "medium", "high", "xhigh", "max")
-NOTE = """
-
-# Running on Claude Code
-
-The instructions above were written for Codex. Here:
-- "Codex's built-in web search" means the WebSearch tool.
-- Skills are folders with a SKILL.md under .agents/skills. Read the relevant SKILL.md with the Read tool.
-- You have no shell and must not try to run programs. Use Read, Glob, Grep, Write, Edit, WebSearch and the danus tools.
-- The danus tools are named mcp__danus__gm_add, mcp__danus__fact_submit, and so on.
-- Your notes in local memory are a working record for a reader: the steps you tried, the claims you checked, the branches you chose
-  and why. They are not a transcript of your private reasoning, which you never need to write out.
-"""
-
-# Codex's contract asks for "raw thinking" in its notes. Claude's safeguards take a request to write out its own reasoning as an
-# attempt to extract it, and stop the agent ("reasoning_extraction"): the contract is read with these passages reworded.
-FOR_CLAUDE = (("raw thinking and\n  branch decisions into `notes`", "the steps you tried and\n  branch decisions into `notes`"),
-              ("Record your reasoning and branch decisions in local memory", "Record the steps you tried and your branch decisions in local memory"))
-
-
-def for_claude(contract):
-    for old, new in FOR_CLAUDE:
-        contract = contract.replace(old, new)
-    return contract
-
-
-class Refused(Exception):
-    pass
-
-
-def settings():
-    try:
-        return json.loads((HERE / "danus-claude.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
-
-
-def report(**event):
-    """One short line, appended atomically, that the agents have no permission to read or write."""
-    try:
-        fd = os.open(str(HERE / "danus-claude-events.jsonl"), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
-        try:
-            os.write(fd, (json.dumps(event) + "\n").encode("utf-8"))
-        finally:
-            os.close(fd)
-    except OSError:
-        pass
-
-
-def parse(argv):
-    """Reads the only form of `codex exec` that the proving loop and the verifier use."""
-    if not argv or argv[0] != "exec":
-        raise Refused("only `exec` is supported")
-    out = {"model": None, "effort": None, "cwd": None, "add_dirs": [], "mcp": {"env": {}}, "prompt": None}
-    i, args = 1, argv
-    while i < len(args):
-        a = args[i]
-        if a == "--skip-git-repo-check":
-            i += 1
-        elif a in ("--model", "-C", "--sandbox", "--add-dir", "--config", "-c"):
-            if i + 1 >= len(args):
-                raise Refused(f"{a} needs a value")
-            v = args[i + 1]
-            i += 2
-            if a == "--model":
-                out["model"] = v
-            elif a == "-C":
-                out["cwd"] = v
-            elif a == "--add-dir":
-                out["add_dirs"].append(v)
-            elif a == "--sandbox":
-                if v not in ("workspace-write", "read-only"):
-                    raise Refused(f"sandbox {v} is not allowed")
-                out["sandbox"] = v
-            else:
-                read_config(v, out)
-        elif a.startswith("-"):
-            raise Refused(f"unknown option {a}")
-        else:
-            if out["prompt"] is not None:
-                raise Refused("more than one prompt")
-            out["prompt"] = a
-            i += 1
-    if not out["cwd"] or not out["prompt"] or out.get("sandbox") is None:
-        raise Refused("a folder, a sandbox and a prompt are required")
-    return out
-
-
-def read_config(value, out):
-    key, _, raw = value.partition("=")
-    if key == "model_reasoning_effort":
-        out["effort"] = raw.strip('"')
-    elif key == "approval_policy":
-        if raw.strip('"') != "never":
-            raise Refused("unexpected approval policy")
-    elif key in ("mcp_servers.write-paper", "mcp_servers.human-summary"):
-        if "enabled=false" not in raw.replace(" ", ""):
-            raise Refused(f"{key} must stay disabled")
-    elif key.startswith("mcp_servers.danus."):
-        field = key[len("mcp_servers.danus."):]
-        parsed = json.loads(raw)
-        if field.startswith("env."):
-            out["mcp"]["env"][field[4:]] = str(parsed)
-        elif field in ("command", "args"):
-            out["mcp"][field] = parsed
-        elif field not in ("required", "default_tools_approval_mode", "tool_timeout_sec"):
-            raise Refused(f"unknown gateway setting {field}")
-    else:
-        raise Refused(f"unknown setting {key}")
-
-
-def rule(tool, folder):
-    return f"{tool}(//{str(pathlib.Path(folder).resolve()).lstrip('/')}/**)"
-
-
-def permissions(p, env):
-    write = [p["cwd"], *p["add_dirs"]] if p["sandbox"] == "workspace-write" else p["add_dirs"]
-    read = [p["cwd"], *p["add_dirs"], REPO / "agents"]
-    for name in ("DANUS_PROJECT_DIR", "DANUS_AGENTS_ROOT"):
-        v = p["mcp"]["env"].get(name) or env.get(name)
-        if v:
-            read.append(v)
-    allowed = ["WebSearch", "mcp__danus"]
-    allowed += [rule("Read", x) for x in dict.fromkeys(str(pathlib.Path(r).resolve()) for r in read)]
-    for x in dict.fromkeys(str(pathlib.Path(r).resolve()) for r in write):
-        allowed += [rule("Write", x), rule("Edit", x)]
-    return allowed
-
-
-def build(p, env, folder):
-    if not p["mcp"].get("command"):
-        raise Refused("the Danus gateway is required")
-    conf = settings()
-    binary = conf.get("bin") or shutil.which("claude")
-    if not binary:
-        raise Refused("Claude Code is not installed")
-    # The model chosen in the client wins: a project's Danus campaign keeps the model it was created with, and would otherwise run
-    # every later search on it, whatever the member chose since.
-    wanted = str(p["model"] or "")
-    model = conf.get("model") or (wanted if wanted in ("fable", "opus", "sonnet", "haiku") or wanted.startswith("claude-") else "opus")
-    effort = conf.get("effort") or p["effort"]
-    mcp = folder / "mcp.json"
-    mcp.write_text(json.dumps({"mcpServers": {"danus": {"type": "stdio", "command": p["mcp"]["command"], "args": p["mcp"].get("args") or [], "env": p["mcp"]["env"]}}}), encoding="utf-8")
-    contract = pathlib.Path(p["cwd"]) / "AGENTS.md"
-    system = folder / "system.md"
-    system.write_text(for_claude(contract.read_text(encoding="utf-8") if contract.exists() else "") + NOTE, encoding="utf-8")
-    cmd = [binary, "-p", "--model", model, "--output-format", "stream-json", "--verbose", "--no-session-persistence", "--permission-mode", "dontAsk",
-           "--setting-sources", "", "--disable-slash-commands", "--strict-mcp-config", "--mcp-config", str(mcp),
-           "--append-system-prompt-file", str(system), "--tools", "Read,Write,Edit,Glob,Grep,WebSearch", "--allowedTools", *permissions(p, env)]
-    if effort in EFFORTS:
-        cmd += ["--effort", effort]
-    for extra in p["add_dirs"]:
-        cmd += ["--add-dir", extra]
-    return cmd
-
-
-def child_env(env):
-    """Subscription only, and nothing from the session that launched Danus. In an isolated machine, Claude signs in with the token
-    the member created with `claude setup-token`, read from a file only this program reads: Claude gets it, nothing else does."""
-    out = {k: v for k, v in env.items() if not k.startswith(("ANTHROPIC_", "CLAUDE", "OPENAI_", "AZURE_OPENAI", "CODEX_")) and k != "AWS_BEARER_TOKEN_BEDROCK"}
-    conf = settings()
-    out.update(HOME=conf.get("home") or pwd.getpwuid(os.getuid()).pw_dir, MCP_TOOL_TIMEOUT="3600000", MCP_TIMEOUT="60000",
-               CLAUDE_CODE_DISABLE_AUTO_MEMORY="1", DISABLE_AUTOUPDATER="1", DISABLE_TELEMETRY="1")
-    if conf.get("token_file"):
-        try:
-            out["CLAUDE_CODE_OAUTH_TOKEN"] = pathlib.Path(conf["token_file"]).read_text(encoding="utf-8").strip()
-        except OSError:
-            raise Refused("the Claude token of this machine is missing: connect Claude again on the Prove new facts page")
-    # The client puts the member's API key here only while Claude's work goes through the API (Accounts page), and removes it after.
-    try:
-        key = pathlib.Path(conf["api_key_file"]).read_text(encoding="utf-8").strip() if conf.get("api_key_file") else ""
-    except OSError:
-        key = ""
-    if key == "api-only-no-key":
-        raise Refused("Claude's billing is your API key only, and the key cannot be used now: Claude waits instead of using the subscription")
-    if key:
-        out["ANTHROPIC_API_KEY"] = key
-    return out
-
-
-def show(line):
-    """A readable log. Decoded tool results also let Danus find fact ids in it."""
-    try:
-        event = json.loads(line)
-    except ValueError:
-        return print(line, end="", flush=True)
-    kind = event.get("type")
-    if kind == "result":
-        print(f"\n[claude] finished: {event.get('subtype')}, {event.get('duration_ms')} ms, {event.get('num_turns')} turns", flush=True)
-        return event
-    for block in (event.get("message") or {}).get("content") or [] if kind in ("assistant", "user") else []:
-        if not isinstance(block, dict):
-            continue
-        if block.get("type") == "text":
-            print(block["text"], flush=True)
-        elif block.get("type") == "tool_use":
-            print(f"[tool] {block['name']}", flush=True)
-        elif block.get("type") == "tool_result":
-            content = block.get("content")
-            text = content if isinstance(content, str) else " ".join(x.get("text", "") for x in content or [] if isinstance(x, dict))
-            print(f"[result{' error' if block.get('is_error') else ''}] {text[:4000]}", flush=True)
-
-
-def activity(line):
-    """What an agent does, in short entries the run sends to the platform (a long round shows its steps as they come): its text, the
-    tools it calls with what they look for, errors, and how the call ended. An empty list for any other line."""
-    try:
-        event = json.loads(line)
-    except ValueError:
-        return []
-    if not isinstance(event, dict):
-        return []
-    one = lambda text: " ".join(str(text or "").split())[:300]
-    if event.get("type") == "result":
-        said = str(event.get("result") or "").strip().split("\n")[0]
-        failed = bool(event.get("is_error")) or bool(re.search(r"hit your .{0,20}limit|usage limit|rate limit", said, re.I))
-        return [{"kind": "error" if failed else "done", "text": one(said) if failed else f"Ended its call after {event.get('num_turns') or 0} turns"}]
-    out = []
-    for block in (event.get("message") or {}).get("content") or [] if event.get("type") in ("assistant", "user") else []:
-        if not isinstance(block, dict):
-            continue
-        if block.get("type") == "text" and str(block.get("text") or "").strip():
-            out.append({"kind": "text", "text": one(block["text"])})
-        elif block.get("type") == "tool_use":
-            name = str(block.get("name") or "a tool").split("__")[-1]
-            x = block.get("input") if isinstance(block.get("input"), dict) else {}
-            what = x.get("query") or x.get("description") or x.get("pattern") or (pathlib.PurePath(str(x["file_path"])).name if x.get("file_path") else "")
-            out.append({"kind": "tool", "text": one(f"{name}: {what}" if what else name)})
-        elif block.get("type") == "tool_result" and block.get("is_error"):
-            content = block.get("content")
-            out.append({"kind": "error", "text": one(content if isinstance(content, str) else " ".join(y.get("text", "") for y in content or [] if isinstance(y, dict)))})
-    return out
-
-
-def started(line):
-    """The exact model of Claude's opening message ("system", "init"), or None."""
-    try:
-        event = json.loads(line)
-    except ValueError:
-        return None
-    model = event.get("model") if isinstance(event, dict) and event.get("type") == "system" and event.get("subtype") == "init" else None
-    return model if isinstance(model, str) and model.startswith("claude-") else None
-
-
-# Dollars per million tokens: input, output, cache read (a cache write costs 1.25 times the input for five minutes, twice for an hour).
-# Only to show what a call spends while it runs: the cost Claude reports at its end replaces the estimate. Longest names first.
-PRICES = (("claude-fable-5-2", 8, 40, 0.2), ("claude-mythos-5-2", 8, 40, 0.2), ("claude-fable-5", 10, 50, 1), ("claude-mythos-5", 10, 50, 1),
-          ("claude-opus-5-5", 4, 20, 0.2), ("claude-opus-5", 5, 25, 0.5), ("claude-opus-4", 5, 25, 0.5),
-          ("claude-sonnet-5-5", 2, 10, 0.1), ("claude-sonnet-5", 2, 10, 0.2), ("claude-sonnet-4", 3, 15, 0.3),
-          ("claude-haiku-5-5", 0.1, 0.5, 0.01), ("claude-haiku-4", 1, 5, 0.1))
-REPORT_SECONDS = 60
-
-
-def message_cost(model, usage):
-    """What one message of the call costs, in dollars, from its usage; 0 for a model not listed."""
-    price = next((p for p in PRICES if str(model or "").startswith(p[0])), None)
-    if not price or not isinstance(usage, dict):
-        return 0.0
-    n = lambda k: int(usage.get(k) or 0)
-    written = usage.get("cache_creation") if isinstance(usage.get("cache_creation"), dict) else {}
-    hour = int(written.get("ephemeral_1h_input_tokens") or 0)
-    five = max(0, n("cache_creation_input_tokens") - hour)
-    return (n("input_tokens") * price[1] + n("output_tokens") * price[2] + n("cache_read_input_tokens") * price[3]
-            + five * price[1] * 1.25 + hour * price[1] * 2) / 1e6
-
-
-def running_cost(line, spent):
-    """Adds what a message of the stream costs to `spent` (by message, as a message may come in several parts). The total so far, or
-    None when the line is not a message."""
-    try:
-        event = json.loads(line)
-    except ValueError:
-        return None
-    message = event.get("message") if isinstance(event, dict) and event.get("type") == "assistant" else None
-    if not isinstance(message, dict) or not message.get("usage"):
-        return None
-    spent[str(message.get("id") or len(spent))] = message_cost(message.get("model"), message["usage"])
-    return sum(spent.values())
-
-
-def main(argv):
-    if argv[:1] == ["--version"]:
-        print("danus-claude-adapter")
-        return 0
-    try:
-        p = parse(argv)
-        with tempfile.TemporaryDirectory(prefix="danus-claude-") as tmp:
-            cmd = build(p, os.environ, pathlib.Path(tmp))
-            model = cmd[cmd.index("--model") + 1]  # the model Claude Code was asked for: an alias such as "fable", or a full name
-            env = child_env(os.environ)
-            api = "ANTHROPIC_API_KEY" in env
-            proc = subprocess.Popen(cmd, cwd=p["cwd"], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
-            signal.signal(signal.SIGTERM, lambda *_: proc.terminate())
-            proc.stdin.write(p["prompt"])
-            proc.stdin.close()
-            final = None
-            tail = ""
-            role, named = p["mcp"]["env"].get("DANUS_ROLE") or "", False
-            # Through the API key, what the call spends is reported while it runs: a round can last hours, and the monthly cap is
-            # checked against the spending so far. Before, the cost came only at the end of the call.
-            spent, estimate, reported, said_at = {}, 0.0, 0.0, time.time()
-            for line in proc.stdout:
-                tail = (line if line.strip() else tail)[-400:]
-                final = show(line) or final
-                for step in activity(line):
-                    report(role=role, activity=step, at=round(time.time()))
-                if api:
-                    estimate = running_cost(line, spent) or estimate
-                    if estimate - reported >= 0.01 and time.time() - said_at >= REPORT_SECONDS:
-                        report(role=role, progress=True, api=True, cost_usd=round(estimate - reported, 6))
-                        reported, said_at = estimate, time.time()
-                # Claude names its exact model when it starts: said at once, so that the run sends its facts without waiting
-                # for the end of this call, which may last a whole round.
-                if not named and '"init"' in line:
-                    named = started(line)
-                    if named:
-                        report(role=role, started=True, model=named)
-            code = proc.wait()
-            usage = (final or {}).get("modelUsage") or {}
-            failed = bool(code) or final is None or bool(final.get("is_error"))
-            said = str((final or {}).get("result") or tail)
-            # A refusal by the safeguards ends with its category ("Details: `[reasoning_extraction]`"): kept, as the long text is cut.
-            kind = re.search(r"Details: `\[?([a-z_]+)", said)
-            error = said.strip().split("\n")[0][:300] + (f" (category: {kind.group(1)})" if kind else "") if kind else said[:400]
-            # The exact cost, less what was already reported (negative when the estimate was over); the estimate when Claude gave none.
-            total = float((final or {}).get("total_cost_usd") or 0) or estimate
-            report(role=role, failed=failed, error=error if failed else "", api=api, cost_usd=round(total - reported, 6),
-                   # The model asked for, not Claude Code's own helper model (Haiku, reading web pages), which may write more.
-                   model=max([k for k in usage if k == model or f"-{model}-" in f"-{k}-"] or list(usage), key=lambda k: (usage[k] or {}).get("outputTokens", 0)) if usage else None,
-                   tokens=sum(int((m or {}).get(k) or 0) for m in usage.values() for k in ("inputTokens", "outputTokens", "cacheCreationInputTokens")))
-    except Refused as e:
-        print(f"[danus-claude-adapter] refused: {e}", file=sys.stderr)
-        return 2
-    if code:
-        return code
-    return 1 if final is None or final.get("is_error") else 0
-
-
-if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
-'''
-CLAUDE_BLOCK = ("# oq-claude-begin", "# oq-claude-end")
-
-
-def danus_env_without_claude(text):
-    """The lines of Danus's settings, without the ones this client wrote for Claude."""
-    kept, inside = [], False
-    for line in (text or "").splitlines():
-        if line == CLAUDE_BLOCK[0]:
-            inside = True
-        elif line == CLAUDE_BLOCK[1]:
-            inside = False
-        elif not inside:
-            kept.append(line)
-    return kept
-
-
-CLAUDE_CODE_VERSION = "2.1.330"  # the version installed in the isolated machine
-
-# Claude Code in the isolated machine, with Anthropic's own installer at a fixed version: prints the machine's home folder and the
-# path of the program. Installed once; a later version of this client installs its own.
-CLAUDE_VM_INSTALL = """set -e
-v=__VERSION__
-b="$HOME/.local/bin/claude"
-if ! "$b" --version 2>/dev/null | grep -q "^$v "; then
-  command -v curl >/dev/null || { echo "curl is missing in the isolated machine" >&2; exit 1; }
-  curl -fsSL https://claude.ai/install.sh | bash -s "$v" >/dev/null
-fi
-"$b" --version | grep -q "^$v " || { echo "Claude Code $v did not install" >&2; exit 1; }
-printf '%s\\n' "$HOME"
-readlink -f "$b"
-""".replace("__VERSION__", CLAUDE_CODE_VERSION)
-
-
-class NativeVm:
-    """Chosen explicitly, on a Mac or on Linux. It has its own folder, ports and sign-in, and Codex's sandbox stays on (Seatbelt
-    on a Mac, Landlock and seccomp on Linux)."""
-    native = True
-    python_found = {}
-    setup_script = DANUS_NATIVE_SETUP
-    setup_input = DANUS_MACOS_PATCH
-
-    @property
-    def name(self):
-        return "Mac, without an isolated machine" if sys.platform == "darwin" else "this computer, without an isolated machine"
-
-    def __init__(self):
-        self.root = data_dir() / "danus-native"
-        self.home = self.root / "danus"
-        self.tools = self.root / "bin"
-        self.user_home = self.root / "home"
-        env = {k: v for k, v in safe_env().items() if not k.startswith(("CLAUDE", "CODEX_", "ANTHROPIC_", "OPENAI_", "AZURE_OPENAI"))}
-        env.update(HOME=str(self.user_home), PATH=os.pathsep.join([str(self.tools), "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"]))
-        self.env = env
-
-    @classmethod
-    def python(cls):
-        if "path" not in cls.python_found:
-            names = [f"python3.{n}" for n in range(14, 9, -1)] + ["python3"]
-            dirs = ["/opt/homebrew/bin", "/usr/local/bin", "/Library/Frameworks/Python.framework/Versions/Current/bin"]
-            options = [shutil.which(n) for n in names] + [str(pathlib.Path(d) / n) for d in dirs for n in names]
-            cls.python_found["path"] = None
-            for path in dict.fromkeys(x for x in options if x and os.access(x, os.X_OK)):
-                try:
-                    code = "import sys, venv, ensurepip; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)"
-                    if subprocess.run([path, "-c", code], stdin=subprocess.DEVNULL, capture_output=True, timeout=10, env=safe_env()).returncode == 0:
-                        cls.python_found["path"] = path
-                        break
-                except (OSError, subprocess.SubprocessError):
-                    continue
-        return cls.python_found["path"]
-
-    def missing(self):
-        mac = sys.platform == "darwin"
-        if not re.fullmatch(r"[\w./-]+", str(self.root)):
-            return f"Proving directly on {here()} needs a user folder without spaces or special characters."
-        if not self.python():
-            return (f"Proving directly on {here()} needs Python 3.10 or later " +
-                    ("from python.org." if mac else "with venv: install python3 and python3-venv (for instance: sudo apt install python3-venv)."))
-        need = ["git"] if mac else ["git", "curl", "tar", "xz"]
-        lacking = [t for t in need if not any(os.access(pathlib.Path(d) / t, os.X_OK) for d in ("/usr/local/bin", "/usr/bin", "/bin"))]
-        if mac and not lacking:
-            try:
-                if subprocess.run(["/usr/bin/git", "--version"], stdin=subprocess.DEVNULL, capture_output=True, timeout=10).returncode != 0:
-                    lacking = ["git"]
-            except (OSError, subprocess.SubprocessError):
-                lacking = ["git"]
-        if lacking:
-            if mac:
-                return "Proving directly on this Mac needs Apple's command line tools. Run: xcode-select --install"
-            return f"Proving directly on this computer needs {', '.join(lacking)}: install {'it' if len(lacking) == 1 else 'them'} with your package manager."
-        return None
-
-    def exists(self):
-        return (self.home / ".git").exists()
-
-    def command(self, script):
-        return ["/bin/bash", "-c", script.replace(DANUS_HOME, str(self.home))]
-
-    def start(self, say):
-        problem = self.missing()
-        if problem:
-            raise Stop(problem)
-        for folder in (self.tools, self.user_home):
-            folder.mkdir(parents=True, exist_ok=True)
-        python = self.python()
-        link = self.tools / "python3"
-        if link.is_symlink() or link.exists():
-            link.unlink()
-        link.symlink_to(python)
-        shim = self.tools / "setsid"  # macOS has no setsid command; Linux has its own
-        if sys.platform != "darwin":
-            if shim.exists():
-                shim.unlink()
-            self.ensure_ports()
-            return
-        shim.write_text(f"#!{python}\nimport os, sys\ntry:\n    os.setsid()\nexcept OSError:\n    pass\nos.execvp(sys.argv[1], sys.argv[1:])\n", encoding="utf-8")
-        shim.chmod(0o755)
-        self.ensure_ports()
-
-    def ensure_ports(self):
-        """Never shares a port with another Danus on this computer."""
-        path = self.home / "config" / "danus.env"
-        if not path.exists():
-            return
-        try:
-            pid = int((self.home / "runtime" / "run" / "verify.pid").read_text(encoding="utf-8").strip())
-            os.kill(pid, 0)
-            return
-        except (OSError, ValueError):
-            pass
-        lines = path.read_text(encoding="utf-8").splitlines()
-        for name, default in (("VERIFY_PORT", "8091"), ("DASHBOARD_PORT", "8099")):
-            current = next((x.split("=", 1)[1].split("#")[0].strip() for x in lines if x.startswith(name + "=")), default)
-            if current not in (default,) and port_free(int(current)):
-                continue
-            lines = [x for x in lines if not x.startswith(name + "=")] + [f"{name}={free_port()}"]
-        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
-
-    def after_setup(self):
-        self.ensure_ports()
-
-    def sandbox_kept(self):
-        """The patched files must not turn off Codex's sandbox."""
-        for name in ("danus/execution/loop.py", "danus/verify/launcher.py", "danus/authoring/driver.py"):
-            try:
-                code = "\n".join(x for x in (self.home / name).read_text(encoding="utf-8").splitlines() if x.strip().startswith(('"--', '*')))
-            except OSError:
-                return False
-            if "dangerously-bypass" in code:
-                return False
-        return True
-
-    def stop(self):
-        if (self.home / "scripts" / "services.sh").exists():
-            subprocess.run(self.command(f"cd {DANUS_HOME} && bash scripts/services.sh down all"), stdin=subprocess.DEVNULL, capture_output=True, env=self.env, timeout=60)
-
-    def remove(self):
-        self.stop()
-        if self.root.parent == data_dir() and self.root.name == "danus-native":
-            shutil.rmtree(str(self.root), ignore_errors=True)
-
-
-NativeMacVm = NativeVm  # the name of earlier versions
-
-
-def free_port():
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
-
-
-def port_free(port):
-    with socket.socket() as s:
-        try:
-            s.bind(("127.0.0.1", port))
-            return True
-        except OSError:
-            return False
-
-
-def native_possible():
-    """Proving can run directly on this computer: on a Mac (Codex's macOS sandbox) or on Linux (Codex's Linux sandbox). Windows
-    has only the isolated machine (WSL)."""
-    return sys.platform == "darwin" or sys.platform.startswith("linux")
-
+# ----- the proof search of the Prove new facts page (docs/PROVER.md) -----
 
 def here():
     return "this Mac" if sys.platform == "darwin" else "this computer"
 
 
+def prover_state_path():
+    """danus.json: the AI chosen on the Prove new facts page ("engine"). Its name and its other keys come from the proof engine of
+    earlier versions, removed on 15 December 2026; they are left as they are."""
+    return data_dir() / "danus.json"
+
+
+def read_prover_state():
+    try:
+        d = json.loads(prover_state_path().read_text(encoding="utf-8"))
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_prover_engine(engine):
+    if engine not in ("chatgpt", "claude"):
+        raise Stop("Choose ChatGPT or Claude.")
+    data_dir().mkdir(parents=True, exist_ok=True)
+    prover_state_path().write_text(json.dumps({**read_prover_state(), "engine": engine}), encoding="utf-8")
+
+
 def danus_engine():
-    """The AI that proves: the one chosen on the Prove new facts page, else the one this computer has. With Claude and without
-    ChatGPT, Claude is proposed; directly on the computer it still needs the member's consent, asked when they set up proving."""
-    chosen = DanusManager().state().get("engine")
+    """The AI that proves: the one chosen on the Prove new facts page, else the one this computer has."""
+    chosen = read_prover_state().get("engine")
     if chosen in ("claude", "chatgpt"):
         return chosen
     return "claude" if shutil.which("claude") and not shutil.which("codex") else "chatgpt"
 
 
-def danus_claude_accepted():
-    """Proving with Claude was accepted: it runs directly on this computer."""
-    st = DanusManager().state()
-    return st.get("engine") == "claude" and danus_mode() == "native" and bool(st.get("native_accepted_at"))
-
-
-# In the isolated machine, Claude Code (CLAUDE_CODE_VERSION) signs in with a long-lived token the member creates on their own
-# computer with `claude setup-token`: the machine cannot use the sign-in kept in the Mac's keychain.
-CLAUDE_TOKEN = re.compile(r"sk-ant-[A-Za-z0-9_-]{20,400}")
-OQ_CLAUDE_DIR = f"{DANUS_HOME}/runtime/oq-claude"  # in the isolated machine: the adapter, its settings and the token, out of the agents' reach
-
-
-def claude_token_path():
-    return data_dir() / "claude_token"
-
-
-def read_claude_token():
-    """The token that signs Claude in inside the isolated machine, or None. Never printed, never sent anywhere but that machine."""
-    try:
-        token = claude_token_path().read_text(encoding="utf-8").strip()
-    except OSError:
-        return None
-    return token if CLAUDE_TOKEN.fullmatch(token) else None
-
-
-def save_claude_token(token):
-    token = str(token or "").strip()
-    if not CLAUDE_TOKEN.fullmatch(token):
-        raise Stop("This is not a Claude token. Run claude setup-token in a terminal, sign in, and paste the token it prints (it starts with sk-ant-).")
-    data_dir().mkdir(parents=True, exist_ok=True)
-    path = claude_token_path()
-    fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        f.write(token + "\n")
-    os.chmod(str(path), 0o600)
-
-
-def remove_claude_token():
-    try:
-        claude_token_path().unlink()
-    except OSError:
-        pass
-
-
-def danus_claude_ready():
-    """Claude can prove: directly on this computer once the member accepted it, or in the isolated machine once they connected Claude to it."""
-    if danus_engine() != "claude":
-        return False
-    return danus_claude_accepted() if danus_mode() == "native" else read_claude_token() is not None or claude_api_only()
-
-
-def danus_mode():
-    return "native" if native_possible() and DanusManager().state().get("mode") == "native" else "isolated"
-
-
-def pick_vm(mode=None):
-    forced = os.environ.get("OQ_DANUS_BACKEND")
-    if forced in ("docker", "podman") and shutil.which(forced):
-        return ContainerVm(forced)
-    if (mode or danus_mode()) == "native":
-        return NativeVm()
-    if sys.platform == "darwin":
-        return LimaVm()
-    if os.name == "nt" and shutil.which("wsl"):
-        return WslVm()
-    for tool in ("podman", "docker"):
-        if shutil.which(tool):
-            return ContainerVm(tool)
-    return None
-
-
-def safe_extract(tar, target):
-    """Only regular files and folders, and nothing outside the target."""
-    root = pathlib.Path(target).resolve()
-    for m in tar.getmembers():
-        dest = (root / m.name).resolve()
-        if root != dest and root not in dest.parents:
-            raise Stop("A received archive contains an unsafe path.")
-        if m.isdir():
-            dest.mkdir(parents=True, exist_ok=True)
-        elif m.isfile():
-            if m.size > 50 * 1024 * 1024:
-                raise Stop("A received file is too large.")
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            with tar.extractfile(m) as src, dest.open("wb") as out:
-                shutil.copyfileobj(src, out)
-            if m.mode & 0o100:
-                dest.chmod(0o755)
-
-
-class DanusManager:
-    def __init__(self):
-        self.path = data_dir() / "danus.json"
-
-    def state(self):
-        try:
-            return json.loads(self.path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return {"ready": False}
-
-    def save(self, **kw):
-        data_dir().mkdir(parents=True, exist_ok=True)
-        s = {**self.state(), **kw}
-        self.path.write_text(json.dumps(s), encoding="utf-8")
-        return s
-
-    def unavailable_reason(self):
-        if danus_engine() == "claude":
-            if danus_mode() == "native":
-                if not shutil.which("claude"):
-                    return "Proving with Claude needs Claude Code. Install it on the Accounts page first."
-                if not danus_claude_accepted():
-                    return None  # proposed: setting up asks for the member's consent first
-            # In the isolated machine, Claude Code is installed inside it: the member connects it with a token before setting up.
-            vm = pick_vm()
-            if not vm:
-                return "This computer needs Docker or Podman to isolate the proof search."
-            return vm.missing() if getattr(vm, "native", False) else None
-        if not shutil.which("codex"):
-            # The engine is a choice of its own on the Prove new facts page: the models chosen under Work do not change it.
-            return ("Proof searches use ChatGPT, which is not installed. To prove with Claude, choose Claude under AI engine on this "
-                    "page; or install ChatGPT on the Accounts page.")
-        vm = pick_vm()
-        if not vm:
-            return "This computer needs Docker or Podman to isolate the proof search."
-        return vm.missing() if getattr(vm, "native", False) else None
-
-    def choose_engine(self, engine, accept=False):
-        if engine not in ("chatgpt", "claude"):
-            raise Stop("Choose ChatGPT or Claude.")
-        if DanusRun().alive():
-            raise Stop("Stop the proof search first.")
-        if engine == "claude":
-            # `accept`: the member chose to run it directly on this computer. Otherwise it runs where proving runs: in the isolated
-            # machine it needs no consent (it needs a token instead), directly on the computer it needs the consent given once.
-            if accept:
-                if danus_mode() != "native" or not self.state().get("native_accepted_at"):
-                    self.choose_mode("native", True)
-            elif danus_mode() == "native" and not self.state().get("native_accepted_at"):
-                raise Stop(f"Proving with Claude directly on {here()} must be accepted.")
-        self.save(engine=engine, error=None, login=None)
-
-    def apply_engine(self, vm, model=None):
-        """Points Danus at the chosen engine, and at `model`: the run's, else the one chosen on the Work page. Returns True when its
-        services must restart."""
-        if not getattr(vm, "native", False):
-            return self.apply_engine_isolated(vm, model)
-        path = vm.home / "config" / "danus.env"
-        before = path.read_text(encoding="utf-8") if path.exists() else ""
-        kept = danus_env_without_claude(before)
-        if danus_engine() == "claude":
-            binary = shutil.which("claude")
-            if not binary:
-                raise Stop("Claude Code is not installed.")
-            model = model or load_prefs().get("danus_claude_model") or MODEL_AUTO["claude"]["derive"]
-            vm.tools.mkdir(parents=True, exist_ok=True)
-            adapter = vm.tools / "danus-claude"
-            adapter.write_text(f"#!{vm.tools / 'python3'}\n" + DANUS_CLAUDE_ADAPTER, encoding="utf-8")
-            adapter.chmod(0o700)
-            conf = vm.tools / "danus-claude.json"
-            conf.write_text(json.dumps({"bin": str(pathlib.Path(binary).resolve()), "model": model, "effort": "high", "home": str(pathlib.Path.home()),
-                                        "api_key_file": str(vm.tools / "api_key")}), encoding="utf-8")
-            conf.chmod(0o600)
-            kept += [CLAUDE_BLOCK[0], f"DANUS_CODEX_BIN={adapter}", f"DANUS_MAIN_MODEL={model}", f"DANUS_WORKER_MODEL={model}", f"DANUS_VERIFY_MODEL={model}", CLAUDE_BLOCK[1]]
-        after = "\n".join(kept) + "\n"
-        if after == before or not path.parent.exists():
-            return False
-        path.write_text(after, encoding="utf-8")
-        return True
-
-    def apply_engine_isolated(self, vm, model=None):
-        """The same, inside the isolated machine: with Claude, Claude Code is installed there at a fixed version, the adapter and its
-        settings are written next to the token, out of the agents' reach, and Danus is pointed at the adapter."""
-        before = self.sh(vm, f"cat {DANUS_HOME}/config/danus.env 2>/dev/null", timeout=60).stdout
-        kept = danus_env_without_claude(before)
-        if danus_engine() == "claude":
-            token = read_claude_token()  # none needed when Claude is paid by the API key alone: the run puts the key there
-            if not token and not claude_api_only():
-                raise Stop("Connect Claude to the isolated machine first: paste the token of claude setup-token on the Prove new facts page.")
-            model = model or load_prefs().get("danus_claude_model") or MODEL_AUTO["claude"]["derive"]
-            p = self.sh(vm, CLAUDE_VM_INSTALL, timeout=900)
-            lines = [x for x in (p.stdout or "").splitlines() if x.strip()]
-            if p.returncode != 0 or len(lines) < 2:
-                raise Stop("Claude Code could not be installed in the isolated machine: " + (p.stderr or p.stdout or "").strip()[-300:])
-            home, binary = lines[-2].strip(), lines[-1].strip()
-            d = shlex.quote(OQ_CLAUDE_DIR)
-            steps = [(f"umask 077; mkdir -p {d} && cat > {d}/token && chmod 600 {d}/token", token + "\n") if token else (f"umask 077; mkdir -p {d} && rm -f {d}/token", ""),
-                     (f"umask 077; cat > {d}/danus-claude && chmod 700 {d}/danus-claude", "#!/usr/bin/env python3\n" + DANUS_CLAUDE_ADAPTER),
-                     (f"umask 077; cat > {d}/danus-claude.json && chmod 600 {d}/danus-claude.json",
-                      json.dumps({"bin": binary, "model": model, "effort": "high", "home": home, **({"token_file": f"{OQ_CLAUDE_DIR}/token"} if token else {}),
-                                  "api_key_file": f"{OQ_CLAUDE_DIR}/api_key"}))]
-            for script, text in steps:
-                r = self.sh(vm, script, timeout=60, input_text=text)
-                if r.returncode != 0:
-                    raise Stop("Claude could not be prepared in the isolated machine: " + (r.stderr or r.stdout or "").strip()[-300:])
-            kept += [CLAUDE_BLOCK[0], f"DANUS_CODEX_BIN={OQ_CLAUDE_DIR}/danus-claude", f"DANUS_MAIN_MODEL={model}", f"DANUS_WORKER_MODEL={model}",
-                     f"DANUS_VERIFY_MODEL={model}", CLAUDE_BLOCK[1]]
-        after = "\n".join(kept) + "\n"
-        if not before or after == before:
-            return False
-        r = self.sh(vm, f"cat > {DANUS_HOME}/config/danus.env", timeout=60, input_text=after)
-        if r.returncode != 0:
-            raise Stop("The prover could not be set up for the chosen AI: " + (r.stderr or r.stdout or "").strip()[-300:])
-        return True
-
-    def choose_mode(self, mode, accept=False):
-        if mode not in ("isolated", "native"):
-            raise Stop("Choose isolated or native.")
-        if mode == "native" and not native_possible():
-            raise Stop("Running directly on the computer is only available on a Mac or on Linux: on Windows, proving runs in WSL.")
-        if mode == "native" and not accept:
-            raise Stop(f"Running directly on {here()} must be accepted: the agents can read the files of your account.")
-        if DanusRun().alive():
-            raise Stop("Stop the proof search first.")
-        d = self.state()
-        ready = set(d.get("ready_modes") or (["isolated"] if d.get("ready") else []))
-        previous = danus_mode()
-        extra = {"native_accepted_at": time.time()} if mode == "native" else {}
-        self.save(mode=mode, ready=mode in ready, ready_modes=sorted(ready), error=None, login=None, step=None, **extra)
-        if previous != mode:
-            try:  # the backend left behind must not keep running
-                vm = pick_vm(previous)
-                if vm and vm.exists():
-                    vm.stop()
-            except (OSError, subprocess.SubprocessError):
-                pass
-
-    def assert_isolated(self, vm):
-        """Danus runs with its sandbox off: it never starts if the machine can see the computer's files."""
-        if getattr(vm, "native", False):
-            if not self.state().get("native_accepted_at"):
-                raise Stop(f"Running directly on {here()} has not been accepted.")
-            if (vm.home / "runtime" / "runtime.env").exists() and not vm.sandbox_kept():
-                raise Stop("This Danus would run without the Codex sandbox, so it was not started.")
-            return
-        if not (vm.isolated() if hasattr(vm, "isolated") else self.sh(vm, vm.isolation_check, timeout=60).returncode == 0):
-            raise Stop("The isolated machine can see files of this computer, so the prover was not started.")
-
-    def sh(self, vm, script, timeout=600, input_text=None):
-        # Without input, the machine must not wait on the terminal or on the app's own input.
-        feed = {"input": input_text} if input_text is not None else {"stdin": subprocess.DEVNULL}
-        return subprocess.run(vm.command(script), text=True, encoding="utf-8", errors="replace", capture_output=True, env=vm.env, timeout=timeout, **feed)
-
-    def setup(self, say):
-        reason = self.unavailable_reason()
-        if reason:
-            raise Stop(reason)
-        if danus_engine() == "claude" and not danus_claude_ready():
-            if danus_mode() == "native":
-                raise Stop(f"Proving with Claude runs directly on {here()}, and this must be accepted: choose Claude under AI engine.")
-            raise Stop("Connect Claude to the isolated machine first: run claude setup-token, then paste its token on the Prove new facts page.")
-        vm = pick_vm()
-        mode = "native" if getattr(vm, "native", False) else "isolated"
-        self.save(ready=False, ready_modes=sorted(set(self.state().get("ready_modes") or []) - {mode}), error=None, step="Starting", login=None)
-        step = lambda s: (self.save(step=s), say(s))
-        try:
-            self.install(vm, step)
-        except Exception:
-            self.save(login=None)
-            try:  # a failed setup must not keep a machine running in the background
-                vm.stop()
-            except (OSError, subprocess.SubprocessError):
-                pass
-            raise
-        say("The prover is ready.")
-
-    def install(self, vm, step):
-        vm.start(step)
-        self.assert_isolated(vm)
-        step("Installing Danus (several minutes)")
-        p = self.sh(vm, getattr(vm, "setup_script", DANUS_SETUP), timeout=3600, input_text=getattr(vm, "setup_input", None))
-        if p.returncode != 0:
-            raise Stop("The prover could not be installed: " + (p.stderr or p.stdout).strip()[-400:])
-        if hasattr(vm, "after_setup"):
-            vm.after_setup()
-        self.assert_isolated(vm)
-        self.apply_engine(vm)
-        if danus_engine() == "claude":
-            if getattr(vm, "native", False) and not tool_signed_in("claude"):
-                raise Stop("Sign in to Claude on the Accounts page, then press Set up proving again.")
-            if not getattr(vm, "native", False) and not read_claude_token() and not claude_api_only():
-                raise Stop("Connect Claude to the isolated machine first: paste the token of claude setup-token on the Prove new facts page.")
-        elif self.sh(vm, f"cd {DANUS_HOME} && bin/codex login status", timeout=60).returncode != 0:
-            step("Waiting for you to sign in to ChatGPT")
-            self.device_login(vm)
-        step("Starting the verifier")
-        p = self.sh(vm, f"cd {DANUS_HOME} && bash scripts/services.sh up verify", timeout=300)
-        if p.returncode != 0:
-            raise Stop("The proof verifier could not start: " + (p.stderr or p.stdout).strip()[-300:])
-        mode = "native" if getattr(vm, "native", False) else "isolated"
-        self.save(ready=True, ready_modes=sorted(set(self.state().get("ready_modes") or []) | {mode}), step="Ready", login=None, backend=vm.name, commit=DANUS_COMMIT)
-
-    def device_login(self, vm):
-        """The account is connected inside the machine: the credentials of this computer are not copied there."""
-        p = subprocess.Popen(vm.command(f"cd {DANUS_HOME} && bin/codex login --device-auth"), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace", env=vm.env)
-        url = code = None
-        tail = collections.deque(maxlen=4)
-        for line in p.stdout:
-            clean = re.sub(r"\x1b\[[0-9;]*m", "", line)
-            if clean.strip() and not clean.startswith("WARNING"):
-                tail.append(clean.strip())
-            url = url or (re.search(r"https://\S+", clean).group(0) if "https://" in clean else None)
-            found = re.search(r"\b[A-Z0-9]{4,}-[A-Z0-9]{4,}\b", clean)
-            code = code or (found.group(0) if found else None)
-            if url and code:
-                self.save(login={"url": url, "code": code})
-        if p.wait() != 0:
-            detail = "" if url else " " + " ".join(tail)[-240:]
-            raise Stop(("The ChatGPT sign-in did not finish. Press Set up proving to try again." + detail).strip())
-        self.save(login=None)
-
-    def fetch_graph(self, vm, project, target, incremental=False):
-        """Copies the Danus graph, its shared memory and what the merge recorded. Incremental: only facts not copied yet. True when
-        copied, even with no fact yet: the shared memory may already hold the state of the search."""
-        base = f"{DANUS_HOME}/runtime/projects/{project}"
-        facts = target / "fact_graph" / "facts"
-        new = None
-        if incremental and facts.is_dir():
-            p = subprocess.run(vm.command(f"cd {base}/fact_graph/facts 2>/dev/null && ls"), stdin=subprocess.DEVNULL, capture_output=True, text=True, env=vm.env, timeout=120)
-            if p.returncode == 0:
-                have = {x.name for x in facts.glob("*.md")}
-                new = [x for x in p.stdout.split() if re.fullmatch(r"[0-9a-f]{6,64}\.md", x) and x not in have]
-        parts = "$(ls -d fact_graph global_memory platform_map.json 2>/dev/null)" if new is None else \
-            "$(ls -d global_memory platform_map.json 2>/dev/null) " + " ".join(f"fact_graph/facts/{x}" for x in new)
-        cmd = vm.command(f"cd {base} && tar -cf - {parts} 2>/dev/null")
-        with tempfile.TemporaryFile() as f:
-            p = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=f, stderr=subprocess.DEVNULL, env=vm.env, timeout=300)
-            if p.returncode not in (0, 1):
-                return False
-            f.seek(0)
-            if new is None:
-                shutil.rmtree(str(target), ignore_errors=True)
-            else:
-                shutil.rmtree(str(target / "global_memory"), ignore_errors=True)  # sent whole each time: it is appended to
-            target.mkdir(parents=True, exist_ok=True)
-            with tarfile.open(fileobj=f) as t:
-                safe_extract(t, target)
-        return True
-
-    def remove(self, mode=None):
-        current = danus_mode()
-        mode = mode or current
-        vm = pick_vm(mode)
-        if vm:
-            vm.remove()
-        d = self.state()
-        left = set(d.get("ready_modes") or (["isolated"] if d.get("ready") else [])) - {mode}
-        if left or current != mode or d.get("native_accepted_at"):
-            self.save(ready_modes=sorted(left), ready=current in left, step=None, login=None, error=None)
-            return
-        try:
-            self.path.unlink()
-        except OSError:
-            pass
-
-
-def danus_workers(text):
-    try:
-        d = json.loads(text)
-    except ValueError:
-        return []
-    rows = d.get("workers", d) if isinstance(d, dict) else d
-    if isinstance(rows, dict):
-        return list(rows)
-    return [str(r.get("name") or r.get("worker") or r.get("id")) for r in rows if isinstance(r, dict)]
-
-
 class DanusRun:
-    """One explicit Danus run. Nothing starts it but a person pressing Run, or the command `danus run`."""
+    """One explicit proof search of the native prover (docs/PROVER.md). Nothing starts it but a person pressing Start proving on the
+    Prove new facts page. Its name, and those of its files danus_run.json and danus_stop, come from an earlier proof engine: they
+    are kept so that a run in progress continues across the update."""
     ACTIVE = ("starting", "running", "waiting", "stopping")
 
     def __init__(self):
@@ -5024,46 +3261,11 @@ class DanusRun:
         while time.time() < end and not self.wants_stop():
             time.sleep(min(1, max(0.05, end - time.time())))
 
-    def start(self, raw, background=True, engine=None):
-        """`engine`: "danus" from the `danus run` command; otherwise the member's choice on the page, the native prover by default."""
+    def start(self, raw, background=True):
+        """A run of the native prover (docs/PROVER.md), started on the Prove new facts page."""
         if self.alive():
             raise Stop("A proof search is already in progress.")
-        if (engine or proof_engine()) == "native":
-            return self.start_native(raw, background)
-        if not DanusManager().state().get("ready"):
-            raise Stop("Set up proving first.")
-        api, _ = connect()
-        run = clean_run(raw)
-        engine = danus_engine()
-        if engine == "claude":
-            model = str(raw.get("model") or load_prefs().get("danus_claude_model") or MODEL_AUTO["claude"]["derive"])
-            if not MODEL_NAME.fullmatch(model) or not model_fits("claude", model):
-                raise Stop("Choose a Claude model for this proof search.")
-            if not run["minutes"]:
-                raise Stop("Claude does not report its usage to the client, so a proof search with Claude needs a time limit.")
-            if danus_mode() == "native" and not tool_signed_in("claude"):
-                raise Stop("Sign in to Claude on the Accounts page first.")
-            if danus_mode() != "native" and not read_claude_token() and not claude_api_only():
-                raise Stop("Connect Claude to the isolated machine first: paste the token of claude setup-token on the Prove new facts page.")
-        else:
-            model = raw.get("model") or load_prefs().get("danus_model") or codex_fallback(True)
-        run["engine"] = engine
-        problem = billing_problem("claude" if engine == "claude" else "codex", load_limits())
-        if problem:
-            raise Stop(problem)
-        block = danus_block(run)
-        if block and run["on_limit"] == "stop":
-            raise Stop(f"The proof search cannot start now. {block[0]} Choose higher limits, or wait and continue after the reset.")
-        try:
-            self.flag.unlink()
-        except OSError:
-            pass
-        self.path.write_text(json.dumps({"status": "starting"}), encoding="utf-8")
-        self.write(status="starting", **run, model=model, started_at=time.time(), active_seconds=0, facts=[], stop_reason=None, error=None, lease=None, project_name=None, retry_at=None, launched=False, finishing_since=None)
-        if background:
-            threading.Thread(target=self.execute, args=(api,), daemon=True).start()
-        else:
-            self.execute(api)
+        return self.start_native(raw, background)
 
     def resume_after_restart(self):
         """After a restart, a run set to continue picks up again. Any other run is closed."""
@@ -5099,14 +3301,14 @@ class DanusRun:
             if s.get("question_id"):
                 body.update(source_type="question", source_id=s["question_id"])
             task_id = api.post(f"/api/projects/{s['project_id']}/ai/tasks", body)["id"]
-        name = f"{platform.node() or 'computer'} ({'prover' if s.get('prover') == 'native' else 'danus'})"
+        name = f"{platform.node() or 'computer'} (prover)"
         task = api.post("/api/ai/tasks/claim", {"kinds": ["derive"], "client_name": name, "ai_model": s["model"], "project_id": s["project_id"], "task_id": task_id}).get("task")
         if not task:
             raise RuntimeError("This request has already been taken by another client.")
         return self.write(task_id=task["id"], lease=task["lease"], context=task["context"], prompt=task.get("prompt_text") or s.get("prompt") or "", source_type=task.get("source_type"), source_id=task.get("source_id"))
 
     def start_native(self, raw, background=True):
-        """A run of the native prover (docs/PROVER.md): no Danus, no isolated machine. The agents are sessions of Claude or Codex on this
+        """A run of the native prover (docs/PROVER.md): no installation. The agents are sessions of Claude or Codex on this
         computer, with the platform's facts as their only tools."""
         api, _ = connect()
         run = clean_run(raw)
@@ -5334,284 +3536,11 @@ class DanusRun:
     def execute(self, api):
         if self.read().get("prover") == "native":
             return self.execute_native(api)
-        beat = threading.Event()
-
-        def alive():
-            while not beat.wait(20):
-                s = self.read()
-                if s.get("status") in self.ACTIVE:
-                    self.write()
-
-        threading.Thread(target=alive, daemon=True).start()
-        dm, vm = DanusManager(), pick_vm()
-        running = False
-        reason, final_status = "your request", "stopped"
-        s = self.read()
-        name = s.get("project_name")
-        q = shlex.quote
-        poll = int(os.environ.get("OQ_DANUS_POLL") or 30)
-        self.statuses = ""
-        missed = 0
-        last = time.time()
-        graph = pathlib.Path(tempfile.mkdtemp(prefix="oq-danus-")) / "g"
+        # A run of the proof engine removed on 15 December 2026, left in progress by an earlier version: it ends, and its task with it.
         try:
-            s = self.task(api, s)
-            if not name:
-                # One Danus project per question, or per project without one: a later run continues it.
-                qid = danus_question(s)
-                name = f"oq{s['project_id']}q{qid}" if qid else f"oq{s['project_id']}"
-                s = self.write(project_name=name)
-            hb = f"{DANUS_HOME}/runtime/oq-heartbeat-{name}"
-            self.api_key_put = ""
-            while True:
-                s = self.read()
-                if self.wants_stop():
-                    reason = "your request"
-                    break
-                self.api_switch(vm)
-                minute = int(os.environ.get("OQ_DANUS_MINUTE") or 60)
-                if s.get("minutes") and s.get("active_seconds", 0) >= s["minutes"] * minute:
-                    reason = f"the time limit of {s['minutes']} minutes"
-                    if not (running and s.get("finish_round", True)):
-                        break
-                    # The time is up: the agents finish the round they are in (danus stop without --force), at most so many minutes.
-                    if not s.get("finishing_since"):
-                        dm.sh(vm, f"cd {DANUS_HOME} && bin/danus stop {name}", timeout=120)
-                        s = self.write(status="finishing", finishing_since=s.get("active_seconds", 0))
-                        say(f"{time.strftime('%H:%M:%S')}  Time is up: each agent finishes the round it is in.")
-                    elif not danus_rounds_running(dm.sh(vm, f"cat {DANUS_HOME}/runtime/projects/{name}/workers/*/.status.json 2>/dev/null", timeout=60).stdout):
-                        reason = f"the time limit of {s['minutes']} minutes, once the agents finished their round"
-                        break
-                    elif s.get("active_seconds", 0) - s["finishing_since"] >= DANUS_FINISH_MINUTES * minute:
-                        reason = f"the time limit of {s['minutes']} minutes, plus {DANUS_FINISH_MINUTES} minutes to finish the round"
-                        break
-                block = danus_block(s)
-                if block and block[2] and running and missed < 2:  # one failed reading is not a limit
-                    missed += 1
-                    block = None
-                elif not block:
-                    missed = 0
-                if block:
-                    if running:
-                        self.sh_stop(dm, vm, name, hb)
-                        running = False
-                        self.sync(api, dm, vm, name, graph, s)
-                    if s["on_limit"] == "stop":
-                        reason = block[0]
-                        break
-                    s = self.write(status="waiting", wait_reason=block[0], retry_at=block[1])
-                    self.keep_lease(api, s, danus_progress(s, self.statuses))
-                    self.pause(min(60, poll * 2))
-                    last = time.time()
-                    continue
-                if not running:
-                    self.write(status="starting", wait_reason=None, retry_at=None)
-                    self.launch(api, dm, vm, s, name, hb)
-                    running = True
-                    last = time.time()
-                    self.write(status="running", launched=True)
-                    say(f"{time.strftime('%H:%M:%S')}  The proof search is running.")
-                self.pause(poll)
-                now = time.time()
-                spent = now - last
-                last = now
-                Ledger().add(seconds=spent)
-                self.write(active_seconds=round(s.get("active_seconds", 0) + spent, 1))
-                self.collect(vm)
-                s = self.read()
-                # Every agent stopped on errors (a model the AI refuses, a broken setup): the run says so instead of seeming to work.
-                # A usage limit comes first: agents that stopped on it are the limit's work (the run ends or waits for the reset as
-                # chosen), not a broken setup. Claude's limit failed five rounds within seconds, before this check (2 December).
-                self.statuses = dm.sh(vm, f"cat {DANUS_HOME}/runtime/projects/{name}/workers/*/.status.json 2>/dev/null", timeout=60).stdout
-                failed = danus_agents_failed(self.statuses)
-                if failed and not danus_block(s):
-                    raise RuntimeError(f"Every agent stopped: {failed}. The last round logs are in the Danus project {name}.")
-                try:
-                    if dm.sh(vm, f"[ -f {hb} ] && touch {hb}", timeout=30).returncode != 0:
-                        running = False  # the watchdog stopped the workers, for example during a sleep
-                        say(f"{time.strftime('%H:%M:%S')}  The proof search was interrupted and restarts.")
-                except subprocess.TimeoutExpired:
-                    pass
-                if not self.keep_lease(api, s, danus_progress(self.read(), self.statuses)):
-                    reason = "a cancellation on the platform"
-                    final_status = "cancelled"
-                    break
-                self.sync(api, dm, vm, name, graph, s)
-        except Stop as e:
-            reason, final_status = str(e), "failed"
-        except (RuntimeError, ApiError, OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as e:
-            reason, final_status = str(e)[:500], "failed"
-        finally:
-            self.write(status="stopping")
-            try:
-                if running or self.read().get("launched"):
-                    self.sh_stop(dm, vm, name, f"{DANUS_HOME}/runtime/oq-heartbeat-{name}")
-                    try:
-                        self.collect(vm)
-                    except RuntimeError:
-                        pass  # the run is ending anyway: its facts are still sent
-                    self.sync(api, dm, vm, name, graph, self.read(), final=True)
-                self.api_switch(vm, off=True)
-                if final_status != "cancelled" and self.read().get("lease"):
-                    # The last state stays on the platform with the run: why it stopped, and what its agents did last.
-                    self.keep_lease(api, self.read(), danus_progress({**self.read(), "status": final_status, "stop_reason": reason}, self.statuses))
-                self.finish(api, reason, final_status)
-                vm.stop()
-            except (ApiError, OSError, subprocess.SubprocessError) as e:
-                self.write(status="failed", stop_reason=str(e)[:300], finished_at=time.time())
-            shutil.rmtree(str(graph.parent), ignore_errors=True)
-            beat.set()
-            try:
-                self.flag.unlink()
-            except OSError:
-                pass
-
-    def launch(self, api, dm, vm, s, name, hb):
-        q = shlex.quote
-        vm.start(say)
-        dm.assert_isolated(vm)
-        if dm.apply_engine(vm, s.get("model") if danus_engine() == "claude" else None):
-            # The verifier must restart on the chosen engine. Stopping the isolated machine would stop the machine itself: only its
-            # services are stopped there; on this Mac, stopping is stopping the services.
-            if getattr(vm, "native", False):
-                vm.stop()
-            else:
-                dm.sh(vm, f"cd {DANUS_HOME} && bash scripts/services.sh down all", timeout=120)
-        p = dm.sh(vm, f"cd {DANUS_HOME} && bash scripts/services.sh up verify", timeout=300)
-        if p.returncode != 0:
-            raise RuntimeError("The proof verifier could not start: " + (p.stderr or p.stdout)[-300:])
-        if not s.get("launched"):
-            p = dm.sh(vm, f"cd {DANUS_HOME} && (bin/danus status {name} --json >/dev/null 2>&1 || bin/danus new {name} --roles high:{s['workers']} --model {q(s['model'])})")
-            if p.returncode != 0:
-                raise RuntimeError("The proof search could not be prepared: " + (p.stderr or p.stdout)[-300:])
-            ctx = s.get("context") or {}
-            parts = [f"# {(ctx.get('project') or {}).get('title', '')}", (ctx.get("project") or {}).get("question", ""), s.get("prompt") or "",
-                     json.dumps(danus_target(ctx), ensure_ascii=False), danus_notation(ctx.get("notation")), DANUS_DATABASE_NOTE, danus_time_note(s)]
-            goal = "\n\n".join(x for x in parts if x and x != "{}")
-            dm.sh(vm, f"cat > {DANUS_HOME}/runtime/projects/{name}/PROBLEM.md", input_text=goal)
-            status = dm.sh(vm, f"cd {DANUS_HOME} && bin/danus status {name} --json")
-            for worker in danus_workers(status.stdout):
-                dm.sh(vm, f"cd {DANUS_HOME} && bin/danus assign {name}/{q(worker)} --stdin", input_text=goal)
-        self.merge(api, dm, vm, s, name)
-        p = dm.sh(vm, f"cd {DANUS_HOME} && python3 -c {q(DANUS_SET_MODEL)} runtime/projects/{name} {q(s['model'])}", timeout=60)
-        if p.returncode != 0:
-            raise RuntimeError("The model of the proof search could not be set: " + (p.stderr or p.stdout)[-300:])
-        p = dm.sh(vm, f"cd {DANUS_HOME} && bin/danus start {name}")
-        if p.returncode != 0:
-            raise RuntimeError("The proof search could not start: " + (p.stderr or p.stdout)[-300:])
-        # If this client dies, the workers must not keep spending the subscription.
-        dm.sh(vm, f"""touch {hb}; cd {DANUS_HOME}; nohup setsid bash -c 'while sleep 30; do [ -f {hb} ] || exit 0; a=$(( $(date +%s) - $(stat -c %Y {hb} 2>/dev/null || stat -f %m {hb}) )); if [ "$a" -gt 240 ]; then bin/danus stop {name} --force; rm -f {hb}; exit 0; fi; done' >/dev/null 2>&1 &""", timeout=30)
-
-    def merge(self, api, dm, vm, s, name):
-        """Before every start and every resume, the project's database enters the Danus project: Danus builds on it."""
-        qid = danus_question(s)
-        try:
-            ctx = api.get(f"/api/projects/{s['project_id']}/proving-context" + (f"?question={int(qid)}" if qid else ""))
-        except ApiError as e:
-            if e.status in (404, 405):
-                say("This platform does not share its facts with proof searches yet: Danus continues from its own graph.")
-                return
-            raise
-        memo = danus_memo(name)
-        payload = {"facts": ctx.get("facts") or [], "strategies": ctx.get("strategies") or [], "own_strategies": [memo["strategy"]] if memo.get("strategy") else []}
-        p = dm.sh(vm, f"cd {DANUS_HOME} && PY=runtime/venv/bin/python; [ -x $PY ] || PY=python3; $PY -c {shlex.quote(DANUS_MERGE)} {shlex.quote(name)}",
-                  input_text=json.dumps(payload, ensure_ascii=False), timeout=900)
-        if p.returncode != 0:
-            raise RuntimeError("The project's facts could not be merged into the proof search: " + (p.stderr or p.stdout)[-300:])
-        try:
-            done = json.loads((p.stdout or "").strip().splitlines()[-1])
-        except (ValueError, IndexError):
-            return
-        self.write(merged=done)
-        say(f"{time.strftime('%H:%M:%S')}  The project's database is merged: {done.get('building_on', 0)} fact(s) to build on, "
-            f"{done.get('claims', 0)} new claim(s) to check, {done.get('strategies', 0)} strategy(ies), {done.get('revoked', 0)} withdrawn.")
-
-    def checks(self, api, graph, pmap, s):
-        """Danus's verifier on the team's unchecked facts: each verdict becomes a review of that fact on the platform.
-        Returns the Danus facts that are platform facts verified again, so that they are not sent as new ones."""
-        claims = {e["gm"]: int(pid) for pid, e in pmap.items() if e.get("gm")}
-        st = self.read()
-        done, promoted = dict(st.get("checked") or {}), {k: int(v) for k, v in (st.get("promoted") or {}).items()}
-        path = graph / "global_memory" / "verification.jsonl"
-        if not claims or not path.exists():
-            return promoted
-        verdicts = {}
-        for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
-            try:
-                v = json.loads(line)
-            except ValueError:
-                continue
-            src = (v.get("links") or {}).get("source_id") if isinstance(v, dict) else None
-            if src not in claims:
-                continue
-            if v.get("verdict") == "correct" and v.get("fact_id"):
-                verdicts[src] = ("correct", "")
-                promoted[str(v["fact_id"])] = claims[src]
-            elif verdicts.get(src, ("",))[0] != "correct":
-                verdicts[src] = ("gap", str(v.get("evidence") or ""))
-        for src, (verdict, hints) in verdicts.items():
-            if done.get(src) == verdict:
-                continue
-            body = ("Danus's verifier accepted this proof, assuming the facts it relies on." if verdict == "correct"
-                    else "Danus's verifier did not accept this proof as written. " + hints)[:20000]
-            try:
-                api.post(f"/api/facts/{claims[src]}/reviews", {"verdict": verdict, "statement": "true" if verdict == "correct" else "unsure", "body_text": body, "ai_model": s["model"]})
-            except ApiError:
-                pass  # the model that wrote the fact, or a fact retracted since: nothing to record
-            done[src] = verdict
-        self.write(checked=done, promoted=promoted)
-        return promoted
-
-    def share_strategy(self, api, graph, s, name):
-        """Danus's own summary of the search and its next steps become one strategy of the question, revised as they change."""
-        qid = danus_question(s)
-        if not qid:
-            return
-        def own(*kinds):
-            rows = []
-            for kind in kinds:
-                path = graph / "global_memory" / f"{kind}.jsonl"
-                for line in path.read_text(encoding="utf-8", errors="replace").splitlines() if path.exists() else []:
-                    try:
-                        row = json.loads(line)
-                    except ValueError:
-                        continue
-                    # The team's own strategies, merged in as directions, are not the search's state.
-                    if isinstance(row, dict) and row.get("author") != "platform":
-                        rows.append(row)
-            return sorted(rows, key=lambda r: str(r.get("timestamp_utc") or ""))
-        latest = lambda *kinds: (own(*kinds) or [None])[-1]
-        # The agents write the state of the search as an elaboration or, more often, as a direction that supersedes the last one.
-        e, g = latest("elaboration", "direction"), latest("master_guidance")
-        if not e and not g:
-            return
-        follows = danus_follows(graph, [e, g])
-        # What they found against it since: a state that a later counterexample refutes must not stand alone.
-        since = [r for r in own("counterexample", "dead_end", "obstacle") if e and str(r.get("timestamp_utc") or "") > str(e.get("timestamp_utc") or "")][-3:]
-        body = "\n\n".join(x for x in [f"**State of the search**\n\n{e.get('claim') or ''}\n\n{e.get('evidence') or ''}" if e else "",
-                                        "**Found since**\n\n" + "\n\n".join(f"{r.get('claim') or ''}" for r in since) if since else "",
-                                        f"**Next steps**\n\n{g.get('claim') or ''}\n\n{g.get('evidence') or ''}" if g else ""] if x)[:20000]
-        memo = danus_memo(name)
-        h = hashlib.sha256((body + json.dumps(follows)).encode("utf-8")).hexdigest()[:16]
-        if memo.get("strategy_hash") == h:
-            return
-        try:
-            if memo.get("strategy"):
-                try:
-                    api.patch(f"/api/strategies/{memo['strategy']}", {"body_text": body, "ai_model": s["model"], "change_note": "New state of the proof search", "follows": follows})
-                except ApiError as err:
-                    if err.status != 404:
-                        raise
-                    memo.pop("strategy")
-            if not memo.get("strategy"):
-                memo["strategy"] = api.post(f"/api/questions/{int(qid)}/strategies", {"title": "Proof search with Danus", "body_text": body, "status": "active", "ai_model": s["model"], "follows": follows})["id"]
-            memo["strategy_hash"] = h
-            danus_memo(name, memo)
-        except ApiError as err:
-            say(f"The state of the proof search could not be shared: {err}")
-
-    def sh_stop(self, dm, vm, name, hb):
-        dm.sh(vm, f"rm -f {hb}; cd {DANUS_HOME} && bin/danus stop {name} --force", timeout=120)
+            self.finish(api, "the end of the earlier proof engine: start a new proof search", "failed")
+        except (ApiError, OSError) as e:
+            self.write(status="failed", stop_reason=str(e)[:300], finished_at=time.time())
 
     def send_prompt(self, api, campaign, say):
         """The run's Instructions. A new search takes them as its goal; a search already under way on the question keeps its own, so
@@ -5636,140 +3565,6 @@ class DanusRun:
             return e.status != 409  # a network problem is not a cancellation
         return True
 
-    def api_switch(self, vm, off=False):
-        """Puts the member's Claude API key where the adapter reads it while Claude's work goes through the API, and removes it
-        otherwise: the adapter then signs Claude in with the subscription. Written only when this changes."""
-        if self.read().get("engine") != "claude" and not off:
-            return
-        key = None if off or not claude_api_now() else claude_api_available()
-        # "API key only" and no usable key: the adapter is told to refuse calls, which would otherwise run on the subscription.
-        if not key and not off and billing_of(load_limits(), "claude") == "api":
-            key = API_ONLY_NO_KEY
-        if getattr(self, "api_key_put", "") == key:
-            return
-        if getattr(vm, "native", False):
-            path = vm.tools / "api_key"
-            if key:
-                vm.tools.mkdir(parents=True, exist_ok=True)
-                fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-                with os.fdopen(fd, "w", encoding="utf-8") as f:
-                    f.write(key + "\n")
-            else:
-                try:
-                    path.unlink()
-                except OSError:
-                    pass
-        else:
-            d = shlex.quote(OQ_CLAUDE_DIR)
-            r = DanusManager().sh(vm, f"umask 077; [ -d {d} ] && cat > {d}/api_key" if key else f"rm -f {d}/api_key", timeout=60, input_text=(key + "\n") if key else None)
-            if r.returncode != 0 and key:
-                return  # tried again at the next tick
-        self.api_key_put = key
-        if key or not off:
-            say(f"{time.strftime('%H:%M:%S')}  " + ("Claude waits: its billing is your API key only, and the key cannot be used now." if key == API_ONLY_NO_KEY
-                                                    else f"Claude now works with {'your API key' if key else 'your subscription'}."))
-
-    def collect(self, vm):
-        """Claude runs report their tokens, real model, limits and errors, since Claude has no usage reading."""
-        if self.read().get("engine") != "claude":
-            return
-        if getattr(vm, "native", False):
-            path, taken = vm.tools / "danus-claude-events.jsonl", vm.tools / "danus-claude-events.reading"
-            try:
-                os.replace(str(path), str(taken))
-                lines = taken.read_text(encoding="utf-8", errors="replace").splitlines()
-                taken.unlink()
-            except OSError:
-                return
-        else:  # the adapter writes them inside the isolated machine
-            try:
-                p = DanusManager().sh(vm, f"cd {shlex.quote(OQ_CLAUDE_DIR)} 2>/dev/null && [ -f danus-claude-events.jsonl ] && mv danus-claude-events.jsonl danus-claude-events.reading && cat danus-claude-events.reading && rm -f danus-claude-events.reading", timeout=60)
-            except subprocess.SubprocessError:
-                return
-            lines = (p.stdout or "").splitlines() if p.returncode == 0 else []
-            if not lines:
-                return
-        failures = int(self.read().get("claude_failures") or 0)
-        # The agents' latest steps, kept for the platform's page of the run (danus_progress), before any error below ends it.
-        steps = []
-        for line in lines:
-            try:
-                ev = json.loads(line)
-            except ValueError:
-                continue
-            if isinstance(ev, dict) and isinstance(ev.get("activity"), dict):
-                steps.append({"kind": str(ev["activity"].get("kind") or "")[:10], "text": str(ev["activity"].get("text") or "")[:300], "role": str(ev.get("role") or "")[:40], "at": ev.get("at")})
-        if steps:
-            self.write(activity=((self.read().get("activity") or []) + steps)[-DANUS_STEPS:])
-        for line in lines:
-            try:
-                ev = json.loads(line)
-            except ValueError:
-                continue
-            if not isinstance(ev, dict) or ev.get("activity"):
-                continue
-            if ev.get("started"):  # a call that has just begun: its model, and nothing yet of its outcome
-                if ev.get("role") == "worker" and str(ev.get("model") or "").startswith("claude-"):
-                    self.write(model=ev["model"])
-                continue
-            if ev.get("progress"):  # what a call still running has spent since its last report
-                if ev.get("api"):
-                    ApiSpend().add(ev.get("cost_usd"), call=False)
-                continue
-            Ledger().add(tokens=max(0, int(ev.get("tokens") or 0)))
-            if ev.get("api"):
-                ApiSpend().add(ev.get("cost_usd"), correction=True)
-            if ev.get("role") == "worker" and str(ev.get("model") or "").startswith("claude-"):
-                self.write(model=ev["model"])
-            if not ev.get("failed"):
-                failures = 0
-                continue
-            error = str(ev.get("error") or "")
-            try:
-                if ev.get("api"):
-                    api_failed(error)
-                check_limit_text(error, "claude")
-            except LimitReached as e:
-                # Claude's limit holds Claude only: ChatGPT may go on working (a proof search on Claude reported it).
-                hold_limit(e, "claude")
-                failures = 0
-                continue
-            failures += 1
-            if failures >= 3:
-                self.write(claude_failures=0)
-                if "safeguards flagged" in error:
-                    kind = re.search(r"(?:Details: `\[?|category: )([a-z_]+)", error)
-                    raise RuntimeError(f"Claude's safeguards stopped the agent three rounds in a row{f' ({kind.group(1)})' if kind else ''}. Nothing it found so far is lost.")
-                raise RuntimeError(f"Claude stopped with an error: {error[:300]}")
-        self.write(claude_failures=failures)
-
-    def sync(self, api, dm, vm, name, graph, s, final=False):
-        if not final and s.get("engine") == "claude" and s.get("model") in MODEL_ALIASES:
-            return  # facts wait until the exact model is known
-        try:
-            if dm.fetch_graph(vm, name, graph, incremental=True):
-                if any(p for p in (graph / "fact_graph" / "facts").glob("*.md") if not p.name.startswith(".")):
-                    try:
-                        pmap = json.loads((graph / "platform_map.json").read_text(encoding="utf-8")).get("facts") or {}
-                    except (OSError, ValueError):
-                        pmap = {}
-                    # Facts merged from the platform, and those its verifier checked again, are the platform's: never sent back.
-                    translate = {e["danus"]: int(pid) for pid, e in pmap.items() if e.get("danus")}
-                    translate.update(self.checks(api, graph, pmap, s))
-                    aliases = dict(self.read().get("aliases") or {})
-                    translate.update({k: int(v) for k, v in aliases.items()})
-                    sent = set(self.read().get("sent") or [])
-                    present = {p.stem for p in (graph / "fact_graph" / "facts").glob("*.md") if not p.name.startswith(".")}
-                    ids, _ = danus_push(api, graph / "fact_graph", s["project_id"], s["model"], False, skip=sent, translate=translate, aliases=aliases)
-                    self.write(sent=sorted(sent | present), aliases=aliases)
-                    if ids:
-                        self.write(facts=list(dict.fromkeys((self.read().get("facts") or []) + ids)))
-                # The state of the search is shared as soon as the agents write it, before any fact: a search's first facts can
-                # take an hour or more, and its strategy waited for them.
-                self.share_strategy(api, graph, s, name)
-        except (ApiError, Stop, OSError, subprocess.SubprocessError, tarfile.TarError) as e:
-            say(f"New facts could not be sent yet: {str(e)[:200]}")
-
     def finish(self, api, reason, status):
         s = self.read()
         facts = s.get("facts") or []
@@ -5793,79 +3588,9 @@ class DanusRun:
         say(f"{time.strftime('%H:%M:%S')}  The proof search stopped at {reason.rstrip('. ')}. {len(facts)} new fact(s).")
 
 
-def danus_follows(graph, rows):
-    """The team strategies that the search's current state follows: those its notes link to (links.team_strategies, or the note of a
-    team strategy among their links) or name ("team strategy N"). Only strategies that were merged into this search count."""
-    try:
-        merged = (json.loads((graph / "platform_map.json").read_text(encoding="utf-8")).get("strategies") or {})
-    except (OSError, ValueError):
-        merged = {}
-    by_note = {str(v.get("gm")): int(k) for k, v in merged.items() if isinstance(v, dict) and v.get("gm") and str(k).isdigit()}
-    found = []
-    for row in rows:
-        if not isinstance(row, dict):
-            continue
-        links = row.get("links") if isinstance(row.get("links"), dict) else {}
-        for x in links.get("team_strategies") or []:
-            if str(x).isdigit():
-                found.append(int(x))
-        for v in links.values():
-            for x in v if isinstance(v, list) else [v]:
-                if str(x) in by_note:
-                    found.append(by_note[str(x)])
-        found += [int(n) for n in re.findall(r"(?i)\bteam strategy (\d+)", f"{row.get('claim') or ''} {row.get('evidence') or ''}")]
-    known = {int(k) for k in merged if str(k).isdigit()}
-    return [{"id": i} for i in sorted(set(found)) if not known or i in known]
-
-
 def danus_question(s):
     """The open question a run works on, if any."""
     return s.get("question_id") or (s.get("source_id") if s.get("source_type") == "question" else None)
-
-
-def danus_memo(name, value=None):
-    """What this computer remembers of a Danus project: the strategy it keeps on the platform."""
-    path = data_dir() / "danus_projects.json"
-    try:
-        all_ = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        all_ = {}
-    key = f"{site_name(load_config().get('url') or '')}:{name}"
-    if value is None:
-        return dict(all_.get(key) or {})
-    all_[key] = value
-    data_dir().mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(all_, indent=1), encoding="utf-8")
-    return value
-
-
-DANUS_FINISH_MINUTES = 60  # once the time is up, how long agents may take to finish the round they are in
-
-
-def danus_time_note(run):
-    """What the agents know of their time: a stopped round is lost, so what they learn is saved as they go."""
-    minutes = int(run.get("minutes") or 0)
-    if minutes:
-        end = (f"When it is up, each agent finishes the round it is in (at most {DANUS_FINISH_MINUTES} more minutes), then stops."
-               if run.get("finish_round", True) else "When it is up, every agent stops at once, even in the middle of a round.")
-        budget = f"This run has about {minutes} minutes of work in all. {end}"
-    else:
-        budget = "This run has no time limit: it ends when the person who started it stops it, or at a usage limit."
-    return f"""## Time
-{budget} A later run starts new rounds from the fact graph and the global memory: nothing of an unfinished session is kept.
-So record what you learn as you go, not only at the end of a round: a global-memory note (gm_add) for each finding worth keeping,
-such as a reduction, a construction to try, a dead end and why it fails, or what a reference gives; and fact_submit for each
-self-contained result you have verified."""
-
-
-DANUS_DATABASE_NOTE = """## The project's database
-Before this run, the facts of the project were merged into this Danus project (author "platform").
-Those in the fact graph are established by the team: build on them, cite their fact_id, and do not prove them again.
-The others are in global memory as claims (kind conclusion, author platform): nobody has checked them yet. Do not build on one
-before it passes the verifier; when a claim matters to your subgoal, send it to the verifier with its id as source_id.
-The team's strategies are in global memory as directions, and the abandoned ones as dead ends, each named "team strategy N" (its id
-is also in platform_strategy). When an elaboration, direction or master_guidance of yours develops one of them, say so: add
-links={"team_strategies": [N]} to that gm_add. The team then sees on its strategy that this search follows it."""
 
 
 def clean_run(raw):
@@ -5896,45 +3621,12 @@ def clean_run(raw):
             "workers": number("workers", 1, 7, limits["danus_workers"]), "finish_round": raw.get("finish_round", True) not in (False, 0, "0", "false", "no")}
 
 
-# Each agent of a Danus project keeps its model in its .role file, written when the project was made: it overrides every setting.
-# A run sets it to its own model before starting, or a project made with Claude ("fable") would ask ChatGPT for a Claude model.
-DANUS_SET_MODEL = r'''
-import pathlib, re, sys
-root, model = pathlib.Path(sys.argv[1]), sys.argv[2]
-for role in sorted(root.glob("workers/*/.role")):
-    text = role.read_text(encoding="utf-8")
-    new = re.sub(r"(?m)^MODEL=.*$", "MODEL=" + model, text) if re.search(r"(?m)^MODEL=", text) else "MODEL=" + model + "\n" + text
-    if new != text:
-        role.write_text(new, encoding="utf-8")
-        print(role.parent.name)
-'''
-
-
-API_ONLY_NO_KEY = "api-only-no-key"  # written in the adapter's key file: refuse every call (DANUS_CLAUDE_ADAPTER, child_env)
 DANUS_STEPS = 12  # the agents' latest steps that the platform shows
 
 
-def danus_progress(run, statuses):
-    """Where a proof search stands, as the platform shows it on the question and the AI page while it runs and after it ended: its
-    state (and why it waits or stopped), each agent with its round and error, its facts, and the agents' latest steps."""
-    agents = []
-    for m in re.finditer(r"\{[^{}]*\}", statuses or ""):
-        try:
-            x = json.loads(m.group(0))
-        except ValueError:
-            continue
-        if isinstance(x, dict):
-            agents.append({"name": str(x.get("worker") or "")[:40], "state": str(x.get("state") or "")[:20], "round": int(x.get("round") or 0),
-                           "error": str(x.get("error") or "")[:300] or None})
-    claude = run.get("engine") == "claude"
-    return {"state": run.get("status"), "reason": run.get("wait_reason") or run.get("stop_reason"), "retry_at": run.get("retry_at"),
-            "active_seconds": round(float(run.get("active_seconds") or 0)), "facts": len(run.get("facts") or []), "engine": run.get("engine"),
-            "billing": ("api" if claude_api_now() else "subscription") if claude else None, "agents": agents[:8],
-            "steps": (run.get("activity") or [])[-DANUS_STEPS:], "at": round(time.time())}
-
-
 def prover_progress(run):
-    """Where a run of the native prover stands, in the form of danus_progress: each agent with its round, its facts, its latest steps."""
+    """Where a proof search stands, as the platform shows it on the question and the AI page while it runs and after it ended (sent
+    with the task's heartbeat): its state, and why it waits or stopped, each agent with its round and error, its facts, its latest steps."""
     claude = run.get("engine") == "claude"
     agents = [{"name": f"Agent {n}", "state": str(a.get("state") or "")[:20], "round": int(a.get("round") or 0), "error": str(a.get("error") or "")[:300] or None}
               for n, a in sorted((run.get("agents") or {}).items(), key=lambda x: int(x[0]))]
@@ -5944,42 +3636,12 @@ def prover_progress(run):
             "steps": (run.get("activity") or [])[-DANUS_STEPS:], "at": round(time.time())}
 
 
-def proof_engine():
-    """The proof search the Prove new facts page runs: the native prover (docs/PROVER.md). Danus is no longer offered in the app
-    (8 December 2026): a choice of Danus saved by an earlier client is ignored, and Danus stays in the command line (`oq.py danus`)."""
-    return "native"
-
-
 def prover_accepted(provider):
     return bool((load_prefs().get("prover_accepted") or {}).get(provider))
 
 
 def accept_prover(provider):
     save_prefs(prover_accepted={**(load_prefs().get("prover_accepted") or {}), provider: round(time.time())})
-
-
-def danus_agents_failed(statuses):
-    """The error that stopped every agent, from their .status.json files, or None while one of them can still work."""
-    states = []
-    for m in re.finditer(r"\{[^{}]*\}", statuses or ""):
-        try:
-            states.append(json.loads(m.group(0)))
-        except ValueError:
-            continue
-    if states and all(x.get("state") == "error" for x in states):
-        return str(states[0].get("error") or "an error")
-    return None
-
-
-def danus_rounds_running(statuses):
-    """Whether an agent is still in a round, from the .status.json files of the workers, one after another."""
-    for m in re.finditer(r"\{[^{}]*\}", statuses or ""):
-        try:
-            if json.loads(m.group(0)).get("state") == "running":
-                return True
-        except ValueError:
-            continue
-    return False
 
 
 def verifier_block(verifier, provider):
@@ -6001,7 +3663,7 @@ def verifier_block(verifier, provider):
 
 
 def danus_block(run):
-    """(reason, retry_at, reading_failed) when Danus must not run now. The stricter of the run's and the general limits applies."""
+    """(reason, retry_at, reading_failed) when a proof search must not run now. The stricter of the run's and the general limits applies."""
     # A proof search is started by hand with its own running time: the daily caps of background work (tasks, computing minutes,
     # tokens) do not cut it short. With the Balanced caps (120 minutes, 2 million tokens) two agents stopped within the hour.
     limits = {**load_limits(), "tasks_per_day": 0, "minutes_per_day": 0, "tokens_per_day": 0}
@@ -6355,7 +4017,7 @@ class ProverToolbox:
 
     def closest(self, n=30):
         """The facts closest to the problem, for the start of a round. First the facts the goal or a waiting instruction names by
-        number; then, in turn, those closest to the question, goal and waiting instructions, and those closest to the guidance's
+        number, then those the current plan names (at most a third); then, in turn, those closest to the question, goal and waiting instructions, and those closest to the guidance's
         summary. Ranked together, the summary's two hundred words drowned the question's fifteen: on 15 December 2026 fact 2768,
         18th for the question alone, was not in the 50 closest."""
         g = self.campaign.get("guidance") or {}
@@ -6363,6 +4025,12 @@ class ProverToolbox:
         text = lambda f: f"{f['label']} {f['title']} {f['statement']}"
         rows = list(self.facts.values())
         named = [self.facts[i] for i in sorted(self.named(self.campaign.get("goal"), *[i.get("text") for i in self.waiting_instructions()]))]
+        # Then the facts the current plan builds on: on 15 December 2026 the plan's lane rested on fact 11663, which was not among the
+        # 80 closest to the question.
+        plan = [g.get("summary"), g.get("guidance")] + [x.get("task") for x in g.get("lanes") or [] if isinstance(x, dict)]
+        order = [int(m) for t in plan for m in re.findall(r"(?<![\w.$])(\d{1,7})(?!\w|\.\d)", str(t or ""))]
+        mine = self.named(*plan)
+        named += [self.facts[i] for i in dict.fromkeys(order) if i in mine and i not in {f["id"] for f in named}][:max(0, n // 3)]
         lists = [ranked(rows, t, text, n, cap=n) if t.strip() else [] for t in (asked, str(g.get("summary") or ""))]
         out, seen = [], set()
         for f in named + [x for pair in itertools.zip_longest(*lists) for x in pair if x]:
@@ -6495,7 +4163,7 @@ class ProverToolbox:
                 say_step = getattr(self.opts, "on_step", None)
                 if say_step:
                     say_step(f"{TOOL_NAMES.get(other, other)} cannot check proofs now ({held[0].rstrip('.')}): {TOOL_NAMES.get(own, own)} checks them meanwhile, "
-                             "in a fresh session, as Danus does. These checks are not independent: the platform still asks for an independent review.")
+                             "in a fresh session. These checks are not independent: the platform still asks for an independent review.")
         return run_ai(own, prompt, schema, folder, model if other == own else verifier_model_for(own), web, timeout)
 
     def verify(self, statement, proof, deps, glossary):
@@ -6687,7 +4355,7 @@ def prover_problem(campaign, toolbox, round_):
     lane = (round_ or {}).get("lane_task")
     parts = [f"# Problem\n\nCampaign {campaign['id']} of project {campaign['project_id']}.", campaign.get("goal") or "",
              f"Question: {toolbox.question}" if getattr(toolbox, "question", None) else "",
-             danus_notation(toolbox.notation and [{"symbol": e["symbol"], "meaning": e["meaning"], "note": e.get("note")} for e in toolbox.notation]),
+             notation_note(toolbox.notation and [{"symbol": e["symbol"], "meaning": e["meaning"], "note": e.get("note")} for e in toolbox.notation]),
              f"## The lead's guidance\n\n{g.get('summary') or ''}\n\n{g.get('guidance') or ''}" if g else "## The lead's guidance\n\nNone yet: start from the problem.",
              team_strategies_text(campaign.get("team_strategies"), campaign.get("related_strategies")) if getattr(toolbox, "role", "") == "lead" else "",
              instructions_text(campaign, getattr(toolbox, "role", "") == "lead"),
@@ -7275,8 +4943,6 @@ class Service:
                 fn()
                 self.jobs[name] = {"running": False, "error": None}
             except Exception as e:
-                if name == "danus":
-                    DanusManager().save(error=str(e)[:500], step=None)
                 self.jobs[name] = {"running": False, "error": str(e)[:500]}
                 say(str(e)[:500])
         threading.Thread(target=run, daemon=True).start()
@@ -7399,13 +5065,12 @@ class Service:
         projects = [{**p, "paused": project_key(cfg.get("url") or "", p["id"]) in paused} for p in projects]
         if allowed and projects and all(p["paused"] for p in projects):
             allowed, reason, retry = False, "All your projects are paused.", None
-        dm = DanusManager()
         procedures = [{**x, "on": procedure_on(limits, x["id"]), "default_on": x["id"] in PROCEDURES_ON} for x in new_procedures(cfg.get("url"))] if cfg.get("url") else []
         return {"refreshing": checking_tools or project_state is None or status is None, "checking_tools": checking_tools,
                 "loading_projects": project_state is None, "checking_usage": status is None,
                 "procedures": procedures, "lean": lean_public(), "models": models_public(), "backup": backup_public(projects), "update": read_update(), "danus_run": DanusRun().public(), "version": VERSION, "connected": bool(cfg.get("key")) and not error, "url": cfg.get("url", ""), "error": error, "projects": projects, "tools": tools, "provider": provider,
                 "running": self.running(), "stopping": self.running() and self.stop_flag.is_set(), "allowed": allowed, "reason": reason, "retry_at": retry, "limits": limits, "day": day, "windows": windows, "claude_api": claude_api_public(limits), "debug": debug_public(),
-                "current": dict(NOW) if NOW and self.running() else None, "recent": list(RECENT)[-12:][::-1], "log": list(self.log)[-60:], "jobs": jobs, "danus": {**dm.state(), "engine": danus_engine(), "prover": proof_engine(), "prover_accepted": load_prefs().get("prover_accepted") or {}, "claude_accepted": danus_claude_accepted(), "claude_ready": danus_claude_ready(), "claude_token": read_claude_token() is not None, "api_only": claude_api_only(limits), "mode": danus_mode(), "can_native": native_possible(), "here": here(), "isolated_installed": sys.platform == "darwin" and danus_mode() == "native" and LimaVm().exists(), "unavailable": dm.unavailable_reason()}}
+                "current": dict(NOW) if NOW and self.running() else None, "recent": list(RECENT)[-12:][::-1], "log": list(self.log)[-60:], "jobs": jobs, "danus": {"engine": danus_engine(), "prover_accepted": load_prefs().get("prover_accepted") or {}, "api_only": claude_api_only(limits), "here": here()}}
 
 
 def load_prefs():
@@ -7510,7 +5175,7 @@ def make_handler(service, token, port):
             elif path == "/api/limits":
                 save_limits(b)
             elif path == "/api/models":
-                save_models(b.get("provider"), b.get("choices"), b.get("danus"))
+                save_models(b.get("provider"), b.get("choices"))
             elif path == "/api/tool/install":
                 name = b.get("tool")
                 if name not in TOOL_INSTALL:
@@ -7542,12 +5207,6 @@ def make_handler(service, token, port):
                 open_folder(backup_folder(d, load_config().get("url") or ""))
             elif path == "/api/lean/setup":
                 service.job("lean", lambda: lean_setup(say))
-            elif path == "/api/danus/setup":
-                service.job("danus", lambda: DanusManager().setup(say))
-            elif path == "/api/danus/mode":
-                if service.jobs.get("danus", {}).get("running"):
-                    raise Stop("Wait for the current installation to finish.")
-                DanusManager().choose_mode(b.get("mode"), b.get("accept") is True)
             elif path == "/api/debug":
                 if b.get("send") is True:
                     if not send_traces():
@@ -7561,26 +5220,6 @@ def make_handler(service, token, port):
                     remove_claude_api_key()
                 else:
                     save_claude_api_key(b.get("key"))
-            elif path == "/api/danus/claude-token":
-                if DanusRun().alive():
-                    raise Stop("Stop the proof search first.")
-                if b.get("remove") is True:
-                    remove_claude_token()
-                else:
-                    save_claude_token(b.get("token"))
-            elif path == "/api/danus/claude-setup-token":
-                if not shutil.which("claude"):
-                    raise Stop("Claude Code is not installed on this computer. Run claude setup-token on a computer where it is, and paste the token here.")
-                open_login_terminal("claude", ["setup-token"])
-            elif path == "/api/danus/engine":
-                if service.jobs.get("danus", {}).get("running"):
-                    raise Stop("Wait for the current installation to finish.")
-                DanusManager().choose_engine(b.get("engine"), b.get("accept") is True)
-            elif path == "/api/danus/remove":
-                if DanusRun().alive():
-                    raise Stop("Stop the proof search first.")
-                mode = b.get("mode") if b.get("mode") in ("isolated", "native") else None
-                service.job("danus", lambda: DanusManager().remove(mode))
             elif path == "/api/update/check":
                 check_update(force=True)
             elif path == "/api/update/apply":
@@ -7594,9 +5233,7 @@ def make_handler(service, token, port):
                 if DanusRun().alive():
                     raise Stop("Stop the proof search first.")
                 if b.get("engine") is not None:
-                    if b["engine"] not in ("chatgpt", "claude"):
-                        raise Stop("Choose ChatGPT or Claude.")
-                    DanusManager().save(engine=b["engine"], error=None, login=None)
+                    save_prover_engine(b["engine"])
             elif path == "/api/danus/run":
                 service.danus.start(b)
             elif path == "/api/danus/stop":
@@ -7786,7 +5423,7 @@ def cmd_lean(a):
 
 def cmd_limits(a):
     changes = {}
-    for k in ("max_session_percent", "max_weekly_percent", "tasks_per_day", "minutes_per_day", "tokens_per_day", "task_minutes", "hours", "danus_workers", "danus_minutes"):
+    for k in ("max_session_percent", "max_weekly_percent", "tasks_per_day", "minutes_per_day", "tokens_per_day", "task_minutes", "hours", "danus_workers"):
         v = getattr(a, k)
         if v is not None:
             changes[k] = v
@@ -7846,64 +5483,6 @@ def cmd_projects(a):
         print(f"#{r['id']} {r['title']}: {'paused' if project_key(cfg['url'], r['id']) in paused else 'active'}")
     if not rows:
         print("You have no project yet.")
-    return 0
-
-
-def cmd_danus_managed(a):
-    dm = DanusManager()
-    run = DanusRun()
-    if a.action == "run":
-        raw = {"project_id": a.project, "question_id": a.question, "task_id": a.task, "prompt": a.goal or "", "on_limit": a.on_limit, "finish_round": not getattr(a, "stop_at_once", False)}
-        for key, value in (("minutes", a.minutes), ("stop_session", a.stop_session), ("stop_weekly", a.stop_weekly), ("workers", a.workers), ("model", a.model)):
-            if value is not None:
-                raw[key] = value
-        print("The proof search is starting. Press Ctrl+C to stop it.", flush=True)
-        try:
-            run.start(raw, background=False, engine="danus")
-        except KeyboardInterrupt:
-            run.flag.write_text("stop", encoding="utf-8")
-        final = run.public()
-        print(f"Result: {final['status']}, {final['fact_count']} new fact(s), stopped at {str(final.get('stop_reason') or '').rstrip('. ')}.")
-        return 1 if final["status"] == "failed" else 0
-    if a.action == "stop":
-        print("Stopping the proof search." if run.request_stop() else "No proof search is in progress.")
-        return 0
-    if a.action == "setup":
-        if a.native and a.isolated:
-            raise Stop("Choose --native or --isolated.")
-        if a.engine:
-            if a.engine == "claude" and (a.native or (danus_mode() == "native" and not a.isolated)) and not a.accept_risk and not (danus_mode() == "native" and dm.state().get("native_accepted_at")):
-                raise Stop(f"Proving with Claude directly on {here()} must be accepted: add --accept-risk, or use --isolated with a Claude token (oq.py danus claude-token).")
-            if a.engine == "claude" and a.isolated:
-                dm.choose_mode("isolated")
-            dm.choose_engine(a.engine, a.accept_risk and not a.isolated)
-        if a.native:
-            if not a.accept_risk:
-                raise Stop("With --native, the agents can read the files of your account. Add --accept-risk to confirm.")
-            dm.choose_mode("native", True)
-        elif a.isolated:
-            dm.choose_mode("isolated")
-        dm.setup(print)
-    elif a.action == "remove":
-        if run.alive():
-            raise Stop("Stop the proof search first.")
-        mode = "native" if a.native else "isolated" if a.isolated else None
-        dm.remove(mode)
-        print("The prover was removed.")
-    else:
-        s = dm.state()
-        print(f"Engine: {'Claude' if danus_engine() == 'claude' else 'ChatGPT'}")
-        print(f"Mode: {'directly on ' + here() if danus_mode() == 'native' else 'isolated machine'}")
-        print("Prover (Danus): ready" if s.get("ready") else f"Prover (Danus): not installed. {dm.unavailable_reason() or 'Run: python3 oq.py danus setup'}")
-        r = run.public()
-        if r.get("status") != "idle":
-            limit = f"{r.get('minutes')} min" if r.get("minutes") else "no time limit"
-            print(f"Run: {r['status']}, {round((r.get('active_seconds') or 0) / 60)} min of {limit}, {r['fact_count']} new fact(s)")
-            print(f"Stops at {r.get('stop_session')}% session, {r.get('stop_weekly')}% weekly. At a limit: {'wait and continue' if r.get('on_limit') == 'resume' else 'end'}.")
-            if r.get("wait_reason"):
-                print(f"Waiting: {r['wait_reason']}")
-            if r.get("stop_reason"):
-                print(f"Stopped at: {r['stop_reason']}")
     return 0
 
 
@@ -8166,9 +5745,9 @@ def failed_engine():
     return None
 
 
-def update_blocker(task, danus_alive, jobs_busy, backup_busy):
+def update_blocker(task, proof_alive, jobs_busy, backup_busy):
     """Why the client cannot restart for an update now, or None. Between two tasks it can: the work resumes after the restart."""
-    if danus_alive:
+    if proof_alive:
         return "A proof search is running. The update waits until it ends."
     if task:
         return "A task is under way. The update waits until it is done."
@@ -8875,8 +6454,9 @@ def parser():
     pj.add_argument("ids", nargs="*", type=int, help="project numbers")
     pj.set_defaults(fn=cmd_projects)
     l = sub.add_parser("limits", help="show or change usage limits")
-    for flag, kind in (("max-session-percent", int), ("max-weekly-percent", int), ("tasks-per-day", int), ("minutes-per-day", int), ("tokens-per-day", int), ("task-minutes", int), ("hours", str), ("danus-workers", int), ("danus-minutes", int)):
+    for flag, kind in (("max-session-percent", int), ("max-weekly-percent", int), ("tasks-per-day", int), ("minutes-per-day", int), ("tokens-per-day", int), ("task-minutes", int), ("hours", str)):
         l.add_argument("--" + flag, type=kind)
+    l.add_argument("--prover-workers", dest="danus_workers", type=int, help="parallel agents of a proof search, by default (1 to 7)")
     l.add_argument("--only", help="comma-separated: extract, ask, bib, derive, review, lean")
     l.add_argument("--billing", help="subscription or api, for both tools, or for each as claude=api,codex=subscription: api allows paid API keys, charged per use; "
                    "for Claude, hold uses the API key only while the subscription is on hold, api_then the subscription only while "
@@ -8886,31 +6466,6 @@ def parser():
     l.add_argument("--pause", action="store_true")
     l.add_argument("--resume", action="store_true")
     l.set_defaults(fn=cmd_limits)
-    d = sub.add_parser("danus", help="install Danus, or synchronize your own fact graph")
-    d.add_argument("action", choices=["run", "stop", "status", "setup", "remove", "push", "pull", "watch", "serve", "claude-token"])
-    d.add_argument("path", nargs="?", help="for push, pull, watch, serve: the fact_graph folder")
-    d.add_argument("--project", type=int)
-    d.add_argument("--model", help="model used by Danus")
-    d.add_argument("--question", type=int, help="for run: the question to work on")
-    d.add_argument("--task", type=int, help="for run: a waiting derivation request")
-    d.add_argument("--goal", help="for run: instructions")
-    d.add_argument("--minutes", type=int, help="for run: running time, 0 for no time limit")
-    d.add_argument("--stop-session", type=int, help="for run: stop at this percent of the session limit")
-    d.add_argument("--stop-weekly", type=int, help="for run: stop at this percent of the weekly limit")
-    d.add_argument("--on-limit", choices=["stop", "resume"], default="stop", help="for run: end, or wait and continue after the reset")
-    d.add_argument("--stop-at-once", action="store_true", help="for run: when the time is up, stop the agents in the middle of their round")
-    d.add_argument("--workers", type=int, help="for run: parallel agents, 1 to 7")
-    d.add_argument("--native", action="store_true", help="for setup or remove: run directly on this computer (a Mac or Linux), without an isolated machine")
-    d.add_argument("--isolated", action="store_true", help="for setup or remove: use the isolated machine")
-    d.add_argument("--accept-risk", action="store_true", help="with setup --native or --engine claude: accept running directly on this computer")
-    d.add_argument("--engine", choices=["chatgpt", "claude"], help="for setup: the AI that runs the proof search")
-    d.add_argument("--remove-token", action="store_true", help="for claude-token: remove the Claude token from this computer")
-    d.add_argument("--dry-run", action="store_true")
-    d.add_argument("--once", action="store_true")
-    d.add_argument("--interval", type=int, default=60)
-    d.add_argument("--timeout", type=int, default=86400)
-    d.add_argument("--command", help="for serve: how to run Danus, with {task} and {graph}")
-    d.set_defaults(fn=cmd_danus)
     pv = sub.add_parser("prove", help="the native prover: proof search on the project's own facts (experimental)")
     pv.add_argument("action", choices=["run", "stop", "status", "stats"])
     pv.add_argument("--project", type=int)
@@ -9388,8 +6943,7 @@ let h=`<fieldset class=billing><legend>Claude</legend><div class=bill-q><span cl
 if(v!=='subscription'){const key=a.key&&!AKR?`<div class=row><div><b>API key saved</b><small>On this computer only, readable by your account alone. Claude gets it; the platform and the agents never do.</small></div><div class=actions><button class=btn data-a=apikeyreplace>Replace</button><button class="btn danger" data-a=apikeyremove>Remove</button></div></div>`:`<label class=f>Claude API key<small>Create it on platform.claude.com, under API keys.${a.env_key&&!a.key?' Until you save one, the key in this program\'s environment (ANTHROPIC_API_KEY) is used.':''}</small><input id=akey type=password autocomplete=off spellcheck=false placeholder="sk-ant-…"></label>${AKE?`<div class=err id=akerr role=alert>${e(AKE)}</div>`:''}<div class=actions><button class="btn primary" data-a=apikeysave>Save the key</button>${AKR?'<button class=btn data-a=apikeycancel>Cancel</button>':''}</div>`;
 h+=`<div class=api-box><div class=row><div><b>This month: ${money(a.spent)}${a.cap?' of '+money(a.cap):''}</b><small>${e(apiWhy(a,v))}</small></div>${apiNow(a)}</div>${key}<label class=f>Monthly cap, in dollars<small>Measured on this computer from the cost Claude reports. At the cap, the key is no longer used until the 1st${v==='api'?' and Claude waits':v==='api_then'?' and Claude works on your plan':''}. 0 means no cap.</small><span class=cap-row><input id=acap type=number min=0 max=100000 step=10 value="${a.cap}"><button class=btn data-a=apicapsave>Save the cap</button></span></label></div>`}
 return h+'</fieldset>'};
-// The platform's prover (docs/PROVER.md): no installation, the same on macOS, Windows and Linux. Danus is no longer offered in the app
-// (8 December 2026); its commands stay in the command line.
+// The platform's prover (docs/PROVER.md): no installation, the same on macOS, Windows and Linux.
 const proverTool=d=>d.engine==='claude'?'claude':'codex';
 const proverProblem=d=>{const t=S.tools?.[proverTool(d)]||{},n=d.engine==='claude'?'Claude':'ChatGPT';return!t.installed?`${n} is not installed on ${here()}. Install it on the Accounts page, or choose the other AI below.`:!t.signed_in?`Sign in to ${n} on the Accounts page first.`:''};
 const PROVER_WARNING=d=>d.engine==='claude'?CLAUDE_WARNING():'Prove with ChatGPT, directly on '+here()+'?\n\nThe agents run in the Codex read-only sandbox: they have no shell, write nothing and have no network of their own, and they reach the project only through the prover\'s tools. But they CAN READ the files of your account, and what they read can be sent to ChatGPT as part of their work. They can search the web. This uses your ChatGPT subscription.';
@@ -9765,8 +7319,8 @@ document.addEventListener('click',ev=>{pressing=false;const b=ev.target.closest(
   if(x==='danusrun'){
   const time=document.querySelector('[data-r=minutes]');
   if(time&&!time.validity.valid){time.closest('details').open=true;time.reportValidity();return}
-  document.activeElement?.blur();const g=R.goal||'',b={...proofSettings(),project_id:R.project_id,prompt:R.prompt,minutes:R.minutes,stop_session:R.stop_session,stop_weekly:R.stop_weekly,on_limit:R.on_limit,workers:R.workers,finish_round:!!R.finish_round,task_id:g[0]==='t'?+g.slice(1):null,question_id:g[0]==='q'?+g.slice(1):null};if(R.on_limit==='resume'&&!R.minutes&&!confirm('This run continues after every reset until you stop it. Start it?'))return;if(S.danus.prover!=='danus'&&!(S.danus.prover_accepted||{})[proverTool(S.danus)]){if(!confirm(PROVER_WARNING(S.danus)))return;b.accept=true}call('/api/danus/run',b).then(()=>{if(!msg)O={}})}if(x==='useadvice'){const a=danusAdvice(O[R.project_id]||{},R.goal,S.danus.engine);R.workers=a.workers;R.minutes=a.minutes;render()}});
-document.addEventListener('pointerdown',()=>{pressing=true});for(const n of ['pointerup','pointercancel'])document.addEventListener(n,()=>setTimeout(()=>{pressing=false},0));document.addEventListener('input',ev=>{const t=ev.target;if(t.dataset.proofSetting)proofSettings()[t.dataset.proofSetting]=t.value.trim();if(t.id==='prover-question'){PC.draft=t.value;fitQuestion(t);return}if(t.id==='fc-q'){FC.q=t.value;const l=document.getElementById('fc-list');if(l&&FC.data)l.innerHTML=consultedRows(S.danus_run||{});return}if(t.dataset.c){CF[t.dataset.c]=t.value;connectErr=''}if(t.dataset.b&&BD){const k=t.dataset.b;BD[k]=k==='enabled'?t.checked:k==='folder'?t.value:+t.value;document.getElementById('backup-note').textContent=backupNotice()}if(t.dataset.l){draft[t.dataset.l]=t.type==='text'?t.value:+t.value;if(t.type==='range'){t.closest('label').firstChild.textContent=t.closest('label').firstChild.textContent.replace(/\d+%/,t.value+'%')}syncPreset();refreshBar()}if(t.dataset.k){draft.kinds=[...document.querySelectorAll('[data-k]')].filter(x=>x.checked).map(x=>x.dataset.k);render()}if('danus'in t.dataset)draft.danus_enabled=t.checked;if(t.dataset.r&&R){const k=t.dataset.r;R[k]=k==='finish_round'?(t.checked?1:0):['goal','prompt','on_limit'].includes(k)?t.value:+t.value;if(['workers','minutes','on_limit','finish_round','stop_session','stop_weekly'].includes(k)&&R.preset!=='custom'){R.preset='custom';OPEN.add('danus-advanced');document.querySelectorAll('[data-rp]').forEach(x=>{x.checked=false;x.closest('.preset')?.classList.remove('on')})}if(k==='goal'&&R.preset!=='custom'){applyChoice(R.preset);redrawControl(t)}if(k==='project_id'){R.goal='';if(R.preset!=='custom')applyChoice(R.preset);options();redrawControl(t)}const set=(i,v)=>{const x=document.getElementById(i);if(x)x.textContent=v};if(k==='workers')set('rw',t.value);if(k==='stop_session')set('rs',t.value);if(k==='stop_weekly')set('rk',t.value);const n=document.getElementById('runsum');if(n)n.innerHTML=runSummary(R.minutes?fmtMin(R.minutes):'no time limit');const ad=document.getElementById('adv');if(ad)ad.innerHTML=adviceBox()}});
+  document.activeElement?.blur();const g=R.goal||'',b={...proofSettings(),project_id:R.project_id,prompt:R.prompt,minutes:R.minutes,stop_session:R.stop_session,stop_weekly:R.stop_weekly,on_limit:R.on_limit,workers:R.workers,finish_round:!!R.finish_round,task_id:g[0]==='t'?+g.slice(1):null,question_id:g[0]==='q'?+g.slice(1):null};if(R.on_limit==='resume'&&!R.minutes&&!confirm('This run continues after every reset until you stop it. Start it?'))return;if(!(S.danus.prover_accepted||{})[proverTool(S.danus)]){if(!confirm(PROVER_WARNING(S.danus)))return;b.accept=true}call('/api/danus/run',b).then(()=>{if(!msg)O={}})}if(x==='useadvice'){const a=danusAdvice(O[R.project_id]||{},R.goal,S.danus.engine);R.workers=a.workers;R.minutes=a.minutes;render()}});
+document.addEventListener('pointerdown',()=>{pressing=true});for(const n of ['pointerup','pointercancel'])document.addEventListener(n,()=>setTimeout(()=>{pressing=false},0));document.addEventListener('input',ev=>{const t=ev.target;if(t.dataset.proofSetting)proofSettings()[t.dataset.proofSetting]=t.value.trim();if(t.id==='prover-question'){PC.draft=t.value;fitQuestion(t);return}if(t.id==='fc-q'){FC.q=t.value;const l=document.getElementById('fc-list');if(l&&FC.data)l.innerHTML=consultedRows(S.danus_run||{});return}if(t.dataset.c){CF[t.dataset.c]=t.value;connectErr=''}if(t.dataset.b&&BD){const k=t.dataset.b;BD[k]=k==='enabled'?t.checked:k==='folder'?t.value:+t.value;document.getElementById('backup-note').textContent=backupNotice()}if(t.dataset.l){draft[t.dataset.l]=t.type==='text'?t.value:+t.value;if(t.type==='range'){t.closest('label').firstChild.textContent=t.closest('label').firstChild.textContent.replace(/\d+%/,t.value+'%')}syncPreset();refreshBar()}if(t.dataset.k){draft.kinds=[...document.querySelectorAll('[data-k]')].filter(x=>x.checked).map(x=>x.dataset.k);render()}if(t.dataset.r&&R){const k=t.dataset.r;R[k]=k==='finish_round'?(t.checked?1:0):['goal','prompt','on_limit'].includes(k)?t.value:+t.value;if(['workers','minutes','on_limit','finish_round','stop_session','stop_weekly'].includes(k)&&R.preset!=='custom'){R.preset='custom';OPEN.add('danus-advanced');document.querySelectorAll('[data-rp]').forEach(x=>{x.checked=false;x.closest('.preset')?.classList.remove('on')})}if(k==='goal'&&R.preset!=='custom'){applyChoice(R.preset);redrawControl(t)}if(k==='project_id'){R.goal='';if(R.preset!=='custom')applyChoice(R.preset);options();redrawControl(t)}const set=(i,v)=>{const x=document.getElementById(i);if(x)x.textContent=v};if(k==='workers')set('rw',t.value);if(k==='stop_session')set('rs',t.value);if(k==='stop_weekly')set('rk',t.value);const n=document.getElementById('runsum');if(n)n.innerHTML=runSummary(R.minutes?fmtMin(R.minutes):'no time limit');const ad=document.getElementById('adv');if(ad)ad.innerHTML=adviceBox()}});
 document.addEventListener('change',ev=>{const t=ev.target,d=t.dataset||{};if(d.rp&&R){applyChoice(d.rp);redrawControl(t);return}if(d.pk){draft.procedures={...(draft.procedures||{}),[d.pk]:t.checked};redrawControl(t)}if('autop'in d){draft.auto_procedures=t.checked;redrawControl(t)}
  if(d.preset&&d.preset!=='custom'){Object.assign(draft,PRESETS[d.preset][2]);redrawControl(t)}if(d.preset==='custom')syncPreset('custom')
  if('hall'in d){draft.hours=t.checked?'':'9-18';redrawControl(t)}if(d.h!==undefined){const v=[...document.querySelectorAll('[data-h]')].map(x=>x.value);draft.hours=v[0]===v[1]?'':v.join('-');redrawControl(t)}

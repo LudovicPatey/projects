@@ -83,11 +83,10 @@ print(json.dumps([oq.prover_default_model("claude"), a, p, b, oq.prover_default_
   assert.equal(none, 'gpt-6.1-sol', 'or its default model');
 });
 
-// Asked on 8 December 2026: the app no longer offers Danus. A choice of Danus saved by an earlier client is ignored, and the page has
-// no Danus installation, isolated machine or engine choice; Danus stays in the command line.
+// Asked on 8 December 2026: the app no longer offers Danus; on 15 December 2026 it was removed from the client altogether
+// (tests/client-no-danus.test.mjs). The page has no Danus installation, isolated machine or engine choice.
 test('the app offers the platform\'s prover only', () => {
-  const [engine, ui] = python('oq.save_prefs(proof_engine="danus")\nprint(json.dumps([oq.proof_engine(), oq.UI_HTML]))');
-  assert.equal(engine, 'native');
+  const ui = python('print(json.dumps(oq.UI_HTML))');
   for (const gone of ['data-pchoice', 'const danusPage=', 'data-a=danusmode', 'data-a=danusremove', 'Set up proving', 'data-dmode']) assert.ok(!ui.includes(gone), gone);
   assert.match(ui, /<h3>AI of the agents<\/h3>/);
 });

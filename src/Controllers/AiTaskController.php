@@ -849,7 +849,7 @@ final class AiTaskController
     }
 
     /**
-     * Where a long run stands, as its client sends it with a heartbeat (a proof search: danus_progress in client/oq.py), kept to what
+     * Where a long run stands, as its client sends it with a heartbeat (a proof search: prover_progress in client/oq.py), kept to what
      * the pages show: its state and why it waits or stopped, its agents, its facts, and its agents' latest steps. Shown to the
      * project's members, who can see the task; nothing else is kept.
      */

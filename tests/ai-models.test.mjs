@@ -133,10 +133,6 @@ for provider, bad in (("codex", "haiku"), ("codex", "claude-opus-5-5"), ("claude
         oq.save_models(provider, {"extract": bad}); raise SystemExit("accepted " + bad)
     except oq.Stop:
         pass
-try:
-    oq.save_models("claude", {}, "claude-opus-5-5"); raise SystemExit("proof search accepted Claude")
-except oq.Stop:
-    pass
 oq.remember_alias("sonnet", "claude-sonnet-5-5")
 assert oq.known_model("claude", "sonnet") == "claude-sonnet-5-5"
 known = oq.load_prefs()["model_aliases"]; known["sonnet"]["at"] = 1; oq.save_prefs(model_aliases=known)

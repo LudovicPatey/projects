@@ -130,57 +130,6 @@ assert oq.ApiSpend().read()["usd"] == 0.25
   assert.deepEqual(fs.readFileSync(path.join(bin, 'seen'), 'utf8').trim().split('\n'), ['none', KEY]);
 });
 
-test('a proof search puts the key where the adapter reads it while the API is used, and counts the cost it reports', () => {
-  python(fresh(), `
-tools = pathlib.Path(oq.data_dir()) / "tools"; tools.mkdir()
-vm = types.SimpleNamespace(native=True, tools=tools)
-run = oq.DanusRun(); run.write(engine="claude")
-oq.save_claude_api_key(KEY)
-oq.save_limits({"ai_billing": {"claude": "hold"}})
-run.api_key_put = ""
-run.api_switch(vm)
-assert not (tools / "api_key").exists(), "the subscription is not on hold"
-on_hold()
-run.api_switch(vm)
-assert (tools / "api_key").read_text().strip() == KEY and stat.S_IMODE(os.stat(tools / "api_key").st_mode) == 0o600
-(tools / "danus-claude.json").write_text(json.dumps({"api_key_file": str(tools / "api_key")}))
-spec = importlib.util.spec_from_file_location("adapter", tools / "adapter.py")
-(tools / "adapter.py").write_text(oq.DANUS_CLAUDE_ADAPTER)
-a = importlib.util.module_from_spec(spec); spec.loader.exec_module(a)
-assert a.child_env({"ANTHROPIC_API_KEY": "from-the-session", "PATH": "/bin"})["ANTHROPIC_API_KEY"] == KEY
-(tools / "danus-claude-events.jsonl").write_text(json.dumps({"role": "worker", "tokens": 10, "api": True, "cost_usd": 1.5}) + "\\n" + json.dumps({"role": "worker", "tokens": 10, "cost_usd": 9}) + "\\n")
-run.collect(vm)
-assert oq.ApiSpend().read()["usd"] == 1.5, "only calls on the key count"
-# A Danus round is one call that can last hours, and its cost came only at its end: the spending shown stood still while the run went
-# on, and the monthly cap could not stop it (live, 4 December). The adapter now reports what the call spends while it runs.
-m = lambda out: json.dumps({"type": "assistant", "message": {"id": "m1", "model": "claude-fable-5-2", "usage": {"input_tokens": 1000, "output_tokens": out, "cache_read_input_tokens": 100000}}})
-spent = {}
-assert abs(a.running_cost(m(20000), spent) - 0.828) < 1e-9
-assert abs(a.running_cost(m(50000), spent) - 2.028) < 1e-9, "a message in several parts counts once, with its last usage"
-assert a.running_cost(json.dumps({"type": "user"}), spent) is None
-calls = oq.ApiSpend().read()["calls"]
-oq.save_limits({"ai_billing": {"claude": "api"}, "claude_api_cap_usd": 3})
-(tools / "danus-claude-events.jsonl").write_text(json.dumps({"role": "worker", "progress": True, "api": True, "cost_usd": 2.028}) + "\\n")
-run.collect(vm)
-assert abs(oq.ApiSpend().read()["usd"] - 3.528) < 1e-9 and oq.ApiSpend().read()["calls"] == calls, "counted while the call runs"
-assert oq.claude_api_capped(oq.load_limits()) == 3, "the cap is reached before the call ends"
-(tools / "danus-claude-events.jsonl").write_text(json.dumps({"role": "worker", "tokens": 10, "api": True, "cost_usd": 1.9 - 2.028}) + "\\n")
-run.collect(vm)
-assert abs(oq.ApiSpend().read()["usd"] - 3.4) < 1e-9 and oq.ApiSpend().read()["calls"] == calls + 1, "the exact cost replaces the estimate"
-oq.save_limits({"ai_billing": {"claude": "hold"}})
-oq.Ledger().clear("claude")
-run.api_switch(vm)
-assert not (tools / "api_key").exists()
-assert "ANTHROPIC_API_KEY" not in a.child_env({"ANTHROPIC_API_KEY": "from-the-session", "PATH": "/bin"})
-`);
-});
-
-// "My API key for all Claude work" with no key saved counted as working through the API: Claude's calls ran on the subscription
-// all the same, a proof search failed five rounds at the subscription's 5-hour limit instead of waiting for its reset, and the
-// subscription's notional cost was added to the month's API spending (4 December).
-// 4 December 2026: "API key only" without a key counted as the API (1.26.7): calls ran on the subscription past its 5-hour limit.
-// 1.26.8 then ran them on the subscription at its limits, which this choice must never do: without a usable key Claude waits, and
-// says why. "Subscription, then API key" still works on the subscription without a key.
 test('API key only never uses the subscription: without a usable key, Claude waits and says why', () => {
   python(fresh(), `
 oq.save_limits({"ai_billing": {"claude": "api"}})
@@ -223,34 +172,6 @@ assert oq.day_for(oq.Ledger().read(), "claude")["blocked_until"] > time.time(), 
 `);
 });
 
-// The proof search's adapter signs Claude in with the subscription when it finds no key: with API key only, the client writes a
-// marker there instead, and the adapter refuses the call.
-test('with API key only and no usable key, the proof search adapter refuses calls instead of using the subscription', () => {
-  python(fresh(), `
-oq.save_limits({"ai_billing": {"claude": "api"}})
-class VM:
-    native = True
-    tools = oq.data_dir() / "tools"
-run = oq.DanusRun(); run.write(engine="claude", project_id=1)
-vm = VM(); run.api_switch(vm)
-assert (vm.tools / "api_key").read_text().strip() == oq.API_ONLY_NO_KEY
-spec = importlib.util.spec_from_file_location("adapter", vm.tools / "adapter.py")
-(vm.tools / "adapter.py").write_text(oq.DANUS_CLAUDE_ADAPTER)
-a = importlib.util.module_from_spec(spec); spec.loader.exec_module(a)
-a.settings = lambda: {"home": "/tmp", "api_key_file": str(vm.tools / "api_key")}
-try:
-    a.child_env({}); raise SystemExit("the adapter would run Claude on the subscription")
-except a.Refused as e:
-    assert "instead of using the subscription" in str(e)
-oq.save_claude_api_key(KEY); run.api_switch(vm)
-assert (vm.tools / "api_key").read_text().strip() == KEY
-assert a.child_env({})["ANTHROPIC_API_KEY"] == KEY
-oq.save_limits({"ai_billing": {"claude": "hold"}}); oq.remove_claude_api_key(); run.api_switch(vm)
-assert not (vm.tools / "api_key").exists(), "with the subscription first, no marker: the adapter signs in with the subscription"
-run.api_switch(vm, off=True)
-`);
-});
-
 test('the Accounts page offers the three choices for Claude, the key, the cap and the month', () => {
   const ui = python(fresh(), 'print(oq.UI_HTML)');
   for (const x of ['claude:subscription', 'claude:hold', 'claude:api']) assert.ok(ui.includes('data-billing="claude:${x}"') || ui.includes(`data-billing="${x}"`), x);
@@ -273,39 +194,19 @@ test('the Accounts page offers the three choices for Claude, the key, the cap an
   assert.ok(!ui.includes('Claude is connected to the isolated machine'));
 });
 
-test('"api" with a key needs no Claude subscription: no sign-in here, no token in the isolated machine', () => {
+test('"api" with a key needs no Claude subscription: no sign-in here', () => {
   const env = fresh();
   const bin = path.join(tmp, `bin${n}`); fs.mkdirSync(bin);
   fs.writeFileSync(path.join(bin, 'claude'), '#!/bin/sh\nexit 1\n', { mode: 0o755 }); // not signed in to any subscription
   env.PATH = `${bin}:${env.PATH}`;
   python(env, `
-import subprocess
-oq.DanusManager().save(mode="isolated")
-oq.DanusManager().choose_engine("claude")
-assert not oq.tool_signed_in("claude") and not oq.danus_claude_ready(), "on the subscription, Claude must sign in"
+oq.save_prover_engine("claude")
+assert not oq.tool_signed_in("claude"), "on the subscription, Claude must sign in"
 oq.save_claude_api_key(KEY)
 oq.save_limits({"ai_billing": {"claude": "hold"}})
-assert not oq.claude_api_only() and not oq.danus_claude_ready(), "on hold only: the subscription is still needed"
+assert not oq.claude_api_only() and not oq.tool_signed_in("claude"), "on hold only: the subscription is still needed"
 oq.save_limits({"ai_billing": {"claude": "api"}})
-assert oq.claude_api_only() and oq.tool_signed_in("claude") and oq.danus_claude_ready()
-class Vm:
-    native = False
-    name = "test machine"
-files = {"/opt/danus/config/danus.env": "KEEP=1\\n"}
-def sh(self, vm, script, timeout=600, input_text=None):
-    if script.startswith("cat /opt/danus/config/danus.env"):
-        return subprocess.CompletedProcess([], 0, files["/opt/danus/config/danus.env"], "")
-    if script == oq.CLAUDE_VM_INSTALL:
-        return subprocess.CompletedProcess([], 0, "/home/u\\n/home/u/claude\\n", "")
-    if "cat > " in script:
-        files[script.split("cat > ")[1].split(" ")[0]] = input_text
-    return subprocess.CompletedProcess([], 0, "", "")
-oq.DanusManager.sh = sh
-assert oq.DanusManager().apply_engine(Vm(), "claude-fable-5-2") is True
-d = oq.OQ_CLAUDE_DIR
-conf = json.loads(files[d + "/danus-claude.json"])
-assert "token_file" not in conf and conf["api_key_file"] == d + "/api_key", conf
-assert d + "/token" not in files and KEY not in json.dumps(files), "the key is put there only by a running search"
+assert oq.claude_api_only() and oq.tool_signed_in("claude")
 `);
 });
 

@@ -1,13 +1,14 @@
 # The native prover
 
 A proof search that runs on the platform's own facts, in the spirit of [Danus](https://github.com/frenzymath/Danus)
-(Apache-2.0). It is the default proof search of the client app's **Prove new facts** page, on every system, from client
-1.26.16; the Danus integration stays available there. Its agent instructions adapt Danus's worker, verifier and main-agent
-contracts.
+(Apache-2.0). It is the proof search of the client app's **Prove new facts** page and of `oq.py prove`, on every system.
+Its agent instructions adapt Danus's worker, verifier and main-agent contracts. The client no longer includes Danus itself: its
+integration (an isolated machine, a Claude adapter, the sync of its fact graph, `oq.py danus`) was removed on 15 December 2026.
+Facts it found earlier stay on the platform with `tool: "danus"`.
 
 ## Why
 
-The Danus integration translates between two sources of truth: Danus's fact graph and the platform's facts. Each feature
+The Danus integration of earlier clients translated between two sources of truth: Danus's fact graph and the platform's facts. Each feature
 added a translation: the merge, verdicts turned into reviews, strategies, cited results, a Claude adapter, a macOS patch.
 The native prover has one source of truth, the platform, and reuses what it already has: independent reviews, cited
 results, notation, consolidation, undo, provenance and revisions.
@@ -35,9 +36,8 @@ and fact graph and redesigns the main agent. Its first improvements are adapted 
   lanes. It is kept with the guidance; an answer without `routes` keeps the board as it was.
 - **The team's strategies.** The lead reads the strategies the members wrote on the question (`team_strategies`, with their
   ids). A route that develops one has origin `team` and its id in `strategy`. The campaign's strategy then `follows` it, with the
-  route's status, and the team's strategy shows that the prover follows it. The prover never edits a team strategy. Danus does the
-  same: the team's strategies enter its memory as "team strategy N", the agents link their state to the ones they develop
-  (`links={"team_strategies": [N]}`, or by that name), and the shared "Proof search with Danus" follows them.
+  route's status, and the team's strategy shows that the prover follows it. The prover never edits a team strategy. Searches by
+  Danus, with earlier clients, did the same in their strategy "Proof search with Danus".
 - **Strategies of related questions.** The native lead also reads the strategies of the question's parent and further ancestors and of
   its sub-questions at any depth, prover strategies included (`related_strategies`, each with its question and relation, at most 12),
   so as not to repeat a route tried there. It follows only those of its own question: a route drawn from a related one names its
@@ -77,8 +77,9 @@ and fact graph and redesigns the main agent. Its first improvements are adapted 
    has no result of some kind. Until 15 December 2026 it saw only the 400 newest usable facts, and on a project of 5,111 facts a
    lead missed fact 2768, which answered half of its plan.
 5. Every round starts with the 30 facts closest to the problem (`closest_text`): first those the goal or a waiting instruction
-   names by number, then in turn those closest to the question, goal and waiting instructions, and those closest to the current
-   summary. Until client 1.26.31 all were ranked together, and the summary's two hundred words drowned the question's fifteen.
+   names by number, then those the current plan (summary, guidance, lanes) names, in its order and for at most a third of the
+   places (from client 1.26.33), then in turn those closest to the question, goal and waiting instructions, and those closest to
+   the current summary. Until client 1.26.31 all were ranked together, and the summary's two hundred words drowned the question's fifteen.
    Rounds also start with the members' instructions the lead has not answered yet.
 6. Members' instructions: in the conversation with the main agent, **Instruct** sends an instruction instead of a question. It
    makes a lead due at once and wakes a waiting lead session. The lead changes its guidance and lanes and answers each instruction
@@ -118,20 +119,19 @@ through a local address with a one-round token, limited to this round's campaign
 ## Comparison with Danus
 
 `GET /api/projects/{pid}/prover/stats` gives, for each engine (Danus runs and native campaigns): computing time, facts
-found, facts per hour of computing, and what became of those facts (usable, disputed, retracted). Both engines are run on
-the same questions before choosing.
+found, facts per hour of computing, and what became of those facts (usable, disputed, retracted). The Danus figures are
+those of its past runs (`prove stats` in the command line).
 
 ## Following Danus
 
-`third_party/danus` keeps the Danus files the prover adapts, unchanged, at the commit the client installs, with a manifest of
-where each one is used. `npm run danus:upstream` reports what changed upstream since, and checks that the Danus integration
-still fits. See `third_party/danus/README.md`.
+`third_party/danus` keeps the Danus files the prover adapts, unchanged, at the commit we follow, with their license and a
+manifest of where each one is used. `npm run danus:upstream` reports what changed upstream since. See `third_party/danus/README.md`.
 
 ## From the client app
 
-The **Prove new facts** page runs the native prover unless the member chose Danus (`proof_engine` in the client's preferences,
-`POST /api/prover/choice` on the local page). A run keeps the form and the state of a Danus run (`danus_run.json`, `DanusRun` in
-`client/oq.py`), so that the page, Home, the time and usage stops, waiting through a limit, resuming after a restart and the
+The **Prove new facts** page runs the native prover, on the AI chosen there (`engine` in `danus.json`, `POST /api/prover/choice`
+on the local page). A run keeps the names of the earlier Danus run (`danus_run.json`, `danus_stop`, `DanusRun` in `client/oq.py`,
+`/api/danus/run` on the local page), so that a run in progress continues across the update, and the page, Home, the time and usage stops, waiting through a limit, resuming after a restart and the
 platform's view of the run are the same:
 
 - a member starts it manually in the client or CLI. The desktop client creates a `derive` task (or takes an older waiting request explicitly selected by the member), claims it as `<computer> (prover)`, and sends with each heartbeat where it stands
@@ -174,12 +174,15 @@ platform's view of the run are the same:
   with "Stopped at a usage limit" and keeps the facts and notes it added.
 - The verifier is the other company's AI when both are signed in. When it is held (its own limit, or the session and weekly caps
   of the Limits page: `verifier_block`), the agents' own AI checks the proof in a fresh session with its verifier model, as Danus
-  does, and the run says so once a round. Such a check is not independent: the platform reads that from the verifier's model and
+  did, and the run says so once a round. Such a check is not independent: the platform reads that from the verifier's model and
   asks for a review by another company's AI whenever a client offers one (`Sweeps::reviewCandidates`). A member with one AI is always in this case. Before (8 December 2026), a verifier at its
   limit made every submission fail, and the agents' work stayed in notes.
 
-- From client 1.26.17 the app offers only this prover: the Danus choice, its installation and its isolated machine are no longer on
-  the page, a saved choice of Danus is ignored (`proof_engine()`), and Danus stays in the command line (`oq.py danus`).
+- From client 1.26.17 the app offers only this prover, and on 15 December 2026 Danus was removed from the client: its isolated
+  machine, its setup, its Claude adapter and `oq.py danus`. A Danus run an earlier client left in progress ends when the client
+  restarts, with its task. A machine it installed stays until removed by hand: on a Mac, `LIMA_HOME=<data folder>/lima/home <data folder>/lima/bin/limactl
+  delete --force oq-danus`, then the `lima` folder; on Windows, `wsl --unregister oq-danus`; with Docker or Podman, the `oq-danus`
+  container; and the `danus-native` folder, where `<data folder>` is the client's configuration folder.
 - A run on hold because of a limit set in the client (daily caps, working hours, the share of the subscription, the API key's
   monthly cap, the run's own stop) says where to change it, in the app and on the platform (`public/assets/js/client-limit.js`).
 
@@ -188,4 +191,4 @@ platform's view of the run are the same:
 1. Engine: campaigns, rounds, notes, tools, verifier, lead, command line, statistics. (This change.)
 2. Interface: start and follow a campaign from the platform and from the client app; show notes beside a question;
    the comparison as a panel.
-3. Decision: the native prover is the default (8 December 2026); Danus stays available.
+3. Decision: the native prover is the default (8 December 2026); Danus is removed from the client (15 December 2026).

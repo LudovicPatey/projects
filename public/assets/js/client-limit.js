@@ -1,4 +1,4 @@
-// Where a hold of an AI client comes from, read from the reason the client gives (client/oq.py, evaluate_limits, danus_block,
+// Where a hold of an AI client comes from, read from the reason the client gives (client/oq.py, evaluate_limits, danus_block (the limits of a proof search),
 // claude_api_block). A limit its owner set in the client can be changed there, unlike the AI subscription's own limit, which only
 // resets: the reason then points to the setting (asked on 8 December 2026). The client's page uses the same patterns
 // (`limitPlace` in client/oq.py); tests/client-limit.test.mjs checks both against the reasons the client writes.

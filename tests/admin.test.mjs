@@ -137,10 +137,9 @@ test('a proof search receives the agreed notation and the fact written in it', a
 import importlib.util, json, sys
 spec = importlib.util.spec_from_file_location("oq", sys.argv[1]); oq = importlib.util.module_from_spec(spec); spec.loader.exec_module(oq)
 ctx = json.loads(sys.argv[2])
-print(json.dumps({"target": oq.danus_target(ctx), "notation": oq.danus_notation(ctx["notation"]), "text": oq.html_text("<p>a &amp; $x&lt;y$</p><p>b</p>")}))
+print(json.dumps({"notation": oq.notation_note(ctx["notation"]), "text": oq.html_text("<p>a &amp; $x&lt;y$</p><p>b</p>")}))
 `, CLIENT, JSON.stringify(t.context)], { encoding: 'utf8' });
   const d = JSON.parse(out);
-  assert.match(d.target.statement, /NS/); assert.equal(d.target.statement_in_project_notation, undefined);
   assert.match(d.notation, /## Notation/); assert.match(d.notation, /\$\\mathrm\{NS\}\(X\)\$: The non-empty finite sums/);
   assert.equal(d.text, 'a & $x<y$\nb');
   await app.call(key, 'POST', `/api/ai/tasks/${t.id}/release`, { lease: t.lease });

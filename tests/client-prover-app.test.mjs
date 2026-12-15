@@ -80,13 +80,13 @@ const RUN = { project_id: 0, question_id: 0, minutes: 8, workers: 1, on_limit: '
 
 test('the page runs the platform\'s prover without Danus, once the member accepted it, and the platform follows the run', async () => {
   const raw = { ...RUN, project_id: pid, question_id: qid, model: 'opus' }; // an alias: the facts record the exact model
-  let r = python(`print(oq.proof_engine(), oq.DanusManager().state().get("ready"))
+  let r = python(`print(oq.danus_engine())
 try:
     oq.DanusRun().start(json.loads(${JSON.stringify(JSON.stringify(raw))}), background=False)
 except oq.Stop as e:
     print("refused:", e)`);
   assert.equal(r.status, 0, r.stderr);
-  assert.match(r.stdout, /^native (None|False)/, 'the default, with no Danus installed');
+  assert.match(r.stdout, /^claude\n/, 'the AI chosen on the page, read from danus.json');
   assert.match(r.stdout, /refused: Proving with Claude directly on .* must be accepted/);
   r = python(`oq.DanusRun().start(json.loads(${JSON.stringify(JSON.stringify({ ...raw, accept: true }))}), background=False)
 s = oq.DanusRun().public()

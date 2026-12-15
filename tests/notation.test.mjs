@@ -288,7 +288,7 @@ test('a parametric term has one entry per setting, named with the setting in par
   const out = spawnSync('python3', ['-c', `
 import importlib.util, sys
 spec = importlib.util.spec_from_file_location("oq", sys.argv[1]); oq = importlib.util.module_from_spec(spec); spec.loader.exec_module(oq)
-print(oq.danus_notation([{"symbol": "full-match (HT)", "meaning": "m"}, {"symbol": "\\\\mathrm{NS}(X)", "meaning": "n"}]))
+print(oq.notation_note([{"symbol": "full-match (HT)", "meaning": "m"}, {"symbol": "\\\\mathrm{NS}(X)", "meaning": "n"}]))
 `, CLIENT], { encoding: 'utf8' });
   assert.match(out.stdout, /^- full-match \(HT\): m$/m); assert.match(out.stdout, /^- \$\\mathrm\{NS\}\(X\)\$: n$/m);
 });

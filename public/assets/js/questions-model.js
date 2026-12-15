@@ -193,8 +193,8 @@ const AI_WORK_NAME = { prover: 'Native prover', derive: 'Proof search', ask: 'Qu
 
 /**
  * The AI work on a question (QuestionController::aiWork), as its page shows it above the strategies: what runs and on which client,
- * or what waits and for whom, and what the page will show once it has worked. A Danus proof search shares its state as a strategy
- * only after its first round, so meanwhile the question would look untouched.
+ * or what waits and for whom, and what the page will show once it has worked. A proof search shares its state as a strategy only
+ * after its first lead round, so meanwhile the question would look untouched.
  */
 export function aiWorkRows(work, strategies = [], projectWide = false) {
   // A proof search started from the client app runs the native prover: its request says where it stands, and its campaign is not listed
@@ -223,12 +223,10 @@ export function aiWorkRows(work, strategies = [], projectWide = false) {
         text: w.progress?.reason ? '' : w.status === 'failed' ? (w.error || 'It stopped on an error.') : (w.summary || ''), progress: w.progress, status: w.status };
     }
     if (w.status === 'running') {
-      const danus = w.kind === 'derive' && /\(danus\)/i.test(w.client || '');
       const prover = w.kind === 'derive' && /\(prover\)/i.test(w.client || '');
       const text = w.kind !== 'derive' ? 'Its result appears on the AI page when it is done.'
         : projectWide ? (prover ? 'The lead’s plan appears under Project-wide strategies after its first successful lead round.' : '')
         : prover ? 'Its strategy, Proof search with the native prover, is revised below after each lead round. The facts its verifier accepts are added as they come, and linked to this question when it stops.'
-        : danus ? 'Its strategy appears below after its first round, once its agents write where the search stands, and is revised as the search goes. The facts it proves are linked to this question when it stops.'
           : 'The facts it proves are linked to this question when it stops.';
       const state = runProgress(w.progress);
       const head = !state || state.state === 'running' ? `${name} running` : state.label === 'Not heard from' ? `${name} not heard from` : state.state === 'waiting' ? `${name} on hold` : `${name} ${state.label.toLowerCase()}`;

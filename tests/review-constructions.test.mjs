@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import { after, before, test } from 'node:test';
-import { startApp } from './harness.mjs';
+import { startApp, legacyDanus } from './harness.mjs';
 
 let app; let ann; let key; let pid; let id;
 before(async () => {
@@ -17,13 +17,13 @@ before(async () => {
   pid = (await app.call(ann, 'POST', '/api/projects', { title: 'Constructions', question_html: '<p>Q</p>' })).data.id;
   // As the prover sends them: Danus ids, and references written @{fact:<Danus id>}.
   const N = 'aaaaaaaaaaaaaaa1', B = 'aaaaaaaaaaaaaaa2', P = 'aaaaaaaaaaaaaaa3', U = 'aaaaaaaaaaaaaaa4';
-  const r = await app.call(key, 'POST', `/api/projects/${pid}/facts/batch`, { format: 'danus', ai_model: 'claude-fable-5-2', facts: [
+  const r = await app.call(key, 'POST', `/api/projects/${pid}/facts/batch`, { ai_model: 'claude-fable-5-2', facts: legacyDanus([
     { fact_id: N, statement: '(named) Some colouring $f$ forces the double jump.', proof: 'Let $f(U)=\\sum q(u)\\bmod 2$, with $q$ the function built here.' },
     { fact_id: B, statement: '(built) A colouring with property P exists.', proof: 'Take $\\chi=2f+F$ where $F$ counts gaps.' },
     { fact_id: P, statement: '(plain) Every set is finite or infinite.', proof: 'Excluded middle.' },
     { fact_id: U, statement: `(uses) The colouring $f$ of fact @{fact:${N}} has a solution of low degree.`, proof: `By the construction in the proof of fact @{fact:${B}}, and by fact @{fact:${P}}; by a theorem of Cholak, Jockusch and Slaman.`,
       predecessors: [N, B, P], external_refs: [{ key: 'CJS01', authors: ['Cholak', 'Jockusch', 'Slaman'], title: 'On the strength of Ramsey\'s theorem for pairs', year: 2001, cited_for: 'Theorem 12.1' }] },
-  ] });
+  ]) });
   id = Object.fromEntries(r.data.created.map((x, i) => [['named', 'built', 'plain', 'uses'][i], x.id]));
 });
 after(() => app?.stop());

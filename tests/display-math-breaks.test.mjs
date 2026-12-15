@@ -6,7 +6,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { after, before, test } from 'node:test';
-import { startApp } from './harness.mjs';
+import { startApp, legacyDanus } from './harness.mjs';
 
 let app; let key; let ann; let pid;
 const A = '449240a6fa714e5c', B = '0b6c7e2d9a1f3e55';
@@ -31,13 +31,13 @@ const unbroken = (html) => {
 };
 
 test('a display written over several lines stays one formula, and @{fact:<Danus id>} becomes a link', async () => {
-  const first = await app.call(key, 'POST', `/api/projects/${pid}/facts/batch`, { format: 'danus', ai_model: 'gpt-6.2-sol', facts: [
-    { fact_id: A, statement: 'Countable normalization holds.', proof: 'P.' }] });
+  const first = await app.call(key, 'POST', `/api/projects/${pid}/facts/batch`, { ai_model: 'gpt-6.2-sol', facts: legacyDanus([
+    { fact_id: A, statement: 'Countable normalization holds.', proof: 'P.' }]) });
   assert.equal(first.status, 201, JSON.stringify(first.data));
   const a = first.data.created[0].id;
-  const r = await app.call(key, 'POST', `/api/projects/${pid}/facts/batch`, { format: 'danus', ai_model: 'gpt-6.2-sol', facts: [
+  const r = await app.call(key, 'POST', `/api/projects/${pid}/facts/batch`, { ai_model: 'gpt-6.2-sol', facts: legacyDanus([
     { fact_id: B, statement: 'Put\n\\[\nc_K(n)=\\min\\{s:x<n\\},\\quad\nn^*(s)=0.\n\\]\nThen\n\n\\[\n\nT(D)=|D|\n\n\\]\n\nand $$a\nb$$ hold.',
-      proof: `By the construction of fact @{fact:${A}} and of @{fact:danus:${A}}.`, predecessors: [A] }] });
+      proof: `By the construction of fact @{fact:${A}} and of @{fact:danus:${A}}.`, predecessors: [A] }]) });
   assert.equal(r.status, 201, JSON.stringify(r.data));
   const f = (await app.call(ann, 'GET', `/api/facts/${r.data.created[0].id}`)).data;
   unbroken(f.statement_html);

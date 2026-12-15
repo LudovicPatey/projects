@@ -8,7 +8,7 @@ import { after, before, test } from 'node:test';
 import { deployFiles } from '../scripts/lib/deploy.mjs';
 import { hasChanges, remoteCommand } from '../scripts/lib/migrate-remote.mjs';
 import { parseExternalRefs } from '../public/assets/js/fact-format.js';
-import { startApp } from './harness.mjs';
+import { startApp, legacyDanus } from './harness.mjs';
 
 const ANN = '0000-0002-1825-0097';
 const CUT = ['{"key": "AS-LLL"', 'authors": ["Alon', '"Spencer"]', 'title": "The Probabilistic Method', '"year": 2016', '"cited_for": "Lovász Local Lemma', 'general case (Lemma 5.1.1)"}', '{"key": "CarlsonRM"', "title\": \"The reverse mathematics of Carlson's theorem", 'arxiv": "2208.03152', '"cited_for": "Definition 3.4', 'the half-match terminology"}'];
@@ -21,7 +21,7 @@ const php = (...args) => spawnSync('php', ['bin/migrate-facts.php', ...args], { 
 const hex = () => { n += 1; return String(n).padStart(16, 'a'); };
 const danus = async (over = {}) => {
   const fact_id = hex();
-  const r = await app.call(key, 'POST', `/api/projects/${pid}/facts/batch`, { format: 'danus', ai_model: 'claude-opus-5-5', facts: [{ fact_id, statement: `${STATEMENT} (Case ${n}.)`, title: STATEMENT.slice(0, 90), proof: 'A complete proof of (a).', external_refs: CUT, ...over }] });
+  const r = await app.call(key, 'POST', `/api/projects/${pid}/facts/batch`, { ai_model: 'claude-opus-5-5', facts: legacyDanus([{ fact_id, statement: `${STATEMENT} (Case ${n}.)`, title: STATEMENT.slice(0, 90), proof: 'A complete proof of (a).', external_refs: CUT, ...over }]) });
   assert.equal(r.status, 201, JSON.stringify(r.data));
   return r.data.created[0].id;
 };
@@ -167,36 +167,13 @@ esac
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
-// Regression (live, 2 December 2026): titles were the first 90 characters of the statement, cut inside a word ("…for every number
-// of colour"); statements named facts by Danus ids ("fact 40bf7c1178ed97bb") instead of linking them; and a fact Danus proved again
-// under a new id, with the very same statement, became a second copy (1837, 1839, 1840, 1842 would have come back).
-test('a Danus import takes its title from Danus\'s summary, links the facts it names, and recognises a fact the project has', async () => {
-  const S1 = '(Convergent colourings satisfy the uniform bound with one jump, for every number of colours.) Let $D\\subseteq\\mathbb N$ and let $f$ be convergent.';
-  const first = await app.call(key, 'POST', `/api/projects/${pid}/facts/batch`, { format: 'danus', ai_model: 'claude-fable-5-2', facts: [{ fact_id: '4ffa63fe9717c8d5', statement: S1, proof: 'P.' }] });
-  assert.equal(first.status, 201, JSON.stringify(first.data));
-  const a = first.data.created[0].id;
-  assert.equal((await get(a)).title, 'Convergent colourings satisfy the uniform bound with one jump, for every number of colours');
-  const again = await app.call(key, 'POST', `/api/projects/${pid}/facts/batch`, { format: 'danus', ai_model: 'claude-fable-5-2', facts: [
-    { fact_id: '6af28d2ac48c058d', statement: `${S1}\n`, proof: 'Another wording of the proof.' },
-    { fact_id: '88a6717de1615792', statement: '(A consequence of convergence, by fact 6af28d2ac48c058d.) Every convergent colouring is fine.', proof: 'By fact 4ffa63fe9717c8d5 and fact 6af28d2ac48c058d.', predecessors: ['6af28d2ac48c058d'] },
-  ] });
-  assert.equal(again.status, 201, JSON.stringify(again.data));
-  assert.deepEqual(again.data.skipped, [{ ref: '6af28d2ac48c058d', id: a, reason: 'same_statement' }], 'the copy is the fact the project has');
-  const b = await get(again.data.created[0].id);
-  assert.match(b.statement_html, new RegExp(`by fact <span class="mention" data-type="fact" data-id="${a}"`)); assert.doesNotMatch(b.statement_text, /6af28d2ac48c058d/);
-  assert.equal(b.proof_text, 'By fact @{fact:danus:4ffa63fe9717c8d5} and fact @{fact:danus:4ffa63fe9717c8d5}.', 'both name the fact the project has'); assert.deepEqual(b.deps.map((d) => d.id ?? d), [a]);
-  // A later batch, as an older client sends it, may depend on the copy's id, or send the copy again: both name the fact.
-  const later = await app.call(key, 'POST', `/api/projects/${pid}/facts/batch`, { format: 'danus', ai_model: 'claude-fable-5-2', facts: [
-    { fact_id: '6af28d2ac48c058d', statement: S1, proof: 'Sent again.' },
-    { fact_id: '9a8732bd1450a48e', statement: '(Built on the copy.) Convergent colourings of three colours are fine.', proof: 'Use it.', predecessors: ['6af28d2ac48c058d'] },
-  ] });
-  assert.equal(later.status, 201, JSON.stringify(later.data));
-  assert.deepEqual(later.data.skipped, [{ ref: '6af28d2ac48c058d', id: a }]);
-  assert.deepEqual((await get(later.data.created[0].id)).deps.map((d) => d.id ?? d), [a]);
-  // A fact a review found wanting is not taken for the new one: a new proof of it may be what Danus brings.
-  await app.call(ann, 'POST', `/api/facts/${a}/reviews`, { verdict: 'gap', body_text: 'Step 2 is missing.' });
-  const third = await app.call(key, 'POST', `/api/projects/${pid}/facts/batch`, { format: 'danus', ai_model: 'claude-fable-5-2', facts: [{ fact_id: '1111222233334444', statement: S1, proof: 'A complete proof.' }] });
-  assert.equal(third.data.created.length, 1);
+// The batch format "danus" served only `oq.py danus push` and the Danus runs of earlier clients, removed on 15 December 2026.
+test('the batch format of the removed Danus engine is refused, and nothing is saved', async () => {
+  const before = (await app.call(ann, 'GET', `/api/projects/${pid}/facts`)).data.facts.length;
+  const r = await app.call(key, 'POST', `/api/projects/${pid}/facts/batch`, { format: 'danus', ai_model: 'claude-fable-5-2', facts: [{ fact_id: '4ffa63fe9717c8d5', statement: 'S.', proof: 'P.' }] });
+  assert.equal(r.status, 422); assert.match(r.data.error, /format must be native/);
+  assert.equal((await app.call(ann, 'GET', `/api/projects/${pid}/facts`)).data.facts.length, before);
+  assert.equal((await app.call(key, 'GET', '/api/fact-format')).data.danus_fields, undefined);
 });
 
 // Regression (live, 2 December 2026): a proof search sends again the facts of earlier runs, and the platform skips those it has. One
@@ -204,16 +181,16 @@ test('a Danus import takes its title from Danus\'s summary, links the facts it n
 // the whole batch with it: the run's new facts could not be sent.
 test('a Danus fact sent again after it was merged into another names the fact it was merged into', async () => {
   const S2 = '(Gap sums modulo 2.) Every gap-sum colouring has a full-match computable in the jump.';
-  const r = await app.call(key, 'POST', `/api/projects/${pid}/facts/batch`, { format: 'danus', ai_model: 'claude-fable-5-2', facts: [
-    { fact_id: 'd885987a700dd53d', statement: S2, proof: 'P.' }, { fact_id: '96bbf88e81d3e245', statement: `${S2} Moreover it is sharp.`, proof: 'Q.' }] });
+  const r = await app.call(key, 'POST', `/api/projects/${pid}/facts/batch`, { ai_model: 'claude-fable-5-2', facts: legacyDanus([
+    { fact_id: 'd885987a700dd53d', statement: S2, proof: 'P.' }, { fact_id: '96bbf88e81d3e245', statement: `${S2} Moreover it is sharp.`, proof: 'Q.' }]) });
   const [copy, kept] = r.data.created.map((x) => x.id);
   const c = await app.call(key, 'POST', `/api/projects/${pid}/consolidation`, { ai_model: 'claude-opus-5-5', suggestions: [{ kind: 'same', fact: String(kept), other_fact: String(copy), confidence: 'low', reason: 'The same result.' }] });
   const sid = c.data.created[0].id ?? c.data.created[0];
   assert.ok((await app.call(ann, 'POST', `/api/fact-suggestions/${sid}/accept`, {})).status < 300);
   assert.equal((await get(copy)).id, kept, 'merged');
-  const again = await app.call(key, 'POST', `/api/projects/${pid}/facts/batch`, { format: 'danus', ai_model: 'claude-fable-5-2', facts: [
+  const again = await app.call(key, 'POST', `/api/projects/${pid}/facts/batch`, { ai_model: 'claude-fable-5-2', facts: legacyDanus([
     { fact_id: 'd885987a700dd53d', statement: S2, proof: 'P.' },
-    { fact_id: '5555666677778888', statement: '(A new result.) Every gap-sum colouring of three colours is fine.', proof: 'By it.', predecessors: ['d885987a700dd53d'] }] });
+    { fact_id: '5555666677778888', statement: '(A new result.) Every gap-sum colouring of three colours is fine.', proof: 'By it.', predecessors: ['d885987a700dd53d'] }]) });
   assert.equal(again.status, 201, JSON.stringify(again.data));
   assert.deepEqual(again.data.skipped, [{ ref: 'd885987a700dd53d', id: kept }]);
   assert.deepEqual((await get(again.data.created[0].id)).deps.map((d) => d.id ?? d), [kept]);
@@ -222,7 +199,7 @@ test('a Danus fact sent again after it was merged into another names the fact it
 // Regression (live, 2 December 2026): the proof search's strategy on question 10 named facts by Danus ids ("fact 5e26e9d86ff95a8d",
 // which is 1905), which mean nothing to a reader.
 test('a strategy an AI writes links the facts it names by Danus id', async () => {
-  const f = await app.call(key, 'POST', `/api/projects/${pid}/facts/batch`, { format: 'danus', ai_model: 'claude-fable-5-2', facts: [{ fact_id: '5e26e9d86ff95a8d', statement: '(Client forcing.) Reservoirs have extensions.', proof: 'P.' }] });
+  const f = await app.call(key, 'POST', `/api/projects/${pid}/facts/batch`, { ai_model: 'claude-fable-5-2', facts: legacyDanus([{ fact_id: '5e26e9d86ff95a8d', statement: '(Client forcing.) Reservoirs have extensions.', proof: 'P.' }]) });
   const id = f.data.created[0].id;
   const q = (await app.call(ann, 'POST', `/api/projects/${pid}/questions`, { title: 'Q?' })).data.id;
   const s = await app.call(key, 'POST', `/api/questions/${q}/strategies`, { title: 'Proof search with Danus', body_text: 'VERIFIED BASE: fact 5e26e9d86ff95a8d. Unknown: fact 0123456789abcdef.', status: 'active', ai_model: 'claude-fable-5-2' });

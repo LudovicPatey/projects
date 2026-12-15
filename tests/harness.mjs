@@ -73,3 +73,16 @@ def _dumps_checked(obj, *args, **kwargs):
     return _dumps(obj, *args, **kwargs)
 _json.dumps = _dumps_checked
 `;
+
+/**
+ * Facts as Danus, an earlier prover, sent them through the removed batch format "danus" (until 15 December 2026), written with the
+ * native format so that tests can make the data older clients left: `tool: "danus"`, the Danus id as `external_id`, a `danus:` label.
+ */
+export function legacyDanus(facts) {
+  return facts.map((f) => ({
+    ref: f.fact_id, external_id: f.fact_id, label: f.label || `danus:${f.fact_id.slice(0, 16)}`, tool: 'danus', method: 'deduced',
+    kind: f.kind || 'lemma', labels: f.labels || ['conclusion'], title: f.title || `Danus fact ${f.fact_id}`,
+    statement_text: f.statement, proof_text: f.proof || '', intuition_text: f.intuition || '', depends_on: f.predecessors || [],
+    glossary: f.glossary_introduces ?? null, external_refs: f.external_refs ?? null,
+  }));
+}

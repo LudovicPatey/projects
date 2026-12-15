@@ -5,7 +5,7 @@ import { test } from 'node:test';
 
 const source = fs.readFileSync('client/oq.py', 'utf8');
 const KINDS = JSON.parse(source.match(/^KINDS = (\[.*\])$/m)[1]);
-const handler = source.match(/if\(t\.dataset\.k\)\{(draft\.kinds=.*?)\}if\('danus'/)[1];
+const handler = source.match(/if\(t\.dataset\.k\)\{(draft\.kinds=.*?)\}if\(t\.dataset\.r&&R\)/)[1];
 const toggle = (checked, changed) => {
   const boxes = KINDS.map((k) => ({ checked: k === changed ? !checked.includes(k) : checked.includes(k), dataset: { k }, blur() {} }));
   const draft = { kinds: [...checked] };

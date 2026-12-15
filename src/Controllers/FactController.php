@@ -27,7 +27,7 @@ final class FactController
     private const NO_PROOF_KINDS = ['definition', 'conjecture', 'remark'];
     private const MAX_BATCH = 500;
     private const MAX_TRACE = 300;
-    /** The vocabulary of Danus memory entries. */
+    /** The labels of a fact (the vocabulary of the memory entries of Danus, an earlier prover). */
     private const LABELS = ['conclusion', 'example', 'counterexample', 'proof_attempt', 'plan', 'dead_end',
         'direction', 'obstacle', 'master_guidance', 'verification', 'elaboration'];
     /** Entries that record a judgment or a research step rather than a claim to prove. */
@@ -647,7 +647,7 @@ final class FactController
 
     /**
      * Imports many facts at once, all or nothing, in dependency order. `depends_on` may use
-     * the `ref` of another item. With "format": "danus" items use the Danus fields.
+     * the `ref` of another item. The "danus" format of the removed proof engine is refused (15 December 2026).
      * Re-importing is safe: an external_id already present is skipped.
      */
     public static function batch(Request $r): never
@@ -659,12 +659,12 @@ final class FactController
         if (!is_array($items) || !$items || !array_is_list($items)) throw new HttpError(422, 'facts must be a non-empty list.');
         if (count($items) > self::MAX_BATCH) throw new HttpError(413, 'At most ' . self::MAX_BATCH . ' facts per batch.');
         $format = $r->str('format') ?: 'native';
-        if (!in_array($format, ['native', 'danus'], true)) throw new HttpError(422, 'format must be native or danus.');
+        if ($format !== 'native') throw new HttpError(422, 'format must be native.');
 
         $norm = [];
         foreach ($items as $i => $raw) {
             if (!is_array($raw)) throw new HttpError(422, "Item $i is not an object.");
-            $it = $format === 'danus' ? self::fromDanus($raw) : $raw;
+            $it = $raw;
             $it['ai_model'] = self::s($it, 'ai_model') ?: $r->str('ai_model');
             $it['tool'] = self::s($it, 'tool') ?: $r->str('tool');
             if (!array_key_exists('publish_private', $it)) $it['publish_private'] = (bool)$r->input('publish_private');
@@ -674,7 +674,7 @@ final class FactController
         $order = self::order($norm);
 
         $dry = (bool)$r->input('dry_run');
-        $refs = []; $created = []; $skipped = []; $errors = []; $known = null;
+        $refs = []; $created = []; $skipped = []; $errors = [];
         $pdo = Db::pdo();
         $pdo->beginTransaction();
         try {
@@ -686,17 +686,6 @@ final class FactController
                 if ($old) { $refs[$it['ref']] = (int)$old; $skipped[] = ['ref' => $it['ref'], 'id' => (int)$old]; continue; }
                 try {
                     $it = self::batchNames($it, $refs);
-                    if ($format === 'danus') {
-                        $it = self::danusNames($pid, $it, $refs);
-                        // Danus proves again, under a new id, a fact it had to set aside: the project has it already.
-                        $same = self::sameStatement($pid, $it, $known);
-                        if ($same) {
-                            $refs[$it['ref']] = $same; $skipped[] = ['ref' => $it['ref'], 'id' => $same, 'reason' => 'same_statement'];
-                            $alias = mb_substr(self::s($it, 'external_id'), 0, 64);
-                            if ($alias !== '') Db::run('INSERT INTO fact_external_aliases (project_id, external_id, fact_id, created_at) VALUES (?, ?, ?, ?)', [$pid, $alias, $same, Db::now()]);
-                            continue;
-                        }
-                    }
                     $id = self::ingest($pid, $it, $refs);
                     $refs[$it['ref']] = $id;
                     $created[] = ['ref' => $it['ref'], 'id' => $id, 'label' => Db::value('SELECT label FROM facts WHERE id = ?', [$id])];
@@ -729,7 +718,7 @@ final class FactController
                 'method' => 'required: "extracted" (the result is in a source) or "deduced" (new)',
                 'ai_model' => 'required: exact model that wrote this entry',
                 'generation_seconds' => 'optional: time actually measured to generate this item. Leave it out rather than estimate it',
-                'tool' => 'optional, e.g. "danus"',
+                'tool' => 'optional, e.g. "prover"',
                 'label' => 'optional, letters, digits, _ : . - (automatic if empty)',
                 'statement_text' => 'required, self-contained, LaTeX with $...$',
                 'proof_text' => 'required for deduced facts, except kinds ' . implode(', ', self::NO_PROOF_KINDS) . ' and labels ' . implode(', ', self::NO_PROOF_LABELS) . '. For extracted facts, give it only if the source does',
@@ -739,12 +728,11 @@ final class FactController
                 'publish_private' => 'must be true to cite a private conversation. Ask the user first: every project member will see the fact',
                 'glossary' => 'optional {symbol: definition}',
                 'external_refs' => 'optional list of references',
-                'external_id' => 'optional stable id (Danus fact_id): makes imports idempotent',
+                'external_id' => 'optional stable id: makes imports idempotent',
             ],
             'origin' => 'Set by the server: "human" if the statement is extracted only from human sources, otherwise "ai".',
             'proof_origin' => 'Set by the server: "human" if a human source contains the proof, "ai" if the proof was written by AI, "mixed", or "none".',
-            'batch' => 'POST /api/projects/{pid}/facts/batch {facts: [...], ai_model, dry_run?, format?: "native"|"danus"}',
-            'danus_fields' => ['labels', 'fact_id', 'predecessors', 'statement', 'proof', 'intuition', 'glossary_introduces', 'external_refs'],
+            'batch' => 'POST /api/projects/{pid}/facts/batch {facts: [...], ai_model, dry_run?}',
         ];
     }
 
@@ -1502,22 +1490,6 @@ final class FactController
         return is_scalar($v) ? trim((string)$v) : '';
     }
 
-    private static function fromDanus(array $f): array
-    {
-        $statement = trim((string)($f['statement'] ?? ''));
-        $id = self::s($f, 'fact_id');
-        if (!preg_match('/^[0-9a-f]{8,64}$/', $id)) throw new HttpError(422, 'A Danus fact needs a hexadecimal fact_id.');
-        $title = self::s($f, 'title') ?: \App\FactMigration::titleFor($statement);
-        return [
-            'ref' => $id, 'external_id' => $id, 'title' => $title, 'kind' => self::s($f, 'kind') ?: 'lemma',
-            'labels' => $f['labels'] ?? ['conclusion'],
-            'label' => self::s($f, 'label') ?: 'danus:' . substr($id, 0, 16), 'method' => 'deduced', 'tool' => 'danus',
-            'statement_text' => $statement, 'proof_text' => (string)($f['proof'] ?? ''), 'intuition_text' => (string)($f['intuition'] ?? ''),
-            'depends_on' => $f['predecessors'] ?? [], 'glossary' => $f['glossary_introduces'] ?? null, 'external_refs' => $f['external_refs'] ?? null,
-            'ai_model' => self::s($f, 'ai_model'), 'generation_seconds' => $f['generation_seconds'] ?? null,
-        ];
-    }
-
     /** Topological order of a batch, so that a fact is created after what it depends on. */
     private static function order(array $items): array
     {
@@ -1639,25 +1611,6 @@ final class FactController
         return $n;
     }
 
-    private static function danusNames(int $pid, array $it, array $refs): array
-    {
-        $named = [];
-        foreach (['statement_text', 'proof_text', 'intuition_text'] as $k) {
-            if (!is_string($it[$k] ?? null) || $it[$k] === '') continue;
-            $it[$k] = preg_replace_callback('/(?<![0-9A-Za-z{:@\/-])([0-9a-f]{16})(?![0-9A-Za-z}])/', function ($m) use ($pid, $refs, $k, &$named) {
-                $id = $refs[$m[1]] ?? null;
-                if (!$id) {
-                    $id = self::byExternal($pid, $m[1], true);
-                }
-                if (!$id) return $m[0];
-                if ($k === 'proof_text') $named[] = (string)$id;
-                return '@{fact:' . $id . '}';
-            }, $it[$k]) ?? $it[$k];
-        }
-        if ($named) $it['depends_on'] = array_values(array_unique(array_merge(array_map('strval', (array)($it['depends_on'] ?? [])), $named)));
-        return $it;
-    }
-
     /**
      * The fact an external id (a Danus fact_id) names: the fact with that id, or the one the platform recognised it as. With `$merged`,
      * a fact merged into another names the one it was merged into.
@@ -1679,27 +1632,6 @@ final class FactController
         }
         $alias = Db::value('SELECT a.fact_id FROM fact_external_aliases a JOIN facts f ON f.id = a.fact_id AND f.deleted_at IS NULL WHERE a.project_id = ? AND a.external_id = ?', [$pid, $ext]);
         return $alias ? (int)$alias : null;
-    }
-
-    /**
-     * A current fact of the project with this very statement, that no review found wanting: the same result, so the batch names it
-     * instead of adding a copy. `$known` caches the project's statements for the rest of the batch.
-     */
-    private static function sameStatement(int $pid, array $it, ?array &$known): ?int
-    {
-        $text = is_string($it['statement_text'] ?? null) ? trim($it['statement_text']) : '';
-        if ($text === '') return null;
-        $key = fn(string $html) => preg_replace('/\s+/u', ' ', trim($html)) ?? $html;
-        if ($known === null) {
-            $known = [];
-            foreach (Db::all("SELECT f.id, r.statement_html FROM facts f JOIN fact_revisions r ON r.fact_id = f.id AND r.revision_no = f.current_revision
-                              WHERE f.project_id = ? AND f.deleted_at IS NULL AND f.retracted_at IS NULL
-                                AND NOT EXISTS (SELECT 1 FROM fact_reviews v WHERE v.fact_id = f.id AND v.revision_no = f.current_revision AND v.verdict <> 'correct')
-                              ORDER BY f.id", [$pid]) as $f) {
-                $known[$key((string)$f['statement_html'])] ??= (int)$f['id'];
-            }
-        }
-        return $known[$key(Sanitizer::clean(Sanitizer::textToHtml($text, $pid))['html'])] ?? null;
     }
 
     /** A fact the platform writes for an AI, as an AI client's batch would: a counterexample two AIs agreed on. */
@@ -1745,7 +1677,7 @@ final class FactController
         return $id;
     }
 
-    /** At least one Danus label. A fact of kind counterexample always carries that label. */
+    /** At least one label. A fact of kind counterexample always carries that label. */
     private static function labels(mixed $v, string $kind): array
     {
         if (!is_array($v) || !$v) throw new HttpError(422, 'labels is required: one or more of ' . implode(', ', self::LABELS) . '.');

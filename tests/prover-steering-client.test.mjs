@@ -129,7 +129,8 @@ box.campaign = {"guidance": {"summary": summary}, "goal": None, "instructions": 
 plain = [f["id"] for f in box.closest(30)]
 box.campaign["instructions"] = [{"status": "waiting", "text": "Read fact 2768 before planning."}]
 print(json.dumps([plain, [f["id"] for f in box.closest(30)]]))`);
-  assert.ok(plain.slice(0, 4).includes(2768), `the question's own closest fact stays near the top: ${plain.slice(0, 6)}`);
+  // The summary names fact ids here (its numbers): those take at most a third of the places first, then the question's own come.
+  assert.ok(plain.slice(0, 10 + 4).includes(2768), `the question's own closest fact stays near the top: ${plain.slice(0, 16)}`);
   assert.ok(plain.some((id) => id >= 100), 'the summary still contributes');
   assert.equal(told[0], 2768, 'a fact an instruction names comes first');
 });
@@ -152,4 +153,17 @@ print(json.dumps([api.posts, fresh.posts, said]))`);
   assert.deepEqual(posts, [['/api/prover/runs/2757/chat', { kind: 'instruction', text: 'Read fact 2768 before planning' }]], 'one instruction, not two');
   assert.deepEqual(fresh, [], 'a new search has them as its goal already');
   assert.match(said[0], /went to the lead/);
+});
+
+// Audit of 15 December 2026: the plan's lane rested on fact 11663, which was not among the lead's 80 starting facts. The facts the
+// current plan names now follow those the instructions name, in the plan's order.
+test('the facts the current plan builds on are among the starting facts, in the plan\'s order', () => {
+  const ids = python(`${FAKE}
+box = oq.ProverToolbox.__new__(oq.ProverToolbox)
+box.facts = {f["id"]: f for f in FACTS}
+box.question = "Is there a computable instance whose solutions compute a DNC function relative to the third jump?"
+box.campaign = {"goal": None, "instructions": [], "guidance": {"summary": "Fact 549 goes most of the last jump; 120 helps.", "guidance": "", "lanes": [{"title": "YES", "task": "Use 549 and 2019."}]}}
+print(json.dumps([f["id"] for f in box.closest(30)]))`);
+  assert.deepEqual(ids.slice(0, 2), [549, 120], 'the plan\'s facts first, in its order; 2019 is not a fact and is skipped');
+  assert.ok(ids.includes(2768), 'the question still brings its own closest facts');
 });

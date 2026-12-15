@@ -441,7 +441,7 @@ The base URL is in $OQ_URL and my API key is in $OQ_KEY. Send it as "Authorizati
 2. Read the sources: GET /api/files/{id}, GET /api/bib/{id}/pdf, GET /api/conversations/{id}, GET /api/comments?type=...&id=...
 3. Propose facts, then submit them with POST /api/projects/{id}/facts/batch, using "dry_run": true first.
    - Extracted from a paper or a discussion: "method": "extracted", with sources giving the page, an exact quote, and "covers" (statement, proof or both). Do not improve or complete the result. If you write a proof the source does not contain, it is recorded as an AI proof. For an uploaded file, add "authors" if the paper names them.
-   - New results, for example from Danus: "method": "deduced", with a proof.
+   - New results: "method": "deduced", with a proof.
    - Give each fact one or more "labels": conclusion, example, counterexample, proof_attempt, plan, dead_end, direction, obstacle, master_guidance, verification, elaboration.
 4. Always send "ai_model" with your exact model. Send "generation_seconds" per item only if you actually measured it. Never estimate it. Declare every dependency. Search existing facts first to avoid duplicates.
 5. A fact is visible to every project member. Before citing a private conversation, ask me, then send "publish_private": true.

@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { after, before, test } from 'node:test';
-import { startApp } from './harness.mjs';
+import { startApp, legacyDanus } from './harness.mjs';
 
 let app; let key; let pid;
 const A = 'e83b8ff950094ccf', B = '4ffa63fe9717c8d5', C = '9a8732bd1450a48e', COPY = '3a00d14eda525f64', LOST = '265e932d856f5cfb';
@@ -31,10 +31,10 @@ test('plain Danus ids of older facts become links: the fact named, or the one de
     native('Low basis', 'Every infinite computable binary tree has a low path.')] });
   assert.equal(plat.status, 201, JSON.stringify(plat.data));
   const [cond, tree, low] = plat.data.created.map((x) => x.id);
-  const d = await app.call(key, 'POST', `/api/projects/${pid}/facts/batch`, { format: 'danus', ai_model: 'claude-fable-5-2', facts: [
+  const d = await app.call(key, 'POST', `/api/projects/${pid}/facts/batch`, { ai_model: 'claude-fable-5-2', facts: legacyDanus([
     { fact_id: A, statement: 'Towsner sequences exist with $D$-computable levels.', proof: 'Q.' },
     { fact_id: B, statement: 'A far-additive colouring is convergent.', proof: 'R.', predecessors: [String(cond)] },
-    { fact_id: C, statement: 'Every Towsner sequence has a low path through its tree.', proof: 'S.', predecessors: [A, String(tree), String(low)] }] });
+    { fact_id: C, statement: 'Every Towsner sequence has a low path through its tree.', proof: 'S.', predecessors: [A, String(tree), String(low)] }]) });
   assert.equal(d.status, 201, JSON.stringify(d.data));
   const id = Object.fromEntries(d.data.created.map((x) => [x.external_id ?? x.ref, x.id]));
   // As stored before the links: plain ids.

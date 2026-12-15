@@ -77,20 +77,6 @@ test('references never produce an unsafe link, and unreadable ones stay visible'
   assert.deepEqual(parseExternalRefs(null), []);
 });
 
-test('the client reads Danus references as JSON, commas included', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'oq-refs-')); const f = path.join(dir, 'abcdabcdabcdabcd.md');
-  try {
-    const refs = [{ key: 'K', authors: ['Alon', 'Spencer'], title: 'A, B', cited_for: 'Lemma 2.1, statement' }];
-    fs.writeFileSync(f, `---\nfact_id: abcdabcdabcdabcd\npredecessors: [1111111111111111, 2222222222222222]\nglossary_introduces: {}\nexternal_refs: ${JSON.stringify(refs)}\n---\n\n## statement\nS\n\n## proof\nP\n`);
-    const out = execFileSync('python3', ['-c', `
-import importlib.util, json, pathlib, sys
-spec = importlib.util.spec_from_file_location("oq", sys.argv[1]); oq = importlib.util.module_from_spec(spec); spec.loader.exec_module(oq)
-r = oq.parse_danus(pathlib.Path(sys.argv[2])); print(json.dumps([r["external_refs"], r["predecessors"]]))
-`, path.resolve('client/oq.py'), f], { env: { ...process.env, OQ_CONFIG_DIR: path.join(dir, 'c') }, encoding: 'utf8' });
-    assert.deepEqual(JSON.parse(out), [refs, ['1111111111111111', '2222222222222222']]);
-  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
-});
-
 const open = (h) => (h.match(/<section\b/g) || []).length; const shut = (h) => (h.match(/<\/section>/g) || []).length;
 const envs = (h) => [...h.matchAll(/data-env="(\w+)" data-title="([^"]*)"/g)].map((m) => `${m[1]}:${m[2]}`);
 
