@@ -62,10 +62,16 @@ final class FactRefs
         $ids = array_values(array_unique(array_merge($deps, $same)));
         if (!$ids) return $batch;
         [$in, $p] = Db::in($ids);
+        // The first five quotes of each candidate's current sources, read together: one query per candidate made a page of the
+        // audit export ask 5,000 queries.
+        $quotes = [];
+        foreach (Db::all("SELECT s.fact_id, s.quote FROM fact_sources s JOIN facts f ON f.id = s.fact_id AND s.revision_no = f.current_revision
+                          WHERE s.fact_id IN $in AND s.covers <> 'context' ORDER BY s.fact_id, s.id", $p) as $q) {
+            if (count($quotes[(int)$q['fact_id']] ?? []) < 5) $quotes[(int)$q['fact_id']][] = $q['quote'];
+        }
         $facts = [];
-        foreach (Db::all("SELECT id, kind, title, external_id, current_revision FROM facts WHERE id IN $in AND project_id = ? AND deleted_at IS NULL AND retracted_at IS NULL", array_merge($p, [$pid])) as $f) {
-            $quotes = array_column(Db::all("SELECT quote FROM fact_sources WHERE fact_id = ? AND revision_no = ? AND covers <> 'context' LIMIT 5", [$f['id'], $f['current_revision']]), 'quote');
-            $facts[(int)$f['id']] = ['kind' => $f['kind'], 'numbers' => self::numbers($f['external_id'], (string)$f['title'], $quotes)];
+        foreach (Db::all("SELECT id, kind, title, external_id FROM facts WHERE id IN $in AND project_id = ? AND deleted_at IS NULL AND retracted_at IS NULL", array_merge($p, [$pid])) as $f) {
+            $facts[(int)$f['id']] = ['kind' => $f['kind'], 'numbers' => self::numbers($f['external_id'], (string)$f['title'], $quotes[(int)$f['id']] ?? [])];
         }
         $out = [];
         foreach ($names as [$name, $kind, $number]) {

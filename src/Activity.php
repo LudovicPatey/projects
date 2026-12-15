@@ -12,12 +12,15 @@ final class Activity
 {
     public const TYPES = ['conversation', 'fact', 'document', 'bib', 'question', 'oquestion', 'strategy', 'member'];
 
-    /** Work done by a user's AI client stays "new" for that user: they have not read it yet. */
+    /**
+     * Work done by a user's AI client stays "new" for that user: they have not read it yet. Work done with nobody signed in, such as
+     * the schema upgrade's catch-up steps (it runs before the session starts), has no actor either.
+     */
     public static function touch(int $pid, string $type, int $id, string $kind, ?int $ref = null): void
     {
         Db::insert('activity', [
             'project_id' => $pid, 'item_type' => $type, 'item_id' => $id,
-            'actor_id' => Auth::isClient() ? null : Auth::id(), 'kind' => $kind, 'ref_id' => $ref, 'created_at' => Db::now(),
+            'actor_id' => Auth::isClient() ? null : Auth::idOrNull(), 'kind' => $kind, 'ref_id' => $ref, 'created_at' => Db::now(),
         ]);
     }
 

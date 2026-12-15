@@ -147,7 +147,8 @@ final class AiTaskController
             'priority' => self::priority($kind, $sourceType) - ($asked ? self::ASKED_BOOST : 0), 'after_json' => $after ? json_encode($after) : null,
             'project_id' => $pid, 'kind' => $kind, 'status' => 'pending', 'source_type' => $sourceType, 'source_id' => $sourceId,
             'version_id' => $versionId, 'source_blob_id' => $blobId, 'conversation_id' => $conversationId, 'prompt_text' => $prompt, 'snapshot_json' => $snapshot ? json_encode($snapshot) : null,
-            'requested_by' => Auth::id(), 'dedupe_key' => $dedupe, 'created_at' => $now, 'updated_at' => $now,
+            // Nobody when no one is signed in: the schema upgrade's catch-up steps queue the AI passes they start.
+            'requested_by' => Auth::idOrNull(), 'dedupe_key' => $dedupe, 'created_at' => $now, 'updated_at' => $now,
         ]);
     }
 

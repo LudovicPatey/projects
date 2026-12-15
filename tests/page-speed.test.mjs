@@ -98,6 +98,36 @@ test('a fact page makes as many queries in a large project as in a small one', a
   assert.deepEqual(large.computed, []);
 });
 
+// A page of the audit export (audit:fetch) failed on the live Hindman project (5,111 facts) after 17 s: each fact walked the chains of
+// the whole project again (LatexExport::problem, 15 ms each and memory never freed), and the facts its text names by number ("Lemma 2")
+// read the quotes of each fact it relies on with one query apiece.
+test('a page of the audit export walks the project once, and reads a fact in as many queries whatever it relies on', async () => {
+  const project = async (title, hubDeps) => {
+    const p = (await app.call(ann, 'POST', '/api/projects', { title, question_html: '<p>Q</p>' })).data.id;
+    const k = { token: (await app.call(ann, 'POST', '/api/me/keys', { name: title })).data.token };
+    const lemmas = Array.from({ length: 24 }, (_, i) => F(`lem${i}`, { title: `Lemma ${i + 1}`, depends_on: i ? [`lem${i - 1}`] : [] }));
+    const hub = F('hub', { depends_on: lemmas.slice(0, hubDeps).map((l) => l.ref), proof_text: 'By Lemma 1 and Lemma 2, with Theorem 3.' });
+    const r = await app.call(k, 'POST', `/api/projects/${p}/facts/batch`, { format: 'native', ai_model: 'claude-opus-5-5', facts: [...lemmas, hub] });
+    assert.equal(r.data.created.length, 25, JSON.stringify(r.data));
+    const audit = (await app.call(ann, 'POST', `/api/projects/${p}/audit-keys`, { label: 'speed', days: 1 })).data.token;
+    const get = async () => {
+      const res = await fetch(`${app.base}/api/audit/facts?offset=0`, { headers: { Authorization: `Bearer ${audit}`, Accept: 'application/json' } });
+      const timing = res.headers.get('server-timing') || '';
+      return { status: res.status, facts: (await res.json()).facts, queries: Number(timing.match(/db;desc="(\d+) queries"/)?.[1]),
+        walks: Number(timing.match(/usable;desc="(\d+) walks"/)?.[1]) };
+    };
+    await get();
+    return get();
+  };
+  const few = await project('Audit few', 1);
+  const many = await project('Audit many', 24);
+  assert.equal(many.status, 200);
+  assert.equal(many.facts.length, 25);
+  assert.equal(many.facts.find((f) => f.title === 'hub').deps.length, 24);
+  assert.ok(many.walks <= 1, `the chains are walked once for the page, not once per fact: ${many.walks}`);
+  assert.equal(many.queries, few.queries, 'no query per fact the hub relies on');
+});
+
 // The page names every module main.js imports, so that a browser asks for all of them at once rather than one level at a time.
 test('the application page preloads the whole static module graph of main.js, and no page loaded later', async () => {
   const r = await fetch(app.base + '/');

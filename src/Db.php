@@ -193,7 +193,16 @@ final class Db
     public static function install(): void
     {
         $sql = file_get_contents(__DIR__ . '/../sql/schema.mysql.sql');
+        $indexes = [];
         if (self::isSqlite()) {
+            // The keys of each table, which SQLite declares apart: without them a local copy of a large project read whole tables
+            // where MySQL uses an index (rephrasings by fact), and measured pages slower than the live site.
+            preg_match_all('/CREATE TABLE IF NOT EXISTS (\w+) \((.*?)\n\)\s*ENGINE/s', $sql, $tables, PREG_SET_ORDER);
+            foreach ($tables as [, $table, $body]) {
+                preg_match_all('/^\s*KEY (\w+) \(([^)]*)\)/m', $body, $keys, PREG_SET_ORDER);
+                // Named as in MySQL, where the migrations below create some of them again: one index each, not two.
+                foreach ($keys as [, $name, $columns]) $indexes[] = "CREATE INDEX IF NOT EXISTS $name ON $table ($columns)";
+            }
             $sql = preg_replace('/^SET NAMES.*$/m', '', $sql);
             $sql = str_replace('INT UNSIGNED AUTO_INCREMENT PRIMARY KEY', 'INTEGER PRIMARY KEY AUTOINCREMENT', $sql);
             $sql = preg_replace('/\) ENGINE=.*;/', ');', $sql);
@@ -205,6 +214,9 @@ final class Db
         $sql = preg_replace('/--.*$/m', '', $sql);
         foreach (array_filter(array_map('trim', explode(';', $sql))) as $stmt) {
             self::pdo()->exec($stmt);
+        }
+        foreach ($indexes as $index) {
+            try { self::pdo()->exec($index); } catch (\PDOException) { /* a column added by a migration below: made at the next install */ }
         }
         // Upgrades of existing installations (each one fails harmlessly if already applied).
         $migrations = [

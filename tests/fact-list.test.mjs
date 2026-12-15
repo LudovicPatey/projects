@@ -26,14 +26,30 @@ before(async () => {
 });
 after(() => app?.stop());
 
+// The compact list of the Hindman project (5,111 facts) was 3 MB: fields the graph never reads (who checked, when, how long the AI took,
+// the whole priority to verify) and the same few values (status, kind, model, labels) written out in every row.
+test('the compact list sends only what the graph uses, and each repeated value once', async () => {
+  const c = (await get(ann, `/api/projects/${pid}/facts?compact=1`)).data;
+  for (const k of ['ai_user_name', 'ai_generation_ms', 'comment_count', 'retracted_at', 'created_by', 'current_revision', 'endorsed_by', 'check_level', 'origin']) {
+    assert.ok(!c.columns.includes(k), `${k} is on the fact's page, not in the graph`);
+  }
+  for (const k of ['status', 'kind', 'ai_model', 'labels']) assert.ok(c.values[k].length <= 3, `${k}: ${JSON.stringify(c.values[k])}`);
+  const excerpt = c.columns.indexOf('statement_text');
+  const perFact = (JSON.stringify(c.rows).length - c.rows.reduce((n, r) => n + JSON.stringify(r[excerpt]).length, 0)) / c.rows.length;
+  assert.ok(perFact < 160, `${Math.round(perFact)} bytes a fact besides its excerpt`);
+  const verify = expandFacts(c).find((f) => f.verify);
+  assert.deepEqual(verify ? Object.keys(verify.verify).sort() : ['score', 'waits'], ['score', 'waits'], 'the graph sorts and filters by these two');
+});
+
 test('the compact list keeps what the list and the graph show, with excerpts', async () => {
   const full = await get(ann, `/api/projects/${pid}/facts`);
   const compact = await get(ann, `/api/projects/${pid}/facts?compact=1`);
   const rows = expandFacts(compact.data);
   const f = rows.find((x) => x.id === ids[1]);
   assert.equal(compact.data.compact, true);
-  assert.equal(f.statement_truncated, true); assert.ok(f.statement_text.length <= 161); assert.equal(f.used_by, 1);
-  for (const k of ['label', 'title', 'status', 'chain', 'proof_origin', 'labels', 'stars', 'starred', 'lean']) assert.ok(k in f, k);
+  assert.ok(f.statement_text.length <= 161 && f.statement_text.length < LONG.length); assert.equal(f.used_by, 1);
+  for (const k of ['label', 'title', 'status', 'chain', 'proof_origin', 'labels', 'stars', 'starred', 'lean', 'kind', 'method', 'ai_model', 'author', 'basis', 'incomplete', 'updated_at', 'topics']) assert.ok(k in f, k);
+  assert.equal(f.status, full.data.facts.find((x) => x.id === ids[1]).status); assert.deepEqual(f.labels, ['conclusion']); assert.equal(f.starred, false);
   for (const k of ['dependents', 'deps', 'result_endorsed_by', 'created_at']) assert.equal(k in f, false, k);
   assert.deepEqual(compact.data.edges, full.data.edges);
   const sizeFull = JSON.stringify(full.data).length, sizeCompact = JSON.stringify(compact.data).length;

@@ -107,9 +107,11 @@ final class Response
     {
         if (!Config::isDev() || headers_sent()) return;
         $total = isset($_SERVER['REQUEST_TIME_FLOAT']) ? (microtime(true) - (float)$_SERVER['REQUEST_TIME_FLOAT']) * 1000 : 0;
-        // And what it computed from the whole project rather than read from the cache (ProjectCache), such as "graph rank".
-        $computed = implode(' ', array_keys(ProjectCache::$computed));
-        header(sprintf('Server-Timing: db;desc="%d queries";dur=%.1f, total;dur=%.1f, computed;desc="%s"', Db::$queries, Db::$queryMs, $total, $computed));
+        // And what it computed from the whole project rather than read from the cache (ProjectCache), such as "graph rank", with
+        // the number of times when more than once ("usable:50").
+        $computed = implode(' ', array_map(fn($name, $n) => $n > 1 ? "$name:$n" : $name, array_keys(ProjectCache::$computed), ProjectCache::$computed));
+        header(sprintf('Server-Timing: db;desc="%d queries";dur=%.1f, total;dur=%.1f, computed;desc="%s", usable;desc="%d walks"', Db::$queries, Db::$queryMs, $total, $computed,
+            \App\Controllers\FactController::$usableWalks));
     }
 
     public static function redirect(string $url): never

@@ -49,7 +49,7 @@ test('the key reads the project, its graph, every fact and the notation', async 
   const g = await audit('/api/audit/graph');
   assert.equal(g.data.facts.length, 206); assert.equal(g.data.edges.length, 204);
   const first = await audit('/api/audit/facts?offset=0');
-  assert.equal(first.data.facts.length, 200); assert.equal(first.data.next, 200);
+  assert.equal(first.data.facts.length, 50); assert.equal(first.data.next, 50);
   assert.equal(first.data.facts[1].proof_text, 'Proof.'); assert.ok(first.data.facts[1].deps.length === 1);
   const second = await audit('/api/audit/facts?offset=200');
   assert.equal(second.data.facts.length, 6); assert.equal(second.data.next, null);

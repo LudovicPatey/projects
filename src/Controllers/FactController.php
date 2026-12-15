@@ -35,9 +35,14 @@ final class FactController
     private const COVERS = ['statement', 'proof', 'both'];
     private const COMMENT_ROLES = ['supports', 'disputes', 'clarifies'];
 
-    /** What the interface shows in the list and the graph. The full statement is loaded with each fact. */
-    private const COMPACT = ['id', 'label', 'title', 'kind', 'display_kind', 'status', 'chain', 'origin', 'proof_origin', 'method', 'tool', 'lean', 'labels', 'ai_model',
-        'author', 'ai_user_name', 'ai_generation_ms', 'updated_at', 'stars', 'starred', 'comment_count', 'retracted_at', 'created_by', 'current_revision', 'endorsed_by', 'topics', 'basis', 'incomplete', 'worth_reading', 'check_level', 'verify'];
+    /**
+     * What the graph view draws, filters, sorts and searches on (views/facts.js, factgraph.js, graph-views.js): the list view pages
+     * through FactBrowse, and each fact's page loads it in full. Other fields made the compact list of a 5,000-fact project 3 MB.
+     */
+    private const COMPACT = ['id', 'label', 'title', 'kind', 'display_kind', 'status', 'chain', 'proof_origin', 'method', 'tool', 'lean', 'labels', 'ai_model',
+        'author', 'updated_at', 'stars', 'starred', 'topics', 'basis', 'incomplete', 'worth_reading', 'verify'];
+    /** Columns of few distinct values, sent once in `values` and by their index in each row. */
+    private const COMPACT_CODED = ['kind', 'display_kind', 'status', 'chain', 'proof_origin', 'method', 'tool', 'lean', 'ai_model', 'author', 'basis', 'labels', 'starred', 'incomplete'];
     private const EXCERPT = 160;
 
     /**
@@ -72,15 +77,31 @@ final class FactController
             $x = $rewrites[$f['id']] ?? null;
             $f['title'] = $x['title'] ?? $f['title'];
             $text = $x ? Sanitizer::toText($x['statement_html']) : (string)$f['statement_text'];
-            $short = mb_strlen($text) > self::EXCERPT;
+            // The graph sorts by the priority to verify and filters by whom the check waits for: the rest is on the fact's page.
+            if ($f['verify']) $f['verify'] = ['score' => $f['verify']['score'], 'waits' => $f['verify']['waits']];
             $f = array_intersect_key($f, array_flip(self::COMPACT)) + ['used_by' => count($f['dependents']),
-                'statement_text' => $short ? self::excerpt($text) : $text, 'statement_truncated' => $short];
+                'statement_text' => mb_strlen($text) > self::EXCERPT ? self::excerpt($text) : $text];
         }
         unset($f);
         if (!$compact) Response::json($g + ['compact' => false]);
-        // Columns, so that each field name is sent once rather than once per fact.
-        $columns = array_merge(self::COMPACT, ['used_by', 'statement_text', 'statement_truncated']);
-        Response::json(['compact' => true, 'columns' => $columns, 'rows' => array_map(fn($f) => array_map(fn($c) => $f[$c] ?? null, $columns), $g['facts']), 'edges' => $g['edges']]);
+        // Columns, so that each field name is sent once rather than once per fact, and repeated values once (expandFacts in api.js).
+        $columns = array_merge(self::COMPACT, ['used_by', 'statement_text']);
+        $values = array_fill_keys(self::COMPACT_CODED, []);
+        $index = array_fill_keys(self::COMPACT_CODED, []);
+        $rows = array_map(function ($f) use ($columns, &$values, &$index) {
+            $row = [];
+            foreach ($columns as $c) {
+                $v = $f[$c] ?? null;
+                if (isset($index[$c])) {
+                    $k = json_encode($v);
+                    if (!isset($index[$c][$k])) { $index[$c][$k] = count($values[$c]); $values[$c][] = $v; }
+                    $v = $index[$c][$k];
+                }
+                $row[] = $v;
+            }
+            return $row;
+        }, $g['facts']);
+        Response::json(['compact' => true, 'columns' => $columns, 'values' => $values, 'rows' => $rows, 'edges' => $g['edges']]);
     }
 
     /**
@@ -341,8 +362,17 @@ final class FactController
      * people check the citations an interesting result relies on, not all of them. Everything it relies on must be usable too.
      * @param array<int, array> $byId the facts of graph(), by id @return array<int, bool>
      */
+    /** How many times this request walked the chains of a whole project for usable(): tests keep it at one per graph. */
+    public static int $usableWalks = 0;
+
     public static function usable(array $byId): array
     {
+        // Kept for the graph it was computed from: a page of the audit export asks once per fact, and each walk of 5,111 facts took
+        // 15 ms and kept its memory (the closure refers to itself), which ran an export page out of memory. `===` is immediate for
+        // the same array and compares the contents otherwise.
+        static $memo = null;
+        if ($memo !== null && $memo[0] === $byId) return $memo[1];
+        self::$usableWalks++;
         $usable = [];
         $use = function (int $id, array $seen = []) use (&$use, &$usable, $byId): bool {
             if (isset($usable[$id])) return $usable[$id];
@@ -358,6 +388,8 @@ final class FactController
             return $usable[$id] = $good;
         };
         foreach (array_keys($byId) as $id) $use((int)$id);
+        $use = null;
+        $memo = [$byId, $usable];
         return $usable;
     }
 

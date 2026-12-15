@@ -73,10 +73,11 @@ export async function getIfChanged(url, etag) {
   return { changed: true, etag: res.headers.get('ETag'), data };
 }
 
-/** The compact facts list arrives as columns: one object per fact again. */
+/** The compact facts list arrives as columns, with repeated values sent once in `values` and given by their index: one object per fact again. */
 export function expandFacts(data) {
   if (!data?.columns) return data?.facts || [];
-  return data.rows.map((row) => Object.fromEntries(data.columns.map((c, i) => [c, row[i]])));
+  const values = data.columns.map((c) => data.values?.[c]);
+  return data.rows.map((row) => Object.fromEntries(data.columns.map((c, i) => [c, values[i] ? values[i][row[i]] : row[i]])));
 }
 
 export const api = {

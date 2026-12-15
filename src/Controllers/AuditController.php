@@ -13,7 +13,9 @@ use App\{Access, Auth, Db, HttpError, Request, Response};
 final class AuditController
 {
     private const DAYS = [1, 7, 30];
-    private const PAGE = 200;
+    // Facts per page of the export: each one reads about thirty rows apart (its revisions, reviews, rewrites...), and a page of 200
+    // took longer than the live server allows on a project of 5,000 facts.
+    private const PAGE = 50;
 
     // ----- for owners -----
 
