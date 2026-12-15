@@ -1,7 +1,7 @@
 {
  "min_version": "1.0.0",
  "client_version": "1.26.29",
- "fingerprint": "02073505c80b659771785911b6941801cc93cbb6bcace98c73e51d476842111d",
+ "fingerprint": "2f61149481f9393f0463c0026509c08af65c4fc53abced2cc913b6bf0f95c939",
  "routes": [
   "GET /api/ai/procedures AiTaskController::procedures",
   "GET /api/audit/traces AuditController::traces",
@@ -123,7 +123,7 @@
   "AiTaskController::computeSummaries": "0ff973cd40faef524ee9204fd3cb986a904e2cc3932c318854e92d26477038cb",
   "AiTaskController::computers": "1d1667209dbadf9cf8483badb1988b333a7ace1980707d9efa1864b448395872",
   "AiTaskController::constructionsUsed": "6031a5d5d7c3dc8cee1abfa394a2cf05b800ec5024d4299aa5a48fb5c393ff9e",
-  "AiTaskController::context": "95edbe173e648350052b73b8908d25245158ffba7fc24a69def9c846b208f876",
+  "AiTaskController::context": "18945355eae53b026c81ea1021d3d146f7700b8a9943013557397ef5e8894348",
   "AiTaskController::conversationBlocked": "f32758b0c318c285be52be714f866a1368c141c814a73ed17274f29767916a6e",
   "AiTaskController::conversationComments": "5e6966d4aa5a5837698eb6f45632134ce5f7512306728fcf630e3e229a582f33",
   "AiTaskController::conversationHash": "edee696dcf4e3013026a75be4b20f37b502f78bc1eed6128113f66a7d8af0276",
@@ -136,7 +136,7 @@
   "AiTaskController::expire": "9032b0b06a5a8fbba5d67b50fe5f23ff5fe7b3ea1c6f2c825ef700b94d434c48",
   "AiTaskController::extractComments": "e8db0bb501c6e3a0207cf23c50ee94903a532c1c9054a1eb945f898f799f2334",
   "AiTaskController::extractedBy": "2521f08281a3525adbe7e628360667b613d006ee4aa20971e25eeeda41bd0c2b",
-  "AiTaskController::factList": "bf1af96a489c8d59388f2fdc4f13cf83af65b1384356388815d888e425e00fe0",
+  "AiTaskController::factList": "274de501c8a0bb6d405be5bf5025d121078451e51fe3085e3544f03db2c5a598",
   "AiTaskController::factSourceDocument": "8ab5fa88a1d897d7860cd8edf79c1cddb4397c6c5f7bc157955859b03c46c6b6",
   "AiTaskController::fail": "2134a3e749a4753b2b0ee401b75fa41f2870f54444d6a0e545cfaad28954830d",
   "AiTaskController::finish": "440ffa96be4e94b12a56b54c23397f0c4bca238ee89d6ca7739d469259a927fd",
@@ -339,7 +339,7 @@
   "FactController::createCited": "2b3adfe8e71e3cbf6f984fcbc7808e3329da7f8ef65b5bcee525cd8bdbb5f3a3",
   "FactController::createForAi": "14cacdfdeff4bbbc3bafe718a78a1ffe5de1e6e94814ab839fdd3393b7720a96",
   "FactController::credit": "215111b6c3dd8774ef7ee66eafeb1296fc922999d3e0e103657fd0b74bb8f396",
-  "FactController::currentRewrites": "4cc42ff82b95390694ddae7db7d7955e6dd78de6b039d6fc79a07ba9ec62f82b",
+  "FactController::currentRewrites": "44e7f4e6016f9f7e8c2a1f1cd92d880ca2d25802cdac446d9a7e00147aeb6f76",
   "FactController::danusNames": "85b2f3c6d45be542e9f29a2a6b8bae45f592db845954fa08d7c1af2068684472",
   "FactController::definitions": "227f3dda761c7279db6ab53ba7a265ee3454b07a622e9070ca802e6bfe5aed8f",
   "FactController::deps": "4aab06f4e86d52fd8afd70dd455bfca3105c8dcbb3b25b7b42ca08d8e90eef78",
@@ -373,7 +373,7 @@
   "FactController::proposeProof": "5fac4e0914d1988066dda73e48a190264f969627db75b7de0afdbf38ade18953",
   "FactController::provenance": "ee075c6f9668905f148a9797b608c2908934fbbecbcf3131d0a0f3ea4fe5ae7b",
   "FactController::provingContext": "1982b5b1394c2e03e24574e2044fe6617e45ea39d8469f35923577da1a58a204",
-  "FactController::provingFacts": "32ed8c18de61d62f43e709a26680e239d2ed6f88a34d355910226ef7cad38031",
+  "FactController::provingFacts": "ea75fa1be28ea20259c77b7473921469723b01b3f599a8025868476bd8c48a67",
   "FactController::recordReview": "a42c8edde9cfd08d5319b02ab7d6f2003d4486f725322c2e9cfc38cb074e978c",
   "FactController::replaceDependency": "aa6d45a4bc4c2cb3636e0844800577349360a6a11a416e648ab8fa78cba10dc6",
   "FactController::requireAi": "93402e521b4ce6bcc9fe56d4629494537eef316f6651ed64125cbbf5b6f8217b",
@@ -3147,6 +3147,19 @@
    "changed": [
     "NotationController::forFacts",
     "Procedures::INSTRUCTIONS"
+   ]
+  },
+  {
+   "date": "2026-12-15",
+   "decision": "compatible",
+   "client_version": "1.26.29",
+   "min_version": "1.0.0",
+   "note": "A task's facts list is built from the 500 newest facts only, with the same content; the dev-only Server-Timing header gains a texts count",
+   "changed": [
+    "AiTaskController::context",
+    "AiTaskController::factList",
+    "FactController::currentRewrites",
+    "FactController::provingFacts"
    ]
   }
  ]

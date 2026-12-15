@@ -136,11 +136,13 @@ final class FactController
         return sha1(json_encode(['browse-v1', $parts, gmdate('Y-m-d'), \App\Config::get('sweeps.review', true)]));
     }
 
-    private static function currentRewrites(int $pid, bool $includeProof): array
+    private static function currentRewrites(int $pid, bool $includeProof, ?array $only = null): array
     {
         $notation = [];
         $extra = $includeProof ? ', proof_html, local_json' : '';
-        foreach (array_chunk(NotationController::currentIds($pid), 500) as $ids) {
+        $current = NotationController::currentIds($pid); // rewrite ids by fact id
+        if ($only !== null) $current = array_intersect_key($current, array_flip($only));
+        foreach (array_chunk($current, 500) as $ids) {
             [$in, $args] = Db::in($ids);
             foreach (Db::run("SELECT fact_id, title, statement_html$extra FROM fact_rephrasings WHERE id IN $in", $args) as $x) $notation[(int)$x['fact_id']] = $x;
         }
@@ -403,13 +405,25 @@ final class FactController
      * status, and whether it may be built on (trusted: established with its whole chain; usable: what a proof search may build on).
      * @return list<array>
      */
-    public static function provingFacts(int $pid): array
+    /**
+     * @param ?list<int> $only these facts only, in this order: the texts of every fact of a large project do not fit in a request's
+     * memory (every task's claim ran out of 256 MB on 5,111 facts, 15 December 2026, to keep 500 statements of them).
+     */
+    /** How many facts' texts provingFacts turned into text in this request: the Server-Timing header reports it in development. */
+    public static int $textsRead = 0;
+
+    public static function provingFacts(int $pid, ?array $only = null): array
     {
         $byId = array_column(self::graph($pid)['facts'], null, 'id');
         $rev = [];
-        foreach (Db::all('SELECT r.fact_id, r.revision_no, r.statement_html, r.proof_html, r.glossary_json, r.external_refs_json FROM fact_revisions r
-                          JOIN facts f ON f.id = r.fact_id AND r.revision_no = f.current_revision WHERE f.project_id = ? AND f.deleted_at IS NULL', [$pid]) as $x) $rev[(int)$x['fact_id']] = $x;
-        $notation = self::currentRewrites($pid, true);
+        $sql = 'SELECT r.fact_id, r.revision_no, r.statement_html, r.proof_html, r.glossary_json, r.external_refs_json FROM fact_revisions r
+                JOIN facts f ON f.id = r.fact_id AND r.revision_no = f.current_revision WHERE f.project_id = ? AND f.deleted_at IS NULL';
+        if ($only === null) foreach (Db::run($sql, [$pid]) as $x) $rev[(int)$x['fact_id']] = $x;
+        else foreach (array_chunk(array_map('intval', $only), 500) as $ids) {
+            [$in, $args] = Db::in($ids);
+            foreach (Db::run("$sql AND f.id IN $in", array_merge([$pid], $args)) as $x) $rev[(int)$x['fact_id']] = $x;
+        }
+        $notation = self::currentRewrites($pid, true, $only);
         // A fact may be built on when it is established, and everything it relies on too.
         $trusted = [];
         $ok = function (int $id, array $seen = []) use (&$ok, &$trusted, $byId): bool {
@@ -427,9 +441,12 @@ final class FactController
             return is_array($g) ? array_map(fn($v) => is_string($v) ? $v : json_encode($v, JSON_UNESCAPED_UNICODE), $g) : null;
         };
         $facts = [];
-        foreach ($byId as $id => $f) {
+        $chosen = $byId;
+        if ($only !== null) { $chosen = []; foreach ($only as $id) if (isset($byId[(int)$id])) $chosen[(int)$id] = $byId[(int)$id]; }
+        foreach ($chosen as $id => $f) {
             $x = $rev[$id] ?? null;
             if (!$x) continue;
+            self::$textsRead++;
             $n = $notation[$id] ?? null;
             $facts[] = ['id' => $id, 'label' => $f['label'], 'title' => $n['title'] ?? $f['title'], 'kind' => $f['display_kind'], 'revision' => (int)$x['revision_no'],
                 'basis' => $f['basis'], 'status' => $f['status'], 'chain' => $f['chain'], 'incomplete' => $f['incomplete'], 'trusted' => $ok($id), 'usable' => $use($id),

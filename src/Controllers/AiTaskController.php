@@ -1309,7 +1309,8 @@ final class AiTaskController
             'questions' => Db::all('SELECT id, parent_id, title, status FROM open_questions WHERE project_id = ? AND deleted_at IS NULL ORDER BY id LIMIT 200', [$pid]),
             // Each fact with what it says and the notation it defines, not only its title: an AI that sees titles alone cannot tell
             // what is already known, nor build on it. Proofs are added for a proof search, below.
-            'facts' => self::factList($pid),
+            // Not for a rewrite or its check, which read each fact on its own (unset below).
+            'facts' => $t['kind'] === 'rewrite_check' || $t['kind'] === 'notation' && in_array($t['source_type'], ['fact', 'sweep'], true) ? [] : self::factList($pid),
             'bibliography' => Db::all('SELECT id, cite_key, title, authors, year, doi FROM bib_entries WHERE project_id = ? ORDER BY id LIMIT 500', [$pid]),
         ];
         $type = $t['source_type']; $id = (int)$t['source_id'];
@@ -1577,9 +1578,10 @@ final class AiTaskController
     private static function factList(int $pid): array
     {
         $keep = array_flip(['id', 'label', 'title', 'kind', 'status', 'statement', 'glossary', 'in_project_notation']);
-        $facts = array_filter(FactController::provingFacts($pid), fn($f) => $f['status'] !== 'retracted');
-        usort($facts, fn($a, $b) => $b['id'] <=> $a['id']);
-        return array_map(fn($f) => array_intersect_key($f, $keep), array_slice($facts, 0, 500));
+        // The 500 newest, chosen first: their texts only are read (FactController::provingFacts).
+        $ids = array_column(array_filter(FactController::graph($pid)['facts'], fn($f) => $f['status'] !== 'retracted'), 'id');
+        rsort($ids);
+        return array_map(fn($f) => array_intersect_key($f, $keep), FactController::provingFacts($pid, array_slice($ids, 0, 500)));
     }
 
     /** A question to the AI is often about facts: it reads their statements, and the whole of the facts its question cites. */

@@ -110,8 +110,8 @@ final class Response
         // And what it computed from the whole project rather than read from the cache (ProjectCache), such as "graph rank", with
         // the number of times when more than once ("usable:50").
         $computed = implode(' ', array_map(fn($name, $n) => $n > 1 ? "$name:$n" : $name, array_keys(ProjectCache::$computed), ProjectCache::$computed));
-        header(sprintf('Server-Timing: db;desc="%d queries";dur=%.1f, total;dur=%.1f, computed;desc="%s", usable;desc="%d walks"', Db::$queries, Db::$queryMs, $total, $computed,
-            \App\Controllers\FactController::$usableWalks));
+        header(sprintf('Server-Timing: db;desc="%d queries";dur=%.1f, total;dur=%.1f, computed;desc="%s", usable;desc="%d walks", texts;desc="%d facts"', Db::$queries, Db::$queryMs, $total, $computed,
+            \App\Controllers\FactController::$usableWalks, \App\Controllers\FactController::$textsRead));
     }
 
     public static function redirect(string $url): never
