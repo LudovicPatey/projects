@@ -22,7 +22,7 @@ const FAKE = `
 FACTS = [{"id": 10 + i, "label": f"l{i}", "title": f"Two jumps {i}", "kind": "lemma", "status": "ai_checked", "usable": True, "deps": [], "proof": "P.", "statement": f"Every solution computes a DNC function relative to \\\\emptyset'' number {i}."} for i in range(40)]
 FACTS.append({"id": 2768, "label": "thm:uniform", "title": "Uniform DNC from three colours", "kind": "theorem", "status": "ai_checked", "usable": True, "deps": [], "proof": "P.",
               "statement": "There is a computable three-coloring for which a single functional computes a DNC(0''') function from any solution of " + "the coloring " * 30})
-FACTS += [{"id": 100 + i, "label": f"n{i}", "title": f"Newer {i}", "kind": "lemma", "status": "ai_checked", "usable": True, "deps": [], "proof": "P.", "statement": f"About ultrafilters {i}."} for i in range(450)]
+FACTS += [{"id": 100 + i, "label": f"n{i}", "title": f"Newer {i}", "kind": "lemma", "status": "ai_checked", "usable": True, "deps": [], "proof": "P.", "statement": f"About ultrafilters {i}: an idempotent ultrafilter on the integers yields a finite-sums set inside one colour class of any finite colouring, by the usual Galvin–Glazer argument."} for i in range(450)]
 class Api:
     def __init__(self):
         self.posts, self.waiting = [], 0
@@ -166,4 +166,27 @@ box.campaign = {"goal": None, "instructions": [], "guidance": {"summary": "Fact 
 print(json.dumps([f["id"] for f in box.closest(30)]))`);
   assert.deepEqual(ids.slice(0, 2), [549, 120], 'the plan\'s facts first, in its order; 2019 is not a fact and is skipped');
   assert.ok(ids.includes(2768), 'the question still brings its own closest facts');
+});
+
+// Audit of 15 December 2026, on the 5,176 facts of the project of question 15: 3,290 are written in Chinese, and the search read only
+// [a-z0-9] words, so it saw none of their text; Δ⁰₂ and \Delta^0_2, colourings and coloring did not match either. Searching a fact's
+// title found one of the facts it depends on in the first 20 a quarter of the time (1% for the Chinese ones).
+test('a search reads Chinese, Greek letters, scripts and plurals, and lists what its matches build on', () => {
+  const [zh, greek, plural, under, named, usedBy] = python(`${FAKE}
+FACTS.append({"id": 900, "label": "prop:zh", "title": "有限坐标行的端块删除判据", "kind": "proposition", "status": "unchecked", "usable": False, "deps": [], "proof": "P.", "statement": "设 G 为有限离散字母表上的作用。"})
+FACTS.append({"id": 901, "label": "lem:greek", "title": "A low basis for the cone", "kind": "lemma", "status": "ai_checked", "usable": True, "deps": [], "proof": "P.", "statement": "Every \\\\Delta^0_2 tree has a low path."})
+FACTS.append({"id": 902, "label": "thm:top", "title": "Stable colourings of pairs", "kind": "theorem", "status": "ai_checked", "usable": True, "deps": [901, 2768], "proof": "P.", "statement": "Stable colourings admit low homogeneous sets."})
+box = oq.ProverToolbox(api, campaign, {"id": 51, "kind": "worker", "lane": 0, "lane_task": None}, opts, pathlib.Path("."), "worker", time.time() + 600)
+ids = lambda r: [f["id"] for f in r]
+s = box.tool_fact_search("stable coloring", 1)
+print(json.dumps([ids(box.tool_fact_search("端块删除")["results"])[:1], ids(box.tool_fact_search("Δ⁰₂ tree")["results"])[:1],
+                  ids(s["results"])[:1], ids(s.get("what_they_build_on") or []),
+                  ids(box.tool_fact_search("compare with 2768 and the ultrafilters")["results"])[:1],
+                  [g["id"] for g in box.tool_fact_read(901).get("used_by") or []]]))`);
+  assert.deepEqual(zh, [900], 'a Chinese query finds the Chinese fact');
+  assert.deepEqual(greek, [901], 'Δ⁰₂ is \\Delta^0_2');
+  assert.deepEqual(plural, [902], '"stable coloring" finds "Stable colourings"');
+  assert.deepEqual(under.sort((a, b) => a - b), [901, 2768], 'what the best match builds on comes apart from the matches');
+  assert.deepEqual(named, [2768], 'a fact named by its number comes first');
+  assert.deepEqual(usedBy, [902], 'reading a fact says which facts build on it');
 });

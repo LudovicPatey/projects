@@ -10,7 +10,7 @@ import { after, test } from 'node:test';
 
 const CLIENT = path.resolve('client/oq.py');
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'oq-no-danus-'));
-after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+after(() => fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5 }));
 let n = 0;
 const fresh = () => {
   n += 1; const dir = path.join(tmp, `c${n}`); fs.mkdirSync(path.join(dir, 'home'), { recursive: true });
@@ -40,7 +40,7 @@ test('the local service no longer answers the Danus setup, and its page reads on
   fs.mkdirSync(env.OQ_CONFIG_DIR, { recursive: true });
   // As an earlier client left it: its Danus readiness, and the AI chosen on the page.
   fs.writeFileSync(path.join(env.OQ_CONFIG_DIR, 'danus.json'), JSON.stringify({ ready: true, mode: 'native', native_accepted_at: 1, engine: 'claude' }));
-  const child = spawn('python3', [CLIENT, 'app', '--no-open'], { env: { ...env, OQ_BACKUP_POLL: '3600' } });
+  const child = spawn('python3', [CLIENT, 'app', '--no-open'], { env: { ...env, OQ_BACKUP_POLL: '3600' }, detached: true });
   try {
     const url = await new Promise((resolve, reject) => {
       let text = ''; child.stdout.on('data', (d) => { text += d; const m = text.match(/OQ_APP_URL=(\S+)/); if (m) resolve(m[1]); });
@@ -62,7 +62,12 @@ test('the local service no longer answers the Danus setup, and its page reads on
     assert.equal((await post('/api/prover/choice', { engine: 'danus' })).status, 422);
     const page = await (await fetch(url)).text();
     for (const gone of ['isolated machine', 'setup-token', '/api/danus/setup', '/api/danus/mode', 'danus_enabled', 'Set up proving']) assert.ok(!page.includes(gone), gone);
-  } finally { child.kill(); }
+  } finally {
+    // Wait for the app to exit: it may still be writing in its home, and the folder's removal failed with ENOTEMPTY.
+    // and with what it started (its checks of Claude and ChatGPT): its whole process group.
+    if (child.exitCode === null) await new Promise((done) => { child.once('exit', done); process.kill(-child.pid, 'SIGTERM'); });
+    await new Promise((done) => setTimeout(done, 300));
+  }
 });
 
 test('a Danus run an earlier client left in progress ends with its task when the client restarts', () => {

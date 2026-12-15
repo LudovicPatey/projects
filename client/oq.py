@@ -28,6 +28,7 @@ import hmac
 import http.client
 import http.server
 import html
+import functools
 import itertools
 import json
 import math
@@ -57,7 +58,7 @@ import webbrowser
 import zipfile
 import zlib
 
-VERSION = "1.26.33"
+VERSION = "1.26.34"
 # The oldest desktop app this engine runs in. Raise it, with the app's version, only when the app itself must change (main.js,
 # engine.js, or a module the packaged build lacks): its users then get the full installer instead of an engine update.
 MIN_SHELL_VERSION = "1.26.0"
@@ -3837,9 +3838,9 @@ PROVER_SCHEMAS = {
 }
 
 PROVER_TOOLS = [
-    {"name": "fact_search", "description": "Search the project's facts. Returns id, label, title, status, usable and the start of the statement.",
+    {"name": "fact_search", "description": "Search the project's facts, by words, notation (Delta^0_2, the third jump 0\'\'\') or fact numbers; what_they_build_on lists the facts the best matches depend on. Returns id, label, title, status, usable and the start of the statement.",
      "inputSchema": {"type": "object", "properties": {"query": {"type": "string"}, "limit": {"type": "integer"}}, "required": ["query"]}},
-    {"name": "fact_read", "description": "A fact in full: statement, proof, the facts it depends on, its status and whether you may build on it (usable).",
+    {"name": "fact_read", "description": "A fact in full: statement, proof, the facts it depends on, the facts built on it (used_by), its status and whether you may build on it (usable).",
      "inputSchema": {"type": "object", "properties": {"id": {"type": "integer"}}, "required": ["id"]}},
     {"name": "note_search", "description": "Search the notes the workers shared: findings, plans, dead ends, rejected proofs.",
      "inputSchema": {"type": "object", "properties": {"query": {"type": "string"}, "kinds": {"type": "array", "items": {"type": "string"}}, "limit": {"type": "integer"}}, "required": ["query"]}},
@@ -3938,14 +3939,49 @@ def search_words(s):
         return f" jump{int(n)} "
     s = JUMP_RE.sub(jump, str(s))
     s = re.sub(r"\b(first|second|double|third|triple|fourth|fifth|sixth)\s+jumps?\b", lambda m: f" jump{JUMP_WORDS[m.group(1).lower()]} ", s, flags=re.I)
-    return re.findall(r"[a-z0-9]+|\\[a-z]+", s.lower())
+    s = s.translate(SEARCH_CHARS).lower()
+    out = []
+    for w in re.findall(r"\\?[a-z]+[0-9]*|[0-9]+|[\u3400-\u9fff]+", s):
+        if w[0] >= "\u3400":  # Chinese: overlapping pairs of characters, the usual unit when words are not separated
+            out += [w[i:i + 2] for i in range(len(w) - 1)] or [w]
+            continue
+        w = w.lstrip("\\")  # \Delta and Delta, \omega and omega are the same word
+        if w in SEARCH_NOISE:
+            continue
+        out.append(stem(w))
+    return out
 
 
-def ranked(rows, query, text, limit, cap=50):
+# Greek letters and scripts as they are written in LaTeX, so Δ⁰₂ matches \Delta^0_2; formatting commands carry no meaning.
+SEARCH_CHARS = str.maketrans({**{c: f" {n} " for c, n in zip("αβγδεζηθικλμνξπρστυφχψωΓΔΘΛΞΠΣΦΨΩ", "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi pi rho sigma tau upsilon phi chi psi omega gamma delta theta lambda xi pi sigma phi psi omega".split())},
+                              **{c: f" {i} " for i, c in enumerate("⁰¹²³⁴⁵⁶⁷⁸⁹")}, **{c: f" {i} " for i, c in enumerate("₀₁₂₃₄₅₆₇₈₉")}, "≤": " le ", "≥": " ge ", "∈": " in "})
+SEARCH_NOISE = {"mathrm", "mathsf", "mathbf", "mathcal", "mathbb", "mathfrak", "operatorname", "text", "textbf", "textit", "emph", "left", "right", "big", "bigl", "bigr",
+                "qquad", "quad", "ldots", "cdots", "dots", "the", "a", "an", "of", "and", "or", "is", "are", "to", "for", "with", "by", "on", "that", "this", "be", "as", "at", "if", "it"}
+
+
+def stem(w):
+    """Enough to match the forms a mathematician writes: colouring and colorings, ultrafilters and ultrafilter, computes and compute."""
+    w = w.replace("colour", "color")
+    if len(w) > 4 and w.endswith("ies"):
+        return w[:-3] + "y"
+    if len(w) > 3 and w.endswith("s") and not w.endswith(("ss", "us", "is")):
+        return w[:-1]
+    return w
+
+
+SEARCH_B = 0.75  # how much a long text is discounted (BM25's b)
+
+
+@functools.lru_cache(maxsize=40000)
+def cached_words(text):
+    """A fact's words, read once: a search over 5,176 facts read them all again each time and took 1.7 s (15 December 2026)."""
+    return tuple(search_words(text))
+
+
+def ranked(rows, query, text, limit, cap=50, scored=False):
     """BM25 over a small corpus: enough to find the facts and notes a worker needs, without a server round trip."""
-    words = search_words
-    q = set(words(query))
-    docs = [(r, words(text(r))) for r in rows]
+    q = set(search_words(query))
+    docs = [(r, cached_words(text(r))) for r in rows]
     if not q or not docs:
         return []
     n = len(docs)
@@ -3956,10 +3992,29 @@ def ranked(rows, query, text, limit, cap=50):
         tf = collections.Counter(w for w in d if w in q)
         # The usual logarithmic weight: without the logarithm a word in 215 facts outweighed one in 745 by 24 to 8, so a fact with the
         # rare word alone ranked above one with both (15 December 2026).
-        score = sum((tf[w] * 2.2) / (tf[w] + 1.2 * (0.25 + 0.75 * len(d) / avg)) * math.log(1 + (n - df[w] + 0.5) / (df[w] + 0.5)) for w in tf)
+        score = sum((tf[w] * 2.2) / (tf[w] + 1.2 * (1 - SEARCH_B + SEARCH_B * len(d) / avg)) * math.log(1 + (n - df[w] + 0.5) / (df[w] + 0.5)) for w in tf)
         if score > 0:
             out.append((score, r))
+    if scored:
+        return sorted(out, key=lambda x: -x[0])
     return [r for _, r in sorted(out, key=lambda x: -x[0])[:max(1, min(int(limit or 10), cap))]]
+
+
+def fact_ranked(facts, query, limit, cap=50, exclude=(), graph=10):
+    """The facts for a search: those its words match (ranked), in that order, and apart from them the facts the best matches build
+    on. A result is used through the facts that cite it, which often say what it is for better than it does. On 15 December 2026,
+    searching a fact's title found one of the facts it depends on in the first 20 a quarter of the time; with what the matches build
+    on, half the time. Mixed into one list, they pushed the fact a query described from first place (80% of searches) to 32%."""
+    rows = [f for f in facts.values() if f["id"] not in exclude]
+    hits = ranked(rows, query, lambda f: f"{f['label']} {f['title']} {f['statement']}", 0, scored=True)
+    found = [f for _, f in hits[:max(1, min(int(limit or 10), cap))]]
+    shown = {f["id"] for f in found} | set(exclude)
+    under = collections.Counter()
+    for sc, f in hits[:10]:
+        for d in f.get("deps") or []:
+            if d in facts and d not in shown:
+                under[d] += sc
+    return found, [facts[i] for i, _ in under.most_common(graph)]
 
 
 class ProverToolbox:
@@ -4114,9 +4169,11 @@ class ProverToolbox:
 
     def tool_fact_search(self, query, limit=20):
         self.refresh()
-        found = ranked(list(self.facts.values()), query, lambda f: f"{f['label']} {f['title']} {f['statement']}", limit)
-        self.saw("shown", [f["id"] for f in found])
-        return {"results": [self.brief(f) for f in found]}
+        named = [self.facts[i] for i in dict.fromkeys(int(m) for m in re.findall(r"(?<![\w.])(\d{1,7})(?![\w.])", str(query))) if i in self.facts]
+        found, under = fact_ranked(self.facts, query, limit, exclude={f["id"] for f in named})
+        found = (named + found)[:max(1, min(int(limit or 10), 50))]
+        self.saw("shown", [f["id"] for f in found + under])
+        return {"results": [self.brief(f) for f in found], "what_they_build_on": [self.brief(f) for f in under]}
 
     def tool_fact_read(self, id):
         self.refresh()
@@ -4124,7 +4181,10 @@ class ProverToolbox:
         if not f:
             return {"error": f"No fact {id} in this project."}
         self.saw("read", [f["id"]])
-        return {**self.brief(f), "statement": f["statement"], "proof": f["proof"], "depends_on": f["deps"], "glossary": f.get("glossary"),
+        used_by = [g for g in self.facts.values() if f["id"] in (g.get("deps") or [])]
+        return {**self.brief(f), "statement": f["statement"], "proof": f["proof"], "depends_on": f["deps"],
+                "used_by": [{"id": g["id"], "title": g["title"], "usable": g.get("usable")} for g in sorted(used_by, key=lambda g: -g["id"])[:20]],
+                **({"used_by_more": len(used_by) - 20} if len(used_by) > 20 else {}), "glossary": f.get("glossary"),
                 "references": f.get("external_refs"), "basis": f.get("basis")}
 
     def tool_note_search(self, query, kinds=None, limit=10):

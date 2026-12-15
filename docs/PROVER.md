@@ -105,8 +105,8 @@ and fact graph and redesigns the main agent. Its first improvements are adapted 
 
 | Tool | What it does |
 |---|---|
-| `fact_search(query, limit)` | Ranked facts of the project (BM25, 20 by default), with `usable`. The n-th jump of the empty set is one word however it is written (`0'''`, `\emptyset'''`, `\emptyset^{(3)}`, `∅'''`, "third jump"), and common words weigh less (`search_words`, `ranked`) |
-| `fact_read(id)` | Statement, proof, dependencies, status, `usable` |
+| `fact_search(query, limit)` | Ranked facts of the project (BM25, 20 by default), with `usable`. The n-th jump of the empty set is one word however it is written (`0'''`, `\emptyset'''`, `\emptyset^{(3)}`, `∅'''`, "third jump"), and common words weigh less (`search_words`, `ranked`) From client 1.26.34: Chinese text is read as overlapping pairs of characters (3,290 of the 5,131 facts of the project of question 15 are in Chinese, and the search saw none of their words); Greek letters and scripts match their LaTeX (`Δ⁰₂` is `\Delta^0_2`), `\Delta` matches `Delta`, formatting commands are ignored, plurals and `colour` fold; a fact number in the query puts that fact first; and `what_they_build_on` lists, apart from the matches, up to 10 facts the 10 best matches depend on. Measured on that project: the search found one of the facts a fact depends on, from its title, 22% of the time (1% in Chinese); now 50% (54%), and a fact a query describes still comes first 80% of the time. Each fact's words are read once, not at every search (1.7 s a search before). |
+| `fact_read(id)` | Statement, proof, dependencies, the facts built on it (`used_by`, the 20 newest), status, `usable` |
 | `note_search(query, kinds)` | Ranked notes of the campaign |
 | `note_add(kind, claim, evidence)` | Shares a finding |
 | `fact_submit(title, kind, statement, proof, depends_on, glossary)` | Refuses an empty proof; otherwise runs the verifier; accepted, the fact is created on the platform with its review |
