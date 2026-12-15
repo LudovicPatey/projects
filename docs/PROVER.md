@@ -94,6 +94,11 @@ and fact graph and redesigns the main agent. Its first improvements are adapted 
    it. **Taken into account** lists what it had before it, finds a fact by its number, and opens an instruction asking the lead to
    read a fact it missed.
 8. Limits, working hours, paused projects and the run's own stops apply between rounds; a session has its own time limit.
+9. A session that never reached its tools (no call to the gateway) fails, with what it said, and the next round starts again:
+   it could read no fact, keep no note and submit nothing. The tools process takes its port, token and role as `--name=value`,
+   so a token starting with `-` cannot be read as an option (from client 1.26.32; before, one round in 64 lost its tools).
+   Structured Claude tasks (the periodic lead, the conversation, the verifier) run with `--strict-mcp-config`: no MCP server of
+   the member's account starts.
 
 ## Tools of a worker (served by the client)
 

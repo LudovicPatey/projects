@@ -26,7 +26,9 @@ prompt = sys.stdin.read()
 log = open(os.environ["HOME"] + "/claude.log", "a")
 def out(structured=None, result=""):
     print(json.dumps({"is_error": False, "result": result, "structured_output": structured, "modelUsage": {"claude-opus-5-5" if "--mcp-config" in a or "lanes" in prompt else "claude-sonnet-5-5": {"inputTokens": 5, "outputTokens": 5}}}))
-if "--mcp-config" in a:
+if "--mcp-config" in a and os.environ.get("FAKE_NO_TOOLS"):
+    out(result="The prover server never connected; here is unverified text.")
+elif "--mcp-config" in a:
     log.write("worker " + json.dumps(a) + "\\n")
     srv = json.loads(a[a.index("--mcp-config") + 1])["mcpServers"]["prover"]
     p = subprocess.Popen([srv["command"]] + srv["args"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
@@ -164,4 +166,47 @@ test('a full campaign: the lead gives lanes, a worker proves, its verifier judge
   assert.deepEqual(rounds.map((x) => [x.kind, x.status, x.facts, x.rejected]), [['worker', 'done', 1, 1], ['lead', 'done', 0, 0]]);
   const st = spawnSync('python3', [CLIENT, 'prove', 'stats', '--project', String(pid)], { encoding: 'utf8', env: env() });
   assert.match(st.stdout, /native\s+2 facts/); assert.match(st.stdout, /danus\s+0 facts/);
+});
+
+// Regression (15 December 2026, round 155 of campaign 4): the round's token began with "-", argparse read it as an option, the tools
+// process exited at once, and the worker spent eight minutes without reading, noting or submitting anything.
+test('the tools process starts whatever its token begins with', () => {
+  const r = python(`${LOAD}
+import subprocess
+class Box:
+    def call(self, name, args): return {"ok": 1}
+oq.secrets.token_urlsafe = lambda n: "-dash-" + "x" * 26
+g = oq.ProverGateway(Box())
+cmd = oq.tools_command(g)
+msgs = [{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}}, {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "fact_read", "arguments": {"id": 1}}}]
+p = subprocess.run(cmd, input="\\n".join(json.dumps(m) for m in msgs) + "\\n", capture_output=True, text=True, timeout=30)
+g.close()
+print(json.dumps([p.returncode, p.stdout.splitlines(), p.stderr[-300:]]))
+`);
+  assert.equal(r.status, 0, r.stderr);
+  const [code, lines, err] = JSON.parse(r.stdout.trim().split('\n').at(-1));
+  assert.equal(code, 0, err);
+  assert.equal(JSON.parse(lines[0]).result.serverInfo.name, 'prover');
+  assert.deepEqual(JSON.parse(JSON.parse(lines[1]).result.content[0].text), { ok: 1 }, 'the call reaches the gateway with the token');
+});
+
+test('a round whose AI never reached its tools fails, and says so', async () => {
+  const r = spawnSync('python3', [CLIENT, 'prove', 'run', '--project', String(pid), '--question', String(qid), '--workers', '1', '--once', '--provider', 'claude', '--model', 'claude-opus-5-5', '--verifier', 'claude', '--verifier-model', 'claude-sonnet-5-5'],
+    { encoding: 'utf8', env: { ...env(), FAKE_NO_TOOLS: '1' }, timeout: 120000 });
+  assert.match(r.stdout + r.stderr, /never reached the prover's tools/);
+  const c = (await app.call(ann, 'GET', `/api/projects/${pid}/prover/campaigns`)).data.campaigns[0];
+  const last = (await app.call(ann, 'GET', `/api/prover/campaigns/${c.id}`)).data.recent_rounds[0];
+  assert.equal(last.kind, 'worker');
+  assert.equal(last.status, 'failed', 'not recorded as a round done');
+});
+
+// Audit of 15 December 2026: every lead and conversation session started the member's claude.ai connectors (their documents among
+// them) while reading project text. Structured tasks now start no MCP server but their own.
+test('a structured Claude task starts no MCP server of the member\'s account', () => {
+  const r = python(`${LOAD}
+print(json.dumps(oq.provider_command("claude", None, {"type": "object"}, None, pathlib.Path("/tmp/w"), "opus", False)))`);
+  assert.equal(r.status, 0, r.stderr);
+  const cmd = JSON.parse(r.stdout.trim().split('\n').at(-1));
+  assert.ok(cmd.includes('--strict-mcp-config'));
+  assert.ok(!cmd.includes('--mcp-config'), 'and none of its own');
 });

@@ -60,7 +60,7 @@ import webbrowser
 import zipfile
 import zlib
 
-VERSION = "1.26.31"
+VERSION = "1.26.32"
 # The oldest desktop app this engine runs in. Raise it, with the app's version, only when the app itself must change (main.js,
 # engine.js, or a module the packaged build lacks): its users then get the full installer instead of an engine update.
 MIN_SHELL_VERSION = "1.26.0"
@@ -1552,8 +1552,10 @@ def safe_env(tool=None, api=None):
 def provider_command(provider, schema_path, schema, out_path, workdir, model, web, effort=None):
     if provider == "claude":
         tools = "Read,WebSearch" if web else "Read"
+        # --strict-mcp-config: no MCP server of the member's account (claude.ai connectors such as their documents) is started for a
+        # task that reads untrusted project text; before 15 December 2026 every lead and conversation session connected to them.
         cmd = ["claude", "-p", "--output-format", "json", "--json-schema", json.dumps(schema),
-               "--tools", tools, "--permission-mode", "dontAsk"]
+               "--tools", tools, "--permission-mode", "dontAsk", "--strict-mcp-config"]
         if web:
             cmd += ["--allowedTools", "WebSearch"]
     else:
@@ -1968,7 +1970,7 @@ proposed or agreed, with the members' "comments" on each: do not propose those s
 The fact comes from a source with its own conventions: its "glossary" and the quotations in "sources" tell what its symbols mean there.
 For each symbol, decide what it means in this fact. Rewrite it when the agreed notation gives that symbol another meaning, or writes this notion
 with another symbol. The members' "comments" on an entry explain its use: follow them. An entry with "status": "local" is not a project symbol:
-unfold it, or define it within the statement, for example "where $f \star g$ denotes the convolution of $f$ and $g$".
+unfold it, or define it within the statement, for example "where $f \\star g$ denotes the convolution of $f$ and $g$".
 An entry whose "variants" are instances is one general notion: a fact working in one of these settings keeps using it, without renaming it.
 An entry whose name ends with a setting in parentheses, such as "regular (graph)", is the meaning of the term in that setting. Use the entry of
 the fact's setting. Write the qualified name, or the bare term when the fact stays in that one setting, and then say in "local_notation" which
@@ -6572,8 +6574,8 @@ class ProverGateway:
     """The address the tools process reaches: on this computer only, with a token valid for one round."""
 
     def __init__(self, toolbox):
-        self.toolbox, self.token = toolbox, secrets.token_urlsafe(24)
-        box, token = toolbox, self.token
+        self.toolbox, self.token, self.calls = toolbox, secrets.token_urlsafe(24), 0
+        box, token, gate = toolbox, self.token, self
 
         class Handler(http.server.BaseHTTPRequestHandler):
             def log_message(self, *a):
@@ -6582,6 +6584,7 @@ class ProverGateway:
             def do_POST(self):
                 if not hmac.compare_digest(self.headers.get("X-OQ-Token", ""), token) or self.path != "/tool":
                     self.send_response(403); self.end_headers(); return
+                gate.calls += 1
                 try:
                     body = json.loads(self.rfile.read(min(int(self.headers.get("Content-Length") or 0), 2_000_000)) or b"{}")
                     out = {"result": box.call(str(body.get("name")), body.get("arguments") or {})}
@@ -6639,7 +6642,9 @@ def cmd_prover_tools(a):
 def tools_command(gateway, role="worker"):
     """How the AI tool launches the tools process: this client, with the address and the token of the round."""
     me = [sys.executable] if getattr(sys, "frozen", False) else [sys.executable, os.path.realpath(__file__)]
-    return me + ["prover-tools", "--port", str(gateway.port), "--token", gateway.token, "--role", role]
+    # One argument each: a token starting with "-" (one round in 64) was read as an option, and the tools never started (round 155,
+    # 15 December 2026: "argument --token: expected one argument").
+    return me + ["prover-tools", f"--port={gateway.port}", f"--token={gateway.token}", f"--role={role}"]
 
 
 def worker_command(provider, gateway, workdir, model, web, role="worker", effort=None):
@@ -6880,6 +6885,10 @@ def prover_round(api, campaign, round_, opts):
                         refused = codex_tools_refused(out)
                         if refused:
                             raise RuntimeError(f"codex could not use the prover's tools: {refused[:300]}")
+                    if not gate.calls:
+                        # A session that never reached its tools read no fact, kept no note and could submit nothing: on 15 December 2026
+                        # round 155 worked eight minutes this way and was recorded as done. It fails, so that the next round starts again.
+                        raise RuntimeError(f"{opts.provider} never reached the prover's tools, so nothing it did was checked or kept. It said: {said[:400]}")
                 except subprocess.TimeoutExpired:
                     active += time.time() - began
                     Ledger().add(seconds=time.time() - began)

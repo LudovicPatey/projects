@@ -98,7 +98,7 @@ def rpc(method, params=None):
 rpc("initialize", {})
 names = [t["name"] for t in rpc("tools/list")["result"]["tools"]]
 call = lambda name, args={}: json.loads(rpc("tools/call", {"name": name, "arguments": args})["result"]["content"][0]["text"])
-role = srv["args"][srv["args"].index("--role") + 1]
+role = next(x.split("=", 1)[1] for x in srv["args"] if x.startswith("--role="))
 if role == "lead":
     out = {"names": names, "state": call("state"), "set": call("set_guidance", {"summary": "Two routes.", "elaboration": "Handover.", "guidance": "Push ultrafilters.", "lanes": [{"title": "Ultrafilters", "task": "Build one."}, {"title": "Counterexamples", "task": "Try triples."}]}),
            "fact": call("fact_submit", {"title": "x", "statement": "s", "proof": "p"}), "note": call("note_add", {"kind": "conclusion", "claim": "c", "evidence": "e"}),
@@ -135,6 +135,11 @@ srv = json.loads(a[a.index("--mcp-config") + 1])["mcpServers"]["prover"] if "--m
 if not srv:
     print(json.dumps({"is_error": False, "result": "", "structured_output": {"ok": "ok"}, "modelUsage": {"claude-opus-5-5": {}}})); sys.exit()
 with open(os.environ["HOME"] + "/sessions.log", "a") as f: f.write(("woken" if "You are woken up again: call state" in prompt else "first") + "\\n")
+# Like a real lead, it looks at the state each time (a session that reaches no tool fails: 15 December 2026).
+p = subprocess.Popen([srv["command"]] + srv["args"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+for i, m in enumerate([("initialize", {}), ("tools/call", {"name": "state", "arguments": {}})]):
+    p.stdin.write(json.dumps({"jsonrpc": "2.0", "id": i + 1, "method": m[0], "params": m[1]}) + "\\n"); p.stdin.flush(); p.stdout.readline()
+p.stdin.close(); p.wait()
 print(json.dumps({"is_error": False, "result": "Nothing new.", "modelUsage": {"claude-opus-5-5": {}}}))
 `, { mode: 0o755 });
   const c = (await app.call(key, 'POST', `/api/projects/${pid}/prover/campaigns`, { lead_mode: 'continuous' })).data;
