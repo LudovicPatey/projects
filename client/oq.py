@@ -58,7 +58,7 @@ import webbrowser
 import zipfile
 import zlib
 
-VERSION = "1.26.28"
+VERSION = "1.26.29"
 # The oldest desktop app this engine runs in. Raise it, with the app's version, only when the app itself must change (main.js,
 # engine.js, or a module the packaged build lacks): its users then get the full installer instead of an engine update.
 MIN_SHELL_VERSION = "1.26.0"
@@ -521,6 +521,26 @@ def claude_fixed_name(model_id):
     return f"{claude_version_name(model_id)}, this version only"
 
 
+# Rewriting a fact in the project notation renames symbols and keeps the mathematics: a lighter model does it, and a strong model
+# checks each rewrite (rewrite_check). Project 1 had 5,089 facts, 4,674 of them waiting for a rewrite (15 December 2026); 248 of
+# the 354 rewrite tasks of December ran on Opus. Proposing the notation itself keeps the strong model.
+REWRITE_AUTO = {"claude": "sonnet"}
+
+
+def codex_light_model(wait=False):
+    """The newest Luna model the ChatGPT account offers, OpenAI's model for focused, high-volume work, or None."""
+    luna = [x["id"] for x in codex_models(wait) if re.fullmatch(r"gpt-\d+(?:\.\d+)?-luna", str(x["id"]))]
+    return max(luna, key=lambda m: [int(n) for n in re.findall(r"\d+", m)], default=None)
+
+
+def rewrite_model(provider):
+    """The model that rewrites facts in the project notation: the one chosen for the project notation, or else a lighter one."""
+    value = ((load_prefs().get("models") or {}).get(provider) or {}).get("notation")
+    if value and value != "auto":
+        return value
+    return REWRITE_AUTO.get(provider) or (codex_light_model(True) if provider == "codex" else None) or chosen_model(provider, "notation")
+
+
 def chosen_model(provider, kind):
     """The model set for this work, or None to let the AI tool decide."""
     value = ((load_prefs().get("models") or {}).get(provider) or {}).get(kind)
@@ -778,7 +798,8 @@ def models_public():
     auto = {tool: {**MODEL_AUTO[tool], **{x["id"]: TIER_MODEL[tool].get(x["tier"]) for x in extra if TIER_MODEL[tool].get(x["tier"])}} for tool in MODEL_AUTO}
     # The model "Automatic" stands for with ChatGPT: the one set in Codex, or else the account's default. The page names it.
     codex_auto = codex_default_model() or next((x["id"] for x in codex_models() if x["default"]), None)
-    return {"choices": prefs, "prover": prover, "auto": auto, "codex_auto": codex_auto, "procedures": [{"id": x["id"], "label": x["label"]} for x in extra], "suggest": {"claude": claude_choices(),
+    rewrite_auto = {"claude": REWRITE_AUTO["claude"], "codex": codex_light_model()}
+    return {"choices": prefs, "prover": prover, "auto": auto, "codex_auto": codex_auto, "rewrite_auto": rewrite_auto, "procedures": [{"id": x["id"], "label": x["label"]} for x in extra], "suggest": {"claude": claude_choices(),
                         "codex": [{"id": "auto", "label": "Automatic"}, *[{"id": x["id"], "label": x["label"]} for x in codex_models()]]},
             "names": {v: claude_fixed_name(v) for v in {x for c in prefs.values() for x in (c or {}).values()} if claude_fixed_name(v)}}
 
@@ -939,7 +960,7 @@ def lean_setup(say):
 def process_notation(api, task, opts, workdir):
     """Proposes notation entries for the project, or writes one fact again in the agreed notation."""
     rephrase = task.get("source_type") == "fact"
-    wanted = opts.model or chosen_model(opts.provider, "notation")
+    wanted = opts.model or (rewrite_model(opts.provider) if rephrase else chosen_model(opts.provider, "notation"))
     answer, model, seconds = run_ai(opts.provider, build_prompt(task), SCHEMAS["notation_rephrase" if rephrase else "notation_propose"], workdir, wanted, False, opts.timeout)
     remember_alias(wanted, model)
     answer = scrub(answer, api.key)
@@ -1017,7 +1038,7 @@ def process_procedure(api, task, opts):
                 pass  # the question can still be answered from the thread
         public = {k: task.get(k) for k in ("id", "kind", "source_type", "source_id", "prompt_text")}
         (workdir / "task.json").write_text(json.dumps({"task": public, **task["context"]}, ensure_ascii=False, indent=1), encoding="utf-8")
-        tool, wanted = opts.provider, opts.model or chosen_model(opts.provider, task["kind"])
+        tool, wanted = opts.provider, opts.model or (rewrite_model(opts.provider) if task["kind"] == "notation" else chosen_model(opts.provider, task["kind"]))
         if recipe.get("independent") and task.get("ai_model") and tool_of(task["ai_model"]) != opts.provider:
             # The platform chose this computer's other AI, another company's: its check of the proofs is the more independent.
             tool, wanted = tool_of(task["ai_model"]), task["ai_model"]
@@ -1940,7 +1961,8 @@ Give each setting its own entry, with the setting in parentheses in the "symbol"
 or "dual (polytope)". Keep a plain "regular" entry only for a general definition, valid in every setting. Explain the abbreviation
 of the setting in "meaning". "notation" lists the entries already
 proposed or agreed, with the members' "comments" on each: do not propose those symbols again, but use the comments to see what the team prefers. Propose at most 30 entries. People decide which entries the project adopts.""",
-    "notation_rephrase": """TASK: write the fact in "fact" in task.json again in the project's agreed notation, listed in "notation".
+    "notation_rephrase": """TASK: write the fact in "fact" in task.json again in the project's agreed notation, listed in "notation". "notation" gives in full the entries this text uses;
+"other_notation" lists every other entry in short, its symbol, status and the start of its meaning: when the text writes one of those notions, use it.
 The fact comes from a source with its own conventions: its "glossary" and the quotations in "sources" tell what its symbols mean there.
 For each symbol, decide what it means in this fact. Rewrite it when the agreed notation gives that symbol another meaning, or writes this notion
 with another symbol. The members' "comments" on an entry explain its use: follow them. An entry with "status": "local" is not a project symbol:
@@ -9031,6 +9053,8 @@ const num=(k,l,h,min,max)=>`<label class=f>${e(l)}<small>${e(h)}</small><input t
 let MD=null,MO={},MP=null;const modelTool=()=>MP||(S.provider==='codex'?'codex':'claude');
 const short=l=>String(l||'').replace(/ \(latest\)$/,'');const shortOf=o=>o.short||short(o.label);
 const autoLabel=(p,k)=>{const t=p;const a=S.models.auto[p]?.[k]||(t==='codex'?S.models.codex_auto:null);const o=(S.models.suggest[t]||[]).find(x=>x.id===a);return a?'Automatic · '+(o?shortOf(o):a):'Automatic · your '+toolName(t)+' default'};
+// What Automatic rewrites facts with: named under the Project notation row, since the menu shows one model.
+const rewriteNote=p=>{if(mv(p,'notation')!=='auto')return' The model chosen here also rewrites the facts.';const r=S.models.rewrite_auto?.[p];const o=(S.models.suggest[p]||[]).find(x=>x.id===r);return r?' Automatic rewrites them with '+(o?shortOf(o):r)+', a lighter model, and a strong model checks each rewrite.':''};
 const optsHtml=(items,val)=>{let out='',g=null;for(const o of items){if((o.group||null)!==g){if(g)out+='</optgroup>';g=o.group||null;if(g)out+=`<optgroup label="${e(g)}">`}out+=`<option value="${e(o.id)}" ${o.id===val?'selected':''}>${e(o.label)}</option>`}return out+(g?'</optgroup>':'')};
 const pickModel=(k,val,list,p,off,label=k)=>MO[k]?`<input type=text data-md=${k} placeholder="Exact model name" aria-label="Model for ${e(label)}" ${off?'disabled':''} value="${e(val==='auto'?'':val)}">`:`<select data-msel=${k} aria-label="Model for ${e(label)}" ${off?'disabled':''}>${optsHtml([{id:'auto',label:autoLabel(p,k)},...list.filter(o=>o.id!=='auto').map(o=>({id:o.id,label:o.short?o.label:short(o.label),group:o.group})),...(val==='auto'||list.some(o=>o.id===val)?[]:[{id:val,label:(S.models.names||{})[val]||val}]),{id:'__other',label:'Other model…'}],val)}</select>`;
 const mv=(p,k)=>MD?.[k]??(S.models.choices[p]?.[k]||'auto');
@@ -9039,7 +9063,7 @@ const WORK=[['Reading and organizing',[['extract','Extract facts','From new file
  ['Checking',[['review','Independent review','Checks a fact written by another model, when a member asks.'],['lean','Lean proofs','Writes and compiles a Lean proof, when a member asks. Needs Lean, below.'],['latex','LaTeX documents','Compiles the LaTeX document of a checked proof, when a member asks. Needs LaTeX on this computer; uses no AI.']]],
 ];
 const sw=(attr,on,label)=>`<input type=checkbox class=switch ${attr} ${on?'checked':''} aria-label="${e(label)}">`;
-const workRow=(k,l,d,p)=>{const on=draft.kinds.includes(k);return`<div class="wrow ${on?'':'off'}"><label class=wmain>${sw('data-k='+k,on,l)}<span><b>${e(l)}</b><small>${e(d)}</small></span></label><div class=wmodel>${k==='latex'?'<small>Local compiler</small>':pickModel(k,mv(p,k),S.models.suggest[p],p,!on,l)}</div></div>`};
+const workRow=(k,l,d,p)=>{const on=draft.kinds.includes(k);return`<div class="wrow ${on?'':'off'}"><label class=wmain>${sw('data-k='+k,on,l)}<span><b>${e(l)}</b><small>${e(d+(k==='notation'?rewriteNote(p):''))}</small></span></label><div class=wmodel>${k==='latex'?'<small>Local compiler</small>':pickModel(k,mv(p,k),S.models.suggest[p],p,!on,l)}</div></div>`};
 const leanRow=()=>{const l=S.lean||{},j=S.jobs.lean?.running;if(!l.available)return'';return`<div class="wrow sub"><div class=wmain><span><b>${l.ready?'Lean '+e(l.version)+' is installed':j?'Installing Lean…':'Lean is not installed'}</b><small>${l.ready?'Proofs compile with no network and no access to your files.':'Needs about '+l.min_free_gb+' GB of free disk space, mostly for Mathlib.'}</small></span></div>${l.ready?'':`<button class=btn data-a=leansetup ${j?'disabled':''}>${j?'Installing…':'Install Lean'}</button>`}</div>`};
 const procSection=p=>{const P=S.procedures||[];if(!P.length)return'';const on=x=>(draft.procedures||{})[x.id]??(draft.auto_procedures||x.default_on);return`<section class=panel><h2>Added by the platform</h2><p class=hint>Reasoning only: the model reads the task and answers, with no access to your files.</p>${P.map(x=>{const o=on(x)&&x.runnable;return`<div class="wrow ${o?'':'off'}"><label class=wmain>${sw(`data-pk="${e(x.id)}" ${x.runnable?'':'disabled'}`,o,x.label)}<span><b>${e(x.label)}</b><small>${e(x.description)}${x.capabilities.includes('web_search')?' Searches the web.':''}${x.runnable?'':' Needs a newer client.'}</small></span></label><div class=wmodel>${x.runnable?pickModel(x.id,mv(p,x.id),S.models.suggest[p],p,!o,x.label):''}</div></div>`}).join('')}<div class="wrow sub"><label class=wmain>${sw('data-autop',draft.auto_procedures,'Turn on new kinds of work automatically')}<span><b>Turn on new kinds of work automatically</b><small>When the platform adds one. Otherwise each stays off until you turn it on here.</small></span></label></div></section>`};
 const dirty=()=>!!(MD&&Object.keys(MD).length)||Object.keys(S.limits).some(k=>JSON.stringify(draft[k])!==JSON.stringify(S.limits[k]));

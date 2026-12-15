@@ -104,7 +104,8 @@ An entry of "notation" whose "params" have an empty "type" does not say what it 
 "meaning", copied exactly, and its "params" with their types; this only fills the types in. Propose at most 30 entries. People decide which entries the project adopts.
 TXT,
         'notation_rephrase' => <<<'TXT'
-TASK: write the fact in "fact" in task.json again in the project's agreed notation, listed in "notation".
+TASK: write the fact in "fact" in task.json again in the project's agreed notation, listed in "notation". "notation" gives in full the entries this text uses;
+"other_notation" lists every other entry in short, its symbol, status and the start of its meaning: when the text writes one of those notions, use it.
 Write the entire fact in English, whatever its source language, even when "notation" is empty or no symbol changes.
 Translate the title, statement, every proof step, intuition, local glossary meanings, explanations and any doubt. Keep proper
 names, identifiers, reference tokens, citations, symbols and LaTeX intact except for agreed notation changes. Translate prose
@@ -137,7 +138,8 @@ of the rewritten fact that is not a project symbol, including the local entries 
 "symbol" as the fact writes it, "meaning_here", and "project_symbol", the agreed symbol now used. Fill "proof" only if the fact has a proof.
 TXT,
         'notation_rephrase_batch' => <<<'TXT'
-TASK: "facts_to_rewrite" in task.json lists several facts to write again in the project's agreed notation, listed in "notation".
+TASK: "facts_to_rewrite" in task.json lists several facts to write again in the project's agreed notation, listed in "notation". "notation" gives in full the entries this text uses;
+"other_notation" lists every other entry in short, its symbol, status and the start of its meaning: when the text writes one of those notions, use it.
 Treat each one on its own, as the fact described below, with its own "glossary" and "sources". When a fact has an
 "earlier_rewrite_problem", an earlier rewrite changed its meaning in that way: avoid it this time. Answer in "facts", one entry per fact,
 with its "fact_id", in the same order. A fact you cannot rewrite faithfully: leave it out, rather than guess.
@@ -193,7 +195,8 @@ summary instead of the work, or a theorem number you could not see, say in "doub
 result until a person accepts or disputes it. Otherwise "doubt" is an empty string.
 TXT,
         'rewrite_check' => <<<'TXT'
-TASK: "rewrites" in task.json lists facts that an AI wrote again in the project's notation, listed in "notation". For each one, compare
+TASK: "rewrites" in task.json lists facts that an AI wrote again in the project's notation: "notation" gives in full the entries these
+facts use, "other_notation" every other entry in short. For each one, compare
 its English "rewrite" with its "original" in the source language. Check the translation of the title, statement, proof,
 intuition and glossary. Flag missing or untranslated prose or a change of meaning as unfaithful. A faithful translation is
 allowed. Write your note in English. Say whether the rewrite states exactly the same mathematics: the same objects, hypotheses,

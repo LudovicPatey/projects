@@ -262,9 +262,25 @@ final class NotationController
      */
     public static function factHashes(int $pid): array
     {
-        if ((self::$factHashCache[$pid]['epoch'] ?? null) === Db::$notationEpoch) return self::$factHashCache[$pid]['hashes'];
+        return self::factNotation($pid)['hashes'];
+    }
+
+    /**
+     * The entries each fact uses, as its fingerprint counts them: what a rewrite of the fact, or its check, is given in full. The whole
+     * notation was given to every batch: 258,390 characters for 338 entries, cut at 300, beside at most 40,000 of facts (December 2026).
+     * @return array<int, list<int>> entry ids by fact id
+     */
+    public static function factEntries(int $pid): array
+    {
+        return self::factNotation($pid)['entries'];
+    }
+
+    /** @return array{hashes: array<int, string>, entries: array<int, list<int>>} */
+    private static function factNotation(int $pid): array
+    {
+        if ((self::$factHashCache[$pid]['epoch'] ?? null) === Db::$notationEpoch) return self::$factHashCache[$pid]['value'];
         $out = \App\ProjectCache::get($pid, 'fact-hashes', fn() => self::computeFactHashes($pid));
-        self::$factHashCache[$pid] = ['epoch' => Db::$notationEpoch, 'hashes' => $out];
+        self::$factHashCache[$pid] = ['epoch' => Db::$notationEpoch, 'value' => $out];
         return $out;
     }
 
@@ -296,16 +312,18 @@ final class NotationController
             usort($tokens, fn($a, $b) => $df[$a] <=> $df[$b]);
             if ($df[$tokens[0]] > 0) $keys[$id][] = $tokens[0];
         }
-        $out = [];
+        $out = ['hashes' => [], 'entries' => []];
         foreach ($facts as $fid => $x) {
             // Different fingerprint from pre-translation rewrites, including previously "unchanged" facts.
             $uses = $x['translate'] !== null ? ['english-v1', $x['translate']] : [];
+            $ids = [];
             foreach ($entries as $n) {
                 foreach ($keys[(int)$n['id']] ?? [] as $token) {
-                    if (isset($x['tokens'][$token])) { $uses[] = [(int)$n['id'], $n['symbol_key'], $n['meaning_html'], $n['status'] === 'local' ? 'local' : '']; break; }
+                    if (isset($x['tokens'][$token])) { $uses[] = [(int)$n['id'], $n['symbol_key'], $n['meaning_html'], $n['status'] === 'local' ? 'local' : '']; $ids[] = (int)$n['id']; break; }
                 }
             }
-            $out[$fid] = $uses ? sha1(json_encode($uses)) : self::EMPTY;
+            $out['hashes'][$fid] = $uses ? sha1(json_encode($uses)) : self::EMPTY;
+            if ($ids) $out['entries'][$fid] = $ids;
         }
         return $out;
     }
@@ -366,7 +384,7 @@ final class NotationController
     }
 
     /** The entries for an AI client: agreed ones are binding, proposed ones are suggestions. */
-    public static function forTask(int $pid, bool $agreedOnly, bool $withLocal = true): array
+    public static function forTask(int $pid, bool $agreedOnly, bool $withLocal = true, ?array $only = null): array
     {
         // The members' discussion of each entry, so that an AI proposing or rewriting takes it into account.
         $talk = [];
@@ -377,7 +395,28 @@ final class NotationController
             'decided_by' => self::decidedBy($n), 'params' => self::paramsOf($n),
             'note' => $n['note_html'] ? Sanitizer::toText((string)$n['note_html']) : null, 'variants' => json_decode((string)$n['variants_json'], true) ?: [],
             'comments' => array_slice($talk[(int)$n['id']] ?? [], -20)],
-            Db::all("SELECT * FROM notations WHERE project_id = ? AND status " . ($agreedOnly ? ($withLocal ? "IN ('agreed', 'local')" : "= 'agreed'") : "<> 'rejected'") . ' ORDER BY symbol_key LIMIT 300', [$pid]));
+            array_values(array_filter(Db::all("SELECT * FROM notations WHERE project_id = ? AND status " . ($agreedOnly ? ($withLocal ? "IN ('agreed', 'local')" : "= 'agreed'") : "<> 'rejected'") . ' ORDER BY symbol_key' . ($only === null ? ' LIMIT 300' : ''), [$pid]),
+                fn($n) => $only === null || in_array((int)$n['id'], $only, true))));
+    }
+
+    /**
+     * The notation of a rewrite, or of its check, for these facts: in full ("notation") the entries they use, and every other agreed or
+     * local entry in short ("other_notation": its symbol, status and the start of its meaning), so that a notion the facts write with a spelling
+     * no entry records still finds its project symbol. @param list<int> $facts
+     * @return array{notation: list<array>, other_notation: list<array{id: int, symbol: string, status: string, meaning: string}>}
+     */
+    public static function forFacts(int $pid, array $facts): array
+    {
+        $uses = self::factEntries($pid);
+        $ids = [];
+        foreach ($facts as $f) foreach ($uses[(int)$f] ?? [] as $id) $ids[$id] = true;
+        $other = [];
+        foreach (Db::all("SELECT id, symbol, meaning_html, status FROM notations WHERE project_id = ? AND status IN ('agreed', 'local') ORDER BY symbol_key", [$pid]) as $n) {
+            if (isset($ids[(int)$n['id']])) continue;
+            $m = Sanitizer::toText((string)$n['meaning_html']);
+            $other[] = ['id' => (int)$n['id'], 'symbol' => $n['symbol'], 'status' => $n['status'], 'meaning' => mb_strlen($m) > 140 ? rtrim(mb_substr($m, 0, 140)) . '…' : $m];
+        }
+        return ['notation' => self::forTask($pid, true, true, array_keys($ids)), 'other_notation' => $other];
     }
 
     /**

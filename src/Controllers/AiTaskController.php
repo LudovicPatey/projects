@@ -1361,7 +1361,8 @@ final class AiTaskController
             }
         }
         if ($t['kind'] === 'notation' && $type === 'sweep') {
-            // A batch of facts to write again in the agreed notation, each with what its source meant by its symbols.
+            // A batch of facts to write again in the agreed notation, each with what its source meant by its symbols, and the entries they use.
+            $ctx = NotationController::forFacts($pid, self::batchFacts($t)) + $ctx;
             $ctx['facts_to_rewrite'] = [];
             foreach (self::batchFacts($t) as $fid) {
                 $f = Db::one('SELECT f.id, f.label, f.title, f.kind, f.current_revision, r.statement_html, r.proof_html, r.intuition_html, r.glossary_json FROM facts f JOIN fact_revisions r ON r.fact_id = f.id AND r.revision_no = f.current_revision WHERE f.id = ?', [$fid]);
@@ -1386,8 +1387,8 @@ final class AiTaskController
             if ($doc) $ctx['document'] = $doc;
         }
         if ($t['kind'] === 'rewrite_check') {
-            // Each rewrite beside the original it must say exactly, with the notation it follows.
-            $ctx['notation'] = NotationController::forTask($pid, true, true);
+            // Each rewrite beside the original it must say exactly, with the notation it follows: the entries of its fact in full.
+            $ctx = NotationController::forFacts($pid, array_map('intval', array_column(Db::all('SELECT fact_id FROM fact_rephrasings WHERE id IN (' . (implode(',', array_map('intval', self::batchItems($t))) ?: '0') . ')'), 'fact_id'))) + $ctx;
             $ctx['rewrites'] = [];
             foreach (self::batchItems($t) as $xid) {
                 $x = Db::one('SELECT x.*, f.label, f.title AS o_title, r.intuition_html AS o_intuition, r.statement_html AS o_statement, r.proof_html AS o_proof, r.glossary_json FROM fact_rephrasings x JOIN facts f ON f.id = x.fact_id
@@ -1516,6 +1517,7 @@ final class AiTaskController
                 }
             }
             if ($t['kind'] === 'notation') {
+                $ctx = NotationController::forFacts($pid, [$id]) + $ctx;
                 $ctx['fact']['intuition'] = Sanitizer::toText((string)$rev['intuition_html']);
                 $g = $rev['glossary_json'];
                 $ctx['fact']['glossary'] = json_decode((string)$g, true) ?: null;
@@ -1565,6 +1567,9 @@ final class AiTaskController
             $ctx['latex'] = ['files' => ['main.tex' => $x['tex']] + ($x['bib'] !== '' ? ['refs.bib' => $x['bib']] : []), 'sha256' => $x['sha256'], 'title' => $x['title'], 'facts' => $x['facts']];
         }
         if (isset($ctx['question']['body_html'])) { $ctx['question']['body'] = Sanitizer::toText((string)$ctx['question']['body_html']); unset($ctx['question']['body_html']); }
+        // A rewrite in the project notation, and its check, read each fact on its own: not the project's 500 newest facts, its references
+        // and its questions, which made most of every such task (December 2026, 5,089 facts to rewrite).
+        if ($t['kind'] === 'notation' && in_array($type, ['fact', 'sweep'], true) || $t['kind'] === 'rewrite_check') unset($ctx['facts'], $ctx['bibliography'], $ctx['questions']);
         return $ctx;
     }
 

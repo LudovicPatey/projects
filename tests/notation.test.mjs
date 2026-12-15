@@ -236,7 +236,8 @@ test('a local notation is unfolded by rewrites, and a general notion lists its s
   await clear();
   await app.call(ann, 'POST', `/api/projects/${pid}/ai/tasks`, { kind: 'notation', source_type: 'fact', source_id: b });
   const t = await claim();
-  assert.ok(t.context.notation.some((x) => x.status === 'local'), 'a rewrite knows what to unfold');
+  // The fact writes ⊕, not \\oplus: the entry is not among those it uses, and comes in short, with its status (15 December 2026).
+  assert.ok([...t.context.notation, ...t.context.other_notation].some((x) => x.status === 'local'), 'a rewrite knows what to unfold');
   await app.call(key, 'POST', `/api/ai/tasks/${t.id}/release`, { lease: t.lease });
   await clear();
 });
