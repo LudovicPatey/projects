@@ -2,6 +2,7 @@
 declare(strict_types=1);
 
 require __DIR__ . '/../src/bootstrap.php';
+App\FatalLog::register(); // errors PHP cannot catch reach the journal too
 
 use App\{Auth, Config, HttpError, Request, Response};
 use App\Controllers\{AgentController, AiTaskController, AuthController, BibController, ChatController, CommentController, SourcesController, ConsolidationController, ConversationController, DashboardController,
