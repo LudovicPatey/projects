@@ -26,6 +26,7 @@ final class ProverController
     private const ROUND_LIMIT = 4 * 3600; // a round still running after this is abandoned
     // A lead runs at most an hour (a session) and usually minutes: one whose client died blocked every lead for 4 hours, and the
     // guidance went stale meanwhile (16 December 2026).
+    public const MAX_QUESTIONS = 20; // the questions one proof search works on
     private const LEAD_LIMIT = 90 * 60;
     private const MAX_LANES = 8;
     private const MAX_ROUTES = 16;
@@ -42,15 +43,23 @@ final class ProverController
         $pid = $r->int('pid');
         Access::member($pid);
         if (!Auth::isClient()) throw new HttpError(403, 'Start proof searches manually from your AI client.');
-        $qid = (int)$r->input('question_id') ?: null;
-        if ($qid && !Db::value('SELECT 1 FROM open_questions WHERE id = ? AND project_id = ? AND deleted_at IS NULL', [$qid, $pid])) throw new HttpError(422, 'This question is not in the project.');
-        $c = Db::one('SELECT * FROM prover_campaigns WHERE project_id = ? AND ' . ($qid ? 'question_id = ?' : 'question_id IS NULL') . " AND status = 'active' ORDER BY id DESC LIMIT 1",
-            $qid ? [$pid, $qid] : [$pid]);
+        // The questions chosen, in their order: each one alone, never its sub-questions unless they are chosen too (asked on
+        // 16 December 2026). The first is the campaign's question, where its strategy is written.
+        $raw = $r->input('question_ids');
+        $qids = array_values(array_unique(array_filter(array_map('intval', is_array($raw) ? $raw : [$r->input('question_id')]))));
+        if (count($qids) > self::MAX_QUESTIONS) throw new HttpError(422, 'A proof search works on ' . self::MAX_QUESTIONS . ' questions at most.');
+        foreach ($qids as $q) {
+            if (!Db::value('SELECT 1 FROM open_questions WHERE id = ? AND project_id = ? AND deleted_at IS NULL', [$q, $pid])) throw new HttpError(422, "Question $q is not in the project.");
+        }
+        $qid = $qids[0] ?? null;
+        $set = count($qids) > 1 ? json_encode($qids) : null;
+        $c = Db::one('SELECT * FROM prover_campaigns WHERE project_id = ? AND ' . ($qid ? 'question_id = ?' : 'question_id IS NULL') . ' AND '
+            . ($set ? 'question_ids_json = ?' : 'question_ids_json IS NULL') . " AND status = 'active' ORDER BY id DESC LIMIT 1", array_merge([$pid], $qid ? [$qid] : [], $set ? [$set] : []));
         $mode = $r->str('lead_mode');
         if ($mode !== '' && !in_array($mode, self::LEAD_MODES, true)) throw new HttpError(422, 'lead_mode must be periodic or continuous.');
         if (!$c) {
             $now = Db::now();
-            $id = Db::insert('prover_campaigns', ['project_id' => $pid, 'question_id' => $qid, 'goal_text' => mb_substr(trim($r->str('goal')), 0, 4000) ?: null,
+            $id = Db::insert('prover_campaigns', ['project_id' => $pid, 'question_id' => $qid, 'question_ids_json' => $set, 'goal_text' => mb_substr(trim($r->str('goal')), 0, 4000) ?: null,
                 'status' => 'active', 'lead_mode' => $mode ?: 'periodic', 'created_by' => Auth::id(), 'created_at' => $now, 'updated_at' => $now]);
             $c = Db::one('SELECT * FROM prover_campaigns WHERE id = ?', [$id]);
         } elseif ($mode !== '' && $mode !== $c['lead_mode']) {
@@ -630,13 +639,22 @@ final class ProverController
         return ['id' => (int)$x['id'], 'trigger' => $x['trigger_text'], 'model' => $x['ai_model'], 'at' => $x['created_at']] + (json_decode((string)$x['body_json'], true) ?: []);
     }
 
-    /** The strategies of the campaign's question that the team wrote: everything but the campaign's own, which the lead writes. */
+    /** Every question a campaign works on, in the order chosen: the first is its question_id. */
+    public static function questionsOf(array $c): array
+    {
+        $ids = json_decode((string)($c['question_ids_json'] ?? ''), true);
+        return is_array($ids) && $ids ? array_map('intval', $ids) : ($c['question_id'] ? [(int)$c['question_id']] : []);
+    }
+
+    /** The strategies of the campaign's questions that the team wrote: everything but the campaign's own, which the lead writes. */
     private static function teamStrategies(array $c): array
     {
-        if (!$c['question_id']) return [];
-        $rows = Db::all('SELECT s.id, s.title, s.status, v.body_html FROM proof_strategies s JOIN strategy_revisions v ON v.strategy_id = s.id AND v.revision_no = s.current_revision
-                         WHERE s.question_id = ? AND s.deleted_at IS NULL AND s.id <> ? ORDER BY s.id', [$c['question_id'], (int)$c['strategy_id']]);
-        return array_map(fn($x) => ['id' => (int)$x['id'], 'title' => $x['title'], 'status' => $x['status'], 'body' => mb_substr(Sanitizer::toText((string)$x['body_html']), 0, 4000)], $rows);
+        $qids = self::questionsOf($c);
+        if (!$qids) return [];
+        [$in, $args] = Db::in($qids);
+        $rows = Db::all("SELECT s.id, s.title, s.status, s.question_id, v.body_html FROM proof_strategies s JOIN strategy_revisions v ON v.strategy_id = s.id AND v.revision_no = s.current_revision
+                         WHERE s.question_id IN $in AND s.deleted_at IS NULL AND s.id <> ? ORDER BY s.id", array_merge($args, [(int)$c['strategy_id']]));
+        return array_map(fn($x) => ['id' => (int)$x['id'], 'title' => $x['title'], 'status' => $x['status'], 'question_id' => (int)$x['question_id'], 'body' => mb_substr(Sanitizer::toText((string)$x['body_html']), 0, 4000)], $rows);
     }
 
     /**
@@ -646,22 +664,26 @@ final class ProverController
      */
     private static function relatedStrategies(array $c): array
     {
-        $qid = (int)$c['question_id'];
-        if (!$qid) return [];
+        $chosen = self::questionsOf($c);
+        if (!$chosen) return [];
+        // Around each chosen question; a chosen question is never only related, its strategies are the team's.
         $related = [];
-        $cur = Db::one('SELECT parent_id FROM open_questions WHERE id = ?', [$qid]);
-        for ($i = 0, $up = (int)($cur['parent_id'] ?? 0); $up && $i < 10 && !isset($related[$up]); $i++) {
-            $q = Db::one('SELECT id, parent_id FROM open_questions WHERE id = ? AND deleted_at IS NULL', [$up]);
-            if (!$q) break;
-            $related[$up] = $i === 0 ? 'parent question' : 'ancestor question';
-            $up = (int)$q['parent_id'];
+        foreach ($chosen as $qid) {
+            $cur = Db::one('SELECT parent_id FROM open_questions WHERE id = ?', [$qid]);
+            for ($i = 0, $up = (int)($cur['parent_id'] ?? 0); $up && $i < 10 && !isset($related[$up]); $i++) {
+                $q = Db::one('SELECT id, parent_id FROM open_questions WHERE id = ? AND deleted_at IS NULL', [$up]);
+                if (!$q) break;
+                $related[$up] = $i === 0 ? 'parent question' : 'ancestor question';
+                $up = (int)$q['parent_id'];
+            }
+            for ($level = [$qid], $i = 0; $level && $i < 10; $i++) {
+                $marks = implode(',', array_fill(0, count($level), '?'));
+                $level = array_map(fn($x) => (int)$x['id'], Db::all("SELECT id FROM open_questions WHERE parent_id IN ($marks) AND deleted_at IS NULL", $level));
+                $level = array_values(array_filter($level, fn($id) => !isset($related[$id]) && $id !== $qid));
+                foreach ($level as $id) $related[$id] = 'sub-question';
+            }
         }
-        for ($level = [$qid], $i = 0; $level && $i < 10; $i++) {
-            $marks = implode(',', array_fill(0, count($level), '?'));
-            $level = array_map(fn($x) => (int)$x['id'], Db::all("SELECT id FROM open_questions WHERE parent_id IN ($marks) AND deleted_at IS NULL", $level));
-            $level = array_values(array_filter($level, fn($id) => !isset($related[$id]) && $id !== $qid));
-            foreach ($level as $id) $related[$id] = 'sub-question';
-        }
+        foreach ($chosen as $qid) unset($related[$qid]);
         if (!$related) return [];
         $marks = implode(',', array_fill(0, count($related), '?'));
         $rows = Db::all("SELECT s.id, s.title, s.status, s.question_id, q.title AS question_title, q.status AS question_status, v.body_html
@@ -682,7 +704,7 @@ final class ProverController
     {
         $g = self::guidance($c);
         $stats = self::roundStats((int)$c['id']);
-        return ['id' => (int)$c['id'], 'project_id' => (int)$c['project_id'], 'question_id' => $c['question_id'] ? (int)$c['question_id'] : null, 'goal' => $c['goal_text'],
+        return ['id' => (int)$c['id'], 'project_id' => (int)$c['project_id'], 'question_id' => $c['question_id'] ? (int)$c['question_id'] : null, 'question_ids' => self::questionsOf($c), 'goal' => $c['goal_text'],
             'status' => $c['status'], 'lead_mode' => $c['lead_mode'] ?? 'periodic', 'strategy_id' => $c['strategy_id'] ? (int)$c['strategy_id'] : null, 'lead_at' => $c['lead_at'], 'created_at' => $c['created_at'],
             'guidance' => $g ?: null, 'checkpoint' => $cp = self::checkpoint((int)$c['id']), 'checkpoints' => (int)Db::value('SELECT COUNT(*) FROM prover_checkpoints WHERE campaign_id = ?', [$c['id']]),
             // The macro audit is due when no checkpoint is recorded since the lead started, or the latest is four hours old.

@@ -128,6 +128,12 @@ and fact graph and redesigns the main agent. Its first improvements are adapted 
     only for the facts whose `text_key` changed (`only=`): a reading was 105 MB with 5,219 facts, and took 520 MB of memory. The
     app also deletes the old copy of Danus and its Python (`danus-native`, about 1 GB), left on disk since the client stopped
     using it; the prover settings stay.
+15. Client 1.26.39: the window draws the project's questions as a tree, and a member checks those the search works on. Each checked
+    question is a goal by itself: its sub-questions are goals only if checked too (they used to count as the work of a question,
+    and the advice shared agents over them). A campaign keeps its questions in `question_ids`; the first is its `question_id`,
+    where it writes its strategy, and its facts are linked to it when the run stops. The agents read every chosen question, the
+    team's strategies of each, and the strategies around them; the campaign is shown on the page of each. `oq prove run
+    --question 16 --question 12` does the same from the command line.
 
 ## Tools of a worker (served by the client)
 

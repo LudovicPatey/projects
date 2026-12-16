@@ -555,15 +555,20 @@ final class QuestionController
                          ORDER BY t.id", [$pid, gmdate('Y-m-d H:i:s'), gmdate('Y-m-d H:i:s', time() - self::RUN_SHOWN_HOURS * 3600), $qid]);
         $out = array_map([self::class, 'presentAiWork'], $rows);
         // A campaign of the native prover on the question: its rounds run on members' clients, the lead writes its strategy.
-        foreach (Db::all("SELECT c.id, c.status, c.strategy_id, c.created_at, u.name AS requester FROM prover_campaigns c LEFT JOIN users u ON u.id = c.created_by
-                          WHERE c.project_id = ? AND c.question_id = ? AND c.status IN ('active', 'paused') ORDER BY c.id", [$pid, $qid]) as $c) {
+        // A campaign on several questions is shown on each; its strategy is on its first question only.
+        foreach (Db::all("SELECT c.id, c.status, c.strategy_id, c.question_id, c.question_ids_json, c.created_at, u.name AS requester FROM prover_campaigns c LEFT JOIN users u ON u.id = c.created_by
+                          WHERE c.project_id = ? AND (c.question_id = ? OR c.question_ids_json IS NOT NULL) AND c.status IN ('active', 'paused') ORDER BY c.id", [$pid, $qid]) as $c) {
+            if (!in_array($qid, ProverController::questionsOf($c), true)) continue;
+            $elsewhere = (int)$c['question_id'] !== $qid ? (int)$c['question_id'] : null;
+            if ($elsewhere) $c['strategy_id'] = null;
             $rounds = Db::all("SELECT r.client_name, r.ai_model, r.started_at, u.name AS owner FROM prover_rounds r LEFT JOIN users u ON u.id = r.user_id
                                WHERE r.campaign_id = ? AND r.status = 'running' AND r.started_at >= ? ORDER BY r.started_at", [$c['id'], gmdate('Y-m-d H:i:s', time() - 4 * 3600)]);
             $first = $rounds[0] ?? null;
             $out[] = ['id' => null, 'campaign_id' => (int)$c['id'], 'kind' => 'prover', 'status' => $first ? 'running' : ($c['status'] === 'paused' ? 'paused' : 'pending'),
                 'strategy_id' => $c['strategy_id'] === null ? null : (int)$c['strategy_id'], 'has_strategy' => $c['strategy_id'] !== null, 'rounds' => count($rounds),
                 'client' => $first ? AiTaskController::clientLabel($first['client_name']) : null, 'owner' => $first['owner'] ?? null,
-                'ai_model' => $first['ai_model'] ?? null, 'started_at' => $first['started_at'] ?? null, 'requested_by' => $c['requester'], 'created_at' => $c['created_at']];
+                'ai_model' => $first['ai_model'] ?? null, 'started_at' => $first['started_at'] ?? null, 'requested_by' => $c['requester'], 'created_at' => $c['created_at'],
+                'question_ids' => ProverController::questionsOf($c), 'strategy_on' => $elsewhere];
         }
         usort($out, fn($a, $b) => [$b['status'] === 'running', $a['created_at']] <=> [$a['status'] === 'running', $b['created_at']]);
         return $out;

@@ -214,7 +214,7 @@ final class AuditController
         $pid = self::key();
         $out = [];
         foreach (Db::all('SELECT * FROM prover_campaigns WHERE project_id = ? ORDER BY id', [$pid]) as $c) {
-            $out[] = ['id' => (int)$c['id'], 'question_id' => $c['question_id'] ? (int)$c['question_id'] : null, 'goal' => $c['goal_text'], 'status' => $c['status'], 'lead_mode' => $c['lead_mode'],
+            $out[] = ['id' => (int)$c['id'], 'question_id' => $c['question_id'] ? (int)$c['question_id'] : null, 'question_ids' => ProverController::questionsOf($c), 'goal' => $c['goal_text'], 'status' => $c['status'], 'lead_mode' => $c['lead_mode'],
                 'guidance' => json_decode((string)$c['guidance_json'], true), 'created_at' => $c['created_at'],
                 'rounds' => Db::all('SELECT id, kind, lane, engine, ai_model, client_name, status, started_at, finished_at, seconds, facts, rejected, notes, summary_text FROM prover_rounds WHERE campaign_id = ? ORDER BY id', [$c['id']]),
                 'checkpoints' => array_map(fn($x) => ['id' => (int)$x['id'], 'trigger' => $x['trigger_text'], 'at' => $x['created_at'], 'ai_model' => $x['ai_model']] + (json_decode((string)$x['body_json'], true) ?: []),

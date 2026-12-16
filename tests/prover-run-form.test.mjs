@@ -37,18 +37,20 @@ const ui = fs.readFileSync('client/oq.py', 'utf8');
 const between = (a, b) => ui.slice(ui.indexOf(a), ui.indexOf(b));
 const advice = new Function(`${ui.match(/^const fmtMin=.*$/m)[0]}\n${between('const danusAdvice=', 'const adviceBox=')}\nreturn {danusAdvice, danusWarnings};`)();
 
-test('the suggestion follows the goal: one question, a question that splits, a request, the whole project', () => {
-  const o = { questions: [{ id: 3, open_subs: 0 }, { id: 4, open_subs: 2 }, { id: 5, open_subs: 6 }], open_questions: 7 };
-  const a = (goal, engine = 'claude') => { const x = advice.danusAdvice(o, goal, engine); return [x.workers, x.minutes]; };
+// Since client 1.26.39 the questions are checked in a tree, each alone: a question's sub-questions no longer count as work to
+// share out unless they are checked too (asked on 16 December 2026).
+test('the suggestion follows the goal: one question, several checked questions, a request, the whole project', () => {
+  const o = { questions: [{ id: 3 }, { id: 4 }, { id: 5 }], open_questions: 7 };
+  const a = (goal, qs = [], engine = 'claude') => { const x = advice.danusAdvice(o, goal, engine, qs); return [x.workers, x.minutes]; };
   // From client 1.26.17 runs are longer (8 December 2026): new results take several rounds of 20 to 30 minutes each.
-  assert.deepEqual(a('q3'), [1, 360], 'one deep question: one agent, longer');
-  assert.deepEqual(a('q3', 'chatgpt'), [1, 360]);
-  assert.deepEqual(a('q4'), [2, 240], 'two open sub-questions: two agents');
-  assert.deepEqual(a('q5'), [3, 240], 'at most three on one question');
+  assert.deepEqual(a('q', [3]), [1, 360], 'one deep question: one agent, longer');
+  assert.deepEqual(a('q', [3], 'chatgpt'), [1, 360]);
+  assert.deepEqual(a('q', [3, 4]), [2, 240], 'two checked questions: two agents');
+  assert.deepEqual(a('q', [3, 4, 5, 6]), [3, 240], 'at most three');
   assert.deepEqual(a('t9'), [1, 180], 'a request');
   assert.deepEqual(a(''), [4, 240], 'the whole project, at most four');
   assert.deepEqual(advice.danusAdvice({ open_questions: 1 }, '', 'claude').workers, 2);
-  assert.match(advice.danusAdvice(o, 'q4', 'claude').why, /Say which in Instructions/);
+  assert.match(advice.danusAdvice(o, 'q', 'claude', [3, 4]).why, /2 questions checked.*sub-questions are not included/);
 });
 
 test('a run that would mostly read, or more agents than the goal shares out, is warned about', () => {
@@ -60,7 +62,7 @@ test('a run that would mostly read, or more agents than the goal shares out, is 
   assert.deepEqual(advice.danusWarnings({ minutes: 180, workers: 1, prompt: '' }, sug, 'claude'), []);
 });
 
-test('the goal options count the open sub-questions of each question', () => {
+test('the goal options give every question with its parent and status, for the tree', () => {
   const out = JSON.parse(py(`
 class A:
     def get(self, p):
@@ -69,17 +71,17 @@ class A:
 oq.connect = lambda: (A(), None)
 print(json.dumps(oq.danus_options(1)))`));
   assert.equal(out.open_questions, 3);
-  assert.deepEqual(out.questions.map((q) => [q.id, q.open_subs, q.open]), [[1, 2, true], [2, 0, true], [3, 0, false], [4, 0, true]]);
+  assert.deepEqual(out.questions.map((q) => [q.id, q.parent_id, q.status, q.open]), [[1, null, 'open', true], [2, 1, 'open', true], [3, 1, 'solved', false], [4, 1, 'open', true]]);
 });
 
 // Ready-made settings: the suggestion for the goal first, then a short try, a long run and a team; a change under Advanced is "Custom".
 test('the run form offers ready-made settings, the suggestion for the goal first', () => {
-  const env = new Function('S', 'O', `let R = { project_id: 1, goal: 'q3' };
+  const env = new Function('S', 'O', `let R = { project_id: 1, goal: 'q', qs: [3] };
 ${ui.match(/^const fmtMin=.*$/m)[0]}
 ${between('const runChoices=', 'const runForm=')}
 ${between('const danusAdvice=', 'const adviceBox=')}
 return { choices: () => runChoices(O[1]), apply: (id) => { applyChoice(id); return { ...R }; }, set: (k, v) => { R[k] = v; } };`)(
-    { danus: { engine: 'claude' } }, { 1: { questions: [{ id: 3, open_subs: 0 }], open_questions: 5 } });
+    { danus: { engine: 'claude' } }, { 1: { questions: [{ id: 3 }], open_questions: 5 } });
   assert.deepEqual(env.choices().map((c) => c[0]), ['suggested', 'short', 'long', 'team']);
   assert.match(env.choices()[0][2], /^1 agent, 6 h 00\./);
   const r = env.apply('team');

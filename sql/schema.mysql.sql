@@ -953,6 +953,7 @@ CREATE TABLE IF NOT EXISTS prover_campaigns (
   id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
   project_id INT UNSIGNED NOT NULL,
   question_id INT UNSIGNED NULL,
+  question_ids_json TEXT NULL,            -- every question it works on, in the order chosen, when there are several (question_id is the first)
   goal_text TEXT NULL,
   status VARCHAR(10) NOT NULL DEFAULT 'active', -- active, paused, done
   lead_mode VARCHAR(12) NOT NULL DEFAULT 'periodic', -- periodic: one answer every 30 minutes; continuous: a lead session runs all the time

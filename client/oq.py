@@ -58,7 +58,7 @@ import webbrowser
 import zipfile
 import zlib
 
-VERSION = "1.26.38"
+VERSION = "1.26.39"
 # The oldest desktop app this engine runs in. Raise it, with the app's version, only when the app itself must change (main.js,
 # engine.js, or a module the packaged build lacks): its users then get the full installer instead of an engine update.
 MIN_SHELL_VERSION = "1.26.0"
@@ -3603,7 +3603,10 @@ class DanusRun:
         try:
             s = self.task(api, self.read())
             qid = danus_question(s)
-            c = api.post(f"/api/projects/{s['project_id']}/prover/campaigns", {"question_id": qid, "goal": s.get("prompt") or ""})
+            qids = s.get("question_ids") or ([qid] if qid else [])
+            c = api.post(f"/api/projects/{s['project_id']}/prover/campaigns", {"question_id": qid, **({"question_ids": qids} if len(qids) > 1 else {}), "goal": s.get("prompt") or ""})
+            if len(qids) > 1 and c.get("question_ids") != qids:
+                raise Stop("This platform runs a proof search on one question at a time: update it, or choose one question.")
             s = self.write(campaign_id=c["id"], project_name=f"campaign {c['id']}")
             provider = "claude" if s["engine"] == "claude" else "codex"
             others = [p for p in ("claude", "codex") if p != provider and shutil.which(p) and tool_signed_in(p)]
@@ -3829,6 +3832,9 @@ def danus_question(s):
     return s.get("question_id") or (s.get("source_id") if s.get("source_type") == "question" else None)
 
 
+MAX_RUN_QUESTIONS = 20  # as ProverController::MAX_QUESTIONS
+
+
 def clean_run(raw):
     def number(key, low, high, default):
         try:
@@ -3851,7 +3857,14 @@ def clean_run(raw):
     prompt = str(raw.get("prompt") or "").strip()
     if len(prompt) > 4000:
         raise Stop("The instructions are too long (4000 characters at most).")
-    return {"project_id": project, "question_id": int(raw.get("question_id") or 0) or None, "task_id": int(raw.get("task_id") or 0) or None, "prompt": prompt,
+    try:
+        qids = list(dict.fromkeys(int(x) for x in (raw.get("question_ids") or [raw.get("question_id")]) if x not in (None, "", 0, "0")))
+    except (TypeError, ValueError):
+        raise Stop("The questions must be given by their numbers.")
+    if len(qids) > MAX_RUN_QUESTIONS:
+        raise Stop(f"Choose at most {MAX_RUN_QUESTIONS} questions.")
+    # The questions chosen, each alone: a question does not bring its sub-questions (asked on 16 December 2026).
+    return {"project_id": project, "question_id": qids[0] if qids else None, "question_ids": qids, "task_id": int(raw.get("task_id") or 0) or None, "prompt": prompt,
             "minutes": number("minutes", 0, 43200, 120), "stop_session": number("stop_session", 1, 100, limits["max_session_percent"]),
             "stop_weekly": number("stop_weekly", 1, 100, limits["max_weekly_percent"]), "on_limit": on_limit,
             "workers": number("workers", 1, 7, limits["danus_workers"]), "finish_round": raw.get("finish_round", True) not in (False, 0, "0", "false", "no")}
@@ -4707,6 +4720,24 @@ def team_strategies_text(strategies, related=None):
     return "\n\n".join(out)
 
 
+def questions_text(api, campaign):
+    """The question, or the questions chosen, of a campaign as its agents read them. A question chosen does not bring its sub-questions."""
+    qids = campaign.get("question_ids") or ([campaign["question_id"]] if campaign.get("question_id") else [])
+    parts = []
+    for q in qids:
+        try:
+            x = api.get(f"/api/questions/{q}")
+        except ApiError:
+            continue
+        parts.append((q, f"{x.get('title') or ''}\n\n{html_text(x.get('statement_html') or '')}"))
+    if not parts:
+        return None
+    if len(qids) == 1:
+        return parts[0][1]
+    return (f"this search works on {len(qids)} questions chosen by a member, each for itself: their sub-questions are goals only when "
+            "they are listed here. Share the work between them as they deserve.\n\n" + "\n\n".join(f"### Question {q}\n\n{t}" for q, t in parts))
+
+
 def prover_problem(campaign, toolbox, round_):
     g = campaign.get("guidance") or {}
     lane = (round_ or {}).get("lane_task")
@@ -4776,9 +4807,10 @@ def prover_chat(run, raw):
                    "notes": [{**n, "claim": (n.get("claim") or "")[:800], "evidence": (n.get("evidence") or "")[:1200]} for n in notes[-30:]],
                    "member_question": chat.get("pending_text"),
                    "conversation": [{**m, "text": m["text"][:4000]} for m in chat["messages"][-12:]]}
-        if campaign.get("question_id"):
-            q = api.get(f"/api/questions/{campaign['question_id']}")
-            context["question"] = {"title": q.get("title"), "statement": (q.get("statement_text") or "")[:6000]}
+        qids = campaign.get("question_ids") or ([campaign["question_id"]] if campaign.get("question_id") else [])
+        if qids:
+            qs = [api.get(f"/api/questions/{q}") for q in qids]
+            context["questions"] = [{"id": q.get("id"), "title": q.get("title"), "statement": (q.get("statement_text") or "")[:6000 // len(qs)]} for q in qs]
         prompt = (f"{SAFETY}\n\nYou are the main agent of this proof search. Answer member_question using the saved "
                   "plan, notes, rounds and conversation. Distinguish checked results, attempts and open points. "
                   "Say when the saved information does not answer the question. This reply is for discussion and cannot change the run: "
@@ -4836,13 +4868,7 @@ def prover_round(api, campaign, round_, opts):
         effort = getattr(opts, "lead_effort" if lead else "worker_effort", None)
         limit = opts.lead_seconds if session else opts.round_seconds
         box = ProverToolbox(api, campaign, round_, opts, workdir, "lead" if session else "worker", time.time() + limit)
-        q = campaign.get("question_id")
-        if q:
-            try:
-                question = api.get(f"/api/questions/{q}")
-                box.question = f"{question.get('title') or ''}\n\n{html_text(question.get('statement_html') or '')}"
-            except ApiError:
-                box.question = None
+        box.question = questions_text(api, campaign)
         if round_["kind"] == "lead" and not session:
             # Before 15 December 2026 this lead saw only the 400 newest usable facts, and on a project of 5,111 facts it missed fact
             # 2768, which answered half of its plan. It now gets the facts closest to the problem, the newest, and every fact in
@@ -5126,7 +5152,11 @@ def cmd_prove(a):
     a.verify_timeout = 1800
     if not 1 <= a.workers <= 8:
         raise Stop("workers must be between 1 and 8.")
-    c = api.post(f"/api/projects/{a.project}/prover/campaigns", {"question_id": a.question, "goal": a.goal or "", **({"lead_mode": a.lead_mode} if a.lead_mode else {})})
+    qids = list(dict.fromkeys(a.question or []))
+    c = api.post(f"/api/projects/{a.project}/prover/campaigns", {"question_id": qids[0] if qids else None, **({"question_ids": qids} if len(qids) > 1 else {}),
+                                                                "goal": a.goal or "", **({"lead_mode": a.lead_mode} if a.lead_mode else {})})
+    if len(qids) > 1 and c.get("question_ids") != qids:
+        raise Stop("This platform runs a proof search on one question at a time: update it, or give one --question.")
     if a.lead and c.get("lead_mode") != "continuous":
         say("This campaign has a periodic lead: --lead has no effect. Start it with --lead-mode continuous to have a lead session run all the time.")
     try:
@@ -5655,10 +5685,10 @@ def danus_options(project):
     if requests is None:  # Older platforms return the ordinary questions list.
         tasks = api.get(f"/api/projects/{project}/ai").get("tasks", [])
         requests = [{"id": t["id"], "label": (t.get("prompt_text") or t.get("subject") or f"Request #{t['id']}")[:90]} for t in tasks if t["kind"] == "derive" and t["status"] == "pending"]
-    # Open questions with their open sub-questions: how the work of a proof search can be shared out (danusAdvice in the window).
+    # Every question with its parent: the window draws them as a tree in which each is chosen alone, its sub-questions apart.
     open_q = [q for q in questions if q.get("status", "open") == "open"]
-    subs = collections.Counter(q.get("parent_id") for q in open_q)
-    return {"questions": [{"id": q["id"], "title": q["title"], "open": q.get("status", "open") == "open", "open_subs": subs.get(q["id"], 0)} for q in questions],
+    return {"questions": [{"id": int(q["id"]), "parent_id": int(q["parent_id"]) if q.get("parent_id") else None, "title": q["title"],
+                           "status": q.get("status") or "open", "open": q.get("status", "open") == "open"} for q in questions],
             "open_questions": len(open_q), "requests": requests}
 
 
@@ -6864,7 +6894,7 @@ def parser():
     pv = sub.add_parser("prove", help="the native prover: proof search on the project's own facts (experimental)")
     pv.add_argument("action", choices=["run", "stop", "status", "stats"])
     pv.add_argument("--project", type=int)
-    pv.add_argument("--question", type=int, help="the question to work on (default: the whole project)")
+    pv.add_argument("--question", type=int, action="append", help="a question to work on, alone (repeat for several; default: the whole project)")
     pv.add_argument("--goal", help="instructions for the campaign")
     pv.add_argument("--workers", type=int, default=2, help="parallel workers on this computer, 1 to 8")
     pv.add_argument("--minutes", type=int, default=120, help="running time of this computer, 0 for no limit")
@@ -6966,7 +6996,8 @@ label.f{display:grid;gap:4px;margin-bottom:12px;font-weight:650;font-size:13px}l
 .run-form h3{font-size:13px;margin:0 0 8px}.run-form textarea{width:100%;padding:8px 10px;border:1px solid var(--line);border-radius:9px;background:var(--panel);color:var(--text);font:inherit;resize:vertical}.run-btn{width:100%;padding:12px;font-size:15px}.advice .warns{margin:0;padding-left:18px;color:var(--warn)}.run-form h3{margin:14px 0 8px}.run-presets{margin-bottom:10px}
 .err{padding:10px 12px;border-radius:9px;background:var(--badbg);color:var(--bad);margin-bottom:12px;overflow-wrap:anywhere}.row .err{margin:8px 0 0;white-space:pre-line;font-size:13px}.note{padding:10px 12px;border-radius:9px;background:var(--soft);font-size:13px;margin:10px 0}.code{font:700 20px ui-monospace,Menlo,monospace;letter-spacing:.06em}
 .steps{display:grid;gap:4px;margin:0 0 14px;padding:0;list-style:none;counter-reset:s}.steps li{display:flex;gap:12px;align-items:flex-start;padding:8px 0}.steps li>span{display:grid;min-width:0}.steps small{color:var(--muted)}.steps i{flex:none;width:24px;height:24px;border-radius:50%;display:grid;place-items:center;background:var(--line);font-style:normal;font-size:12px;font-weight:800}.steps li.ok i{background:var(--good);color:#fff}.steps li.ok b{color:var(--muted)}.steps li.next i{background:var(--accent);color:#fff}
-fieldset.billing{border:0;margin:0 0 10px;padding:0;display:grid;gap:4px;min-width:0}.bill-q{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:6px 18px;align-items:baseline;margin:2px 0}.bill-l{color:var(--muted);font-size:13px}.bill-opts{display:flex;flex-wrap:wrap;gap:2px 20px;min-width:0}.bill-sum{margin:4px 0 6px;color:var(--muted);font-size:13px;line-height:1.45}@media(max-width:620px){.bill-q{grid-template-columns:1fr;gap:2px}.bill-q .bill-l{margin-top:6px}}.api-box{margin:2px 0 4px;padding:4px 14px 12px;border:1px solid var(--line);border-radius:9px;display:grid;gap:8px}.api-box>.row{padding:10px 0;border-top:0}.api-box>.row+.row{border-top:1px solid var(--line)}.api-box .f{margin:0}.api-box>.f:last-child{padding-top:12px;border-top:1px solid var(--line)}.cap-row{display:flex;gap:8px;align-items:center}.row small.debug-state{margin-top:6px;color:var(--text);font-weight:500}.api-box .row .actions{flex-wrap:nowrap;flex-shrink:0;width:auto}.cap-row input{max-width:140px}fieldset.billing legend{font-weight:650;margin:0 0 4px;padding:0}.mode-pick{display:grid;gap:6px;margin:0 0 12px}.mode-pick>b{grid-column:1/-1}.inst-head{padding-top:0;flex-wrap:wrap}.inst-head .actions{flex-wrap:nowrap;flex-shrink:0;width:auto;justify-content:flex-end}.inst-part{padding-top:12px;border-top:1px solid var(--line)}.inst-part>small.block{display:block;margin:2px 0 10px}.inst-part .mode-pick{grid-template-columns:1fr 1fr;margin:0}.mode-pick .check{align-items:flex-start;padding:9px 10px;border:1px solid var(--line);border-radius:9px}.actions{display:flex;flex-wrap:wrap;gap:8px}
+fieldset.billing{border:0;margin:0 0 10px;padding:0;display:grid;gap:4px;min-width:0}.bill-q{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:6px 18px;align-items:baseline;margin:2px 0}.bill-l{color:var(--muted);font-size:13px}.bill-opts{display:flex;flex-wrap:wrap;gap:2px 20px;min-width:0}.bill-sum{margin:4px 0 6px;color:var(--muted);font-size:13px;line-height:1.45}@media(max-width:620px){.bill-q{grid-template-columns:1fr;gap:2px}.bill-q .bill-l{margin-top:6px}}.api-box{margin:2px 0 4px;padding:4px 14px 12px;border:1px solid var(--line);border-radius:9px;display:grid;gap:8px}.api-box>.row{padding:10px 0;border-top:0}.api-box>.row+.row{border-top:1px solid var(--line)}.api-box .f{margin:0}.api-box>.f:last-child{padding-top:12px;border-top:1px solid var(--line)}.cap-row{display:flex;gap:8px;align-items:center}.row small.debug-state{margin-top:6px;color:var(--text);font-weight:500}.api-box .row .actions{flex-wrap:nowrap;flex-shrink:0;width:auto}.cap-row input{max-width:140px}fieldset.billing legend{font-weight:650;margin:0 0 4px;padding:0}
+fieldset.qtree{border:1px solid var(--line);border-radius:9px;margin:0 0 12px;padding:8px 10px;min-width:0}fieldset.qtree legend{font-weight:650;padding:0 4px}fieldset.qtree>small{display:block;color:var(--muted);margin-bottom:6px}.qtree ul{list-style:none;margin:0;padding:0;max-height:320px;overflow:auto}.qtree li{padding-left:calc(var(--d,0) * 18px)}.qtree .qrow{border:0;padding:3px 0;font-weight:500;align-items:flex-start}.qtree .qrow input{margin-top:3px;flex:none}.qtree .qrow span{min-width:0;overflow-wrap:anywhere}.qtree .qrow small{color:var(--muted);font-weight:400}.qtree .qrow.closed{color:var(--muted)}.qtree .err{margin:6px 0 0}@media(max-width:700px){.qtree ul{max-height:none;overflow:visible}}.mode-pick{display:grid;gap:6px;margin:0 0 12px}.mode-pick>b{grid-column:1/-1}.inst-head{padding-top:0;flex-wrap:wrap}.inst-head .actions{flex-wrap:nowrap;flex-shrink:0;width:auto;justify-content:flex-end}.inst-part{padding-top:12px;border-top:1px solid var(--line)}.inst-part>small.block{display:block;margin:2px 0 10px}.inst-part .mode-pick{grid-template-columns:1fr 1fr;margin:0}.mode-pick .check{align-items:flex-start;padding:9px 10px;border:1px solid var(--line);border-radius:9px}.actions{display:flex;flex-wrap:wrap;gap:8px}
 .toggle{all:unset;flex:none;display:inline-flex;align-items:center;gap:8px;cursor:pointer;font-size:12.5px;font-weight:700;color:var(--muted);min-width:86px;justify-content:flex-end}.toggle i{position:relative;width:34px;height:20px;border-radius:99px;background:var(--line);transition:background .15s}.toggle i:after{content:"";position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:50%;background:#fff;box-shadow:0 1px 2px #0005;transition:left .15s}.toggle[aria-checked=true]{color:var(--good)}.toggle[aria-checked=true] i{background:var(--good)}.toggle[aria-checked=true] i:after{left:16px}.toggle:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:6px}.row.off b{color:var(--muted)}
 input.switch{-webkit-appearance:none;appearance:none;flex:none;position:relative;width:36px;height:21px;margin:1px 0 0;border-radius:99px;background:var(--line);cursor:pointer;transition:background .15s}input.switch:after{content:"";position:absolute;top:2px;left:2px;width:17px;height:17px;border-radius:50%;background:#fff;box-shadow:0 1px 2px #0005;transition:left .15s}input.switch:checked{background:var(--good)}input.switch:checked:after{left:17px}input.switch:disabled{opacity:.45;cursor:default}
 .wrow{display:grid;grid-template-columns:minmax(0,1fr) minmax(180px,250px);gap:8px 16px;align-items:center;padding:11px 0;border-top:1px solid var(--line)}.panel h2+.wrow,.panel .hint+.wrow{border-top:0}.wmain{display:flex;gap:11px;align-items:flex-start;min-width:0;cursor:pointer}.wmain>span{display:grid;gap:1px;min-width:0}.wmain small{color:var(--muted);font-size:12.5px}.wrow.off .wmain b{color:var(--muted)}.wrow.off select{opacity:.55}.wrow.sub .wmain{cursor:default}.nosw{flex:none;width:36px}.wrow>.btn{justify-self:end}
@@ -7280,7 +7311,12 @@ const runStatus=r=>{if(!r.status||r.status==='idle')return'';const l=runLabels[r
  if(active){h+='<div class=run-body>'+(r.minutes?meter('Running time',sec/60,r.minutes,`${fmtMin(sec/60)} of ${fmtMin(r.minutes)}`):meter('Running time',0,0,`${fmtMin(sec/60)}, no time limit`));for(const w of S.windows||[]){const cap=w.name==='weekly'?Math.min(r.stop_weekly,S.limits.max_weekly_percent):Math.min(r.stop_session,S.limits.max_session_percent);h+=meter(`${w.name==='weekly'?'Weekly':'Session'} usage`,w.used,100,`${w.used}%, stops at ${cap}%`+(w.resets_at?' · resets '+when(w.resets_at):''),cap)}h+=`<small class=run-limit>${r.on_limit==='resume'?'Continues automatically after each reset.':'Ends at the first limit.'}</small></div>`}
  return h+(S.connected?consultedPanel(r):'')+'</section>'};
 // Ready-made settings for a run, the suggestion for the goal first; the detailed fields are under Advanced, where a change makes it "Custom".
-const runChoices=o=>{const a=danusAdvice(o,R.goal,S.danus.engine);return[['suggested','Suggested',`${a.workers} agent${a.workers===1?'':'s'}, ${fmtMin(a.minutes)}. Based on your goal.`,{workers:a.workers,minutes:a.minutes,on_limit:'resume',finish_round:1}],
+// The questions of the project as a tree: each one checked is a goal by itself, never with its sub-questions unless they are
+// checked too (asked on 16 December 2026). A closed question cannot be checked, but its open sub-questions can.
+const questionTree=o=>{const qs=o.questions||[],ids=new Set(qs.map(q=>q.id)),kids={};for(const q of qs){const p=ids.has(q.parent_id)?q.parent_id:0;(kids[p]=kids[p]||[]).push(q)}
+ const rows=[],walk=(p,d)=>{for(const q of kids[p]||[]){const on=R.qs.includes(q.id),n=(kids[q.id]||[]).length;rows.push(`<li style="--d:${d}"><label class="check qrow${q.open?'':' closed'}" title="${q.open?(on?'Uncheck: the search leaves this question':'Check: the search works on this question itself')+(n?`. Its ${n} sub-question${n===1?' is':'s are'} not included unless checked.`:'.'):`This question is ${e(q.status)}: there is nothing to prove on it.`}"><input type=checkbox data-q=${q.id} ${on?'checked':''} ${q.open?'':'disabled'}> <span>${chatMarkdown(q.title,true)} <small>#${q.id}${q.open?'':' · '+e(q.status)}</small></span></label></li>`);if(d<8)walk(q.id,d+1)}};walk(0,0);
+ return`<fieldset class=qtree><legend>Questions to work on</legend><small>Each checked question is a goal by itself: its sub-questions are worked on only if you check them too. The search writes its plan on the first one checked${R.qs.length?`, question ${R.qs[0]}`:''}.</small><ul>${rows.join('')}</ul>${R.qs.length?'':'<p class=err>Check at least one question, or choose The whole project.</p>'}</fieldset>`};
+const runChoices=o=>{const a=danusAdvice(o,R.goal,S.danus.engine,R.qs);return[['suggested','Suggested',`${a.workers} agent${a.workers===1?'':'s'}, ${fmtMin(a.minutes)}. Based on your goal.`,{workers:a.workers,minutes:a.minutes,on_limit:'resume',finish_round:1}],
  ['short','Short try','1 agent, 1 h. A first look; it ends at a usage limit.',{workers:1,minutes:60,on_limit:'stop',finish_round:1}],
  ['long','Long run','1 agent, 8 h. Waits through usage limits and continues by itself.',{workers:1,minutes:480,on_limit:'resume',finish_round:1}],
  ['team','Team','3 agents, 4 h. Give each a different angle in Instructions.',{workers:3,minutes:240,on_limit:'resume',finish_round:1}]]};
@@ -7290,7 +7326,7 @@ const proofSettings=()=>proofDrafts[proverTool(S.danus)]??={...(S.models?.prover
 const proofModels=()=>{const p=proverTool(S.danus),cfg=S.models?.prover;if(!cfg)return'';const saved=proofSettings();
  const inputs=(title,m,k)=>`<div><h3>${title}</h3><label class=f>Model<input type=text list=proof-models aria-label="Model for ${title}" data-proof-setting=${m} value="${e(saved[m]||'')}" placeholder="${e(cfg.defaults[m])}" maxlength=120></label><label class=f>Reasoning effort<select aria-label="Reasoning effort for ${title}" data-proof-setting=${k}>${optsHtml(cfg.efforts.map(x=>({id:x,label:({low:'Low',medium:'Medium',high:'High',xhigh:'Extra high',max:'Max'})[x]})),saved[k]||'high')}</select></label></div>`;
  return`<div class="grid proof-models">${inputs('Main agent', 'lead_model','lead_effort')}${inputs('Sub-agents','model','worker_effort')}</div><datalist id=proof-models>${(S.models.suggest[p]||[]).filter(o=>o.id!=='auto').map(o=>`<option value="${e(o.id)}">${e(o.label)}</option>`).join('')}</datalist>`};
-const runForm=()=>{const l=S.limits;if(!R||!S.projects.some(p=>p.id===R.project_id&&!p.paused)){R={project_id:(S.projects.find(p=>!p.paused)||{}).id||0,goal:'',prompt:R?.prompt||'',minutes:120,stop_session:Math.min(40,l.max_session_percent),stop_weekly:Math.min(50,l.max_weekly_percent),on_limit:'resume',workers:l.danus_workers,finish_round:1,preset:'suggested'};applyChoice('suggested')}
+const runForm=()=>{const l=S.limits;if(!R||!S.projects.some(p=>p.id===R.project_id&&!p.paused)){R={project_id:(S.projects.find(p=>!p.paused)||{}).id||0,goal:'',prompt:R?.prompt||'',minutes:120,stop_session:Math.min(40,l.max_session_percent),stop_weekly:Math.min(50,l.max_weekly_percent),on_limit:'resume',workers:l.danus_workers,finish_round:1,preset:'suggested',qs:[]};applyChoice('suggested')}R.qs=R.qs||[];
   // The questions of the project are loaded whenever they are missing: after a run starts (O is emptied), or after a load that failed.
   if(!O[R.project_id])options();
  if(!S.projects.length)return'<section class=panel><div class=empty>Join a project on the platform first.</div></section>';
@@ -7298,21 +7334,21 @@ const runForm=()=>{const l=S.limits;if(!R||!S.projects.some(p=>p.id===R.project_
  R.stop_weekly=Math.min(R.stop_weekly,l.max_weekly_percent);
  R.stop_session=Math.min(R.stop_session,l.max_session_percent);
  const o=O[R.project_id]||{questions:[],requests:[]};const time=R.minutes?fmtMin(R.minutes):'no time limit';const ch=runChoices(o);
- const pb=proverProblem(S.danus);return`<section class="panel run-form"><h2>New proof search</h2>${proverPanel(S.danus,pb)}<div class=grid><div><label class=f>Project<select data-r=project_id>${S.projects.map(p=>`<option value=${p.id} ${p.id===R.project_id?'selected':''} ${p.paused?'disabled':''}>${e(p.title)}${p.paused?' (paused)':''}</option>`).join('')}</select></label><label class=f>Goal<select data-r=goal><option value="">The whole project</option>${o.requests.length?`<optgroup label="Waiting requests">${o.requests.map(x=>`<option value="t${x.id}" ${R.goal==='t'+x.id?'selected':''}>${e(x.label)}</option>`).join('')}</optgroup>`:''}${o.questions.length?`<optgroup label="Questions">${o.questions.map(x=>`<option value="q${x.id}" ${R.goal==='q'+x.id?'selected':''}>${e(x.title)}</option>`).join('')}</optgroup>`:''}</select></label></div><div><label class=f>Instructions (optional)<textarea data-r=prompt rows=4 maxlength=4000 placeholder="For example: focus on the case k = 3">${e(R.prompt)}</textarea></label></div></div>
+ const pb=proverProblem(S.danus);return`<section class="panel run-form"><h2>New proof search</h2>${proverPanel(S.danus,pb)}<div class=grid><div><label class=f>Project<select data-r=project_id>${S.projects.map(p=>`<option value=${p.id} ${p.id===R.project_id?'selected':''} ${p.paused?'disabled':''}>${e(p.title)}${p.paused?' (paused)':''}</option>`).join('')}</select></label><label class=f>Goal<select data-r=goal><option value="">The whole project</option>${o.questions.length?`<option value=q ${R.goal==='q'?'selected':''}>Questions I check below${R.goal==='q'&&R.qs.length?` (${R.qs.length} checked)`:''}</option>`:''}${o.requests.length?`<optgroup label="Waiting requests">${o.requests.map(x=>`<option value="t${x.id}" ${R.goal==='t'+x.id?'selected':''}>${e(x.label)}</option>`).join('')}</optgroup>`:''}</select></label>${R.goal==='q'?questionTree(o):''}</div><div><label class=f>Instructions (optional)<textarea data-r=prompt rows=4 maxlength=4000 placeholder="For example: focus on the case k = 3">${e(R.prompt)}</textarea></label></div></div>
 <h3>How long, and with how many agents</h3><div class="presets run-presets" role=radiogroup aria-label="Settings of the run">${ch.map(([id,label,desc])=>`<label class="preset ${R.preset===id?'on':''}"><input type=radio name=rpreset data-rp=${id} ${R.preset===id?'checked':''}><b>${label}</b><small>${e(desc)}</small></label>`).join('')}</div>
 <details class=adv data-keep=danus-advanced ${OPEN.has('danus-advanced')?'open':''}><summary>Advanced: models, agents, time and limits${R.preset==='custom'?' (custom)':''}</summary>${proofModels()}<div class=grid><div><label class=f><span>Parallel agents: <span id=rw>${R.workers}</span></span><small>More agents use your subscription faster.</small><input type=range min=1 max=7 data-r=workers value="${R.workers}"></label><label class=f>Running time (minutes)<small>Time spent waiting does not count.${S.danus.engine==='claude'?' Required with Claude.':' 0 means no time limit.'}</small><input type=number required min=${S.danus.engine==='claude'?1:0} max=43200 step=1 data-r=minutes value="${R.minutes}"></label><label class=check title="A round stopped in the middle is lost: nothing of it is kept for a later run."><input type=checkbox data-r=finish_round ${R.finish_round?'checked':''}> <span><b>Let each agent finish its round</b> when the time is up, at most 60 more minutes. Otherwise all stop at once.</span></label></div><div>${S.danus.engine==='claude'?`<div class=note>Claude does not report its usage percentage. The run stops at this time, or when Claude reports a limit. Your daily caps of the Limits page do not apply to it.</div>`:`<label class=f><span>Session usage reaches <span id=rs>${R.stop_session}</span>%</span><small>Your general limit is ${l.max_session_percent}%.</small><input type=range min=1 max=${l.max_session_percent} step=1 data-r=stop_session value="${R.stop_session}"></label><label class=f><span>Weekly usage reaches <span id=rk>${R.stop_weekly}</span>%</span><small>Your general limit is ${l.max_weekly_percent}%.</small><input type=range min=1 max=${l.max_weekly_percent} step=1 data-r=stop_weekly value="${R.stop_weekly}"></label>`}<h3>When a usage limit is reached</h3><label class=check><input type=radio name=onlimit data-r=on_limit value=stop ${R.on_limit==='stop'?'checked':''}> <span><b>End the run</b></span></label><label class=check><input type=radio name=onlimit data-r=on_limit value=resume ${R.on_limit==='resume'?'checked':''}> <span><b>Wait, and continue after the reset</b></span></label></div></div></details>
 <div id=adv>${adviceBox()}</div><div class=note id=runsum aria-live=polite>${runSummary(time)}</div><button class="btn primary run-btn" data-a=danusrun ${pb?'disabled title="Choose an AI that is installed and signed in first"':''}>▶ Start proving</button></section>`};
-// What to choose for a goal: one question is deepened by few agents for longer; a question with open sub-questions or a whole project
-// shares out. Each agent first spends a round reading the project (often 20-30 minutes with Claude): a short run stops there.
-const danusAdvice=(o,goal,engine)=>{const q=goal&&goal[0]==='q'?(o.questions||[]).find(x=>'q'+x.id===goal):null,subs=q?q.open_subs||0:0,claude=engine==='claude';
+// What to choose for a goal: one question is deepened by few agents for longer; several checked questions or a whole project
+// share out. Each agent first spends a round reading the project (often 20-30 minutes with Claude): a short run stops there.
+const danusAdvice=(o,goal,engine,qs=[])=>{const n=goal==='q'?(qs||[]).length:0,claude=engine==='claude';
  if(goal&&goal[0]==='t')return{workers:1,minutes:180,why:'A request asks for one result: one agent that goes deep is enough.'};
- if(q&&subs>=2)return{workers:Math.min(subs,3),minutes:240,why:`This question has ${subs} open sub-questions: each agent can take one. Say which in Instructions, or they may start on the same one.`};
- if(q)return{workers:1,minutes:360,why:'One question: one agent that keeps going builds on its own notes, where several would each spend their first round reading the same things.'};
- const n=o.open_questions||0;return{workers:Math.max(2,Math.min(4,n)),minutes:240,why:n?`The whole project has ${n} open question${n===1?'':'s'}: agents spread over them, each working through several rounds.`:'The whole project: a few agents explore different directions.'}};
+ if(n>=2)return{workers:Math.min(n,3),minutes:240,why:`${n} questions checked: the lead shares them out, one agent each up to three. Their sub-questions are not included.`};
+ if(goal==='q')return{workers:1,minutes:360,why:'One question: one agent that keeps going builds on its own notes, where several would each spend their first round reading the same things.'};
+ const m=o.open_questions||0;return{workers:Math.max(2,Math.min(4,m)),minutes:240,why:m?`The whole project has ${m} open question${m===1?'':'s'}: agents spread over them, each working through several rounds.`:'The whole project: a few agents explore different directions.'}};
 const danusWarnings=(r,a,engine)=>{const w=[];if(r.minutes&&r.minutes<60)w.push(`${fmtMin(r.minutes)} is about one round of reading for an agent${engine==='claude'?' with Claude':''}: facts usually come after it.`);
  if(r.minutes&&r.workers>1&&r.minutes/r.workers<30)w.push('Many agents for a short time: most of the run goes to each agent reading the project.');
  if(r.workers>a.workers+1&&!String(r.prompt||'').trim())w.push(`More agents than this goal can share out: give each a different angle in Instructions, or use ${a.workers}.`);return w};
-const adviceBox=()=>{const a=danusAdvice(O[R.project_id]||{},R.goal,S.danus.engine),w=danusWarnings(R,a,S.danus.engine);
+const adviceBox=()=>{const a=danusAdvice(O[R.project_id]||{},R.goal,S.danus.engine,R.qs),w=danusWarnings(R,a,S.danus.engine);
  return (R.preset==='suggested'?`<p class=hint>${e(a.why)}</p>`:'')+(w.length?`<div class="note advice"><ul class=warns>${w.map(x=>`<li>${e(x)}</li>`).join('')}</ul></div>`:'')};
 function matchRunLimits(){
   R.stop_session=S.limits.max_session_percent;
@@ -7715,8 +7751,8 @@ document.addEventListener('click',ev=>{pressing=false;const b=ev.target.closest(
   if(x==='danusrun'){
   const time=document.querySelector('[data-r=minutes]');
   if(time&&!time.validity.valid){time.closest('details').open=true;time.reportValidity();return}
-  document.activeElement?.blur();const g=R.goal||'',b={...proofSettings(),project_id:R.project_id,prompt:R.prompt,minutes:R.minutes,stop_session:R.stop_session,stop_weekly:R.stop_weekly,on_limit:R.on_limit,workers:R.workers,finish_round:!!R.finish_round,task_id:g[0]==='t'?+g.slice(1):null,question_id:g[0]==='q'?+g.slice(1):null};if(R.on_limit==='resume'&&!R.minutes&&!confirm('This run continues after every reset until you stop it. Start it?'))return;if(!(S.danus.prover_accepted||{})[proverTool(S.danus)]){if(!confirm(PROVER_WARNING(S.danus)))return;b.accept=true}call('/api/danus/run',b).then(()=>{if(!msg)O={}})}if(x==='useadvice'){const a=danusAdvice(O[R.project_id]||{},R.goal,S.danus.engine);R.workers=a.workers;R.minutes=a.minutes;render()}});
-document.addEventListener('pointerdown',()=>{pressing=true});for(const n of ['pointerup','pointercancel'])document.addEventListener(n,()=>setTimeout(()=>{pressing=false},0));document.addEventListener('input',ev=>{const t=ev.target;if(t.dataset.proofSetting)proofSettings()[t.dataset.proofSetting]=t.value.trim();if(t.id==='prover-question'){PC.draft=t.value;fitQuestion(t);return}if(t.id==='fc-q'){FC.q=t.value;const l=document.getElementById('fc-list');if(l&&FC.data)l.innerHTML=consultedRows(S.danus_run||{});return}if(t.dataset.c){CF[t.dataset.c]=t.value;connectErr=''}if(t.dataset.b&&BD){const k=t.dataset.b;BD[k]=k==='enabled'?t.checked:k==='folder'?t.value:+t.value;document.getElementById('backup-note').textContent=backupNotice()}if(t.dataset.l){draft[t.dataset.l]=t.type==='text'?t.value:+t.value;if(t.type==='range'){t.closest('label').firstChild.textContent=t.closest('label').firstChild.textContent.replace(/\d+%/,t.value+'%')}syncPreset();refreshBar()}if(t.dataset.k){draft.kinds=[...document.querySelectorAll('[data-k]')].filter(x=>x.checked).map(x=>x.dataset.k);render()}if(t.dataset.r&&R){const k=t.dataset.r;R[k]=k==='finish_round'?(t.checked?1:0):['goal','prompt','on_limit'].includes(k)?t.value:+t.value;if(['workers','minutes','on_limit','finish_round','stop_session','stop_weekly'].includes(k)&&R.preset!=='custom'){R.preset='custom';OPEN.add('danus-advanced');document.querySelectorAll('[data-rp]').forEach(x=>{x.checked=false;x.closest('.preset')?.classList.remove('on')})}if(k==='goal'&&R.preset!=='custom'){applyChoice(R.preset);redrawControl(t)}if(k==='project_id'){R.goal='';if(R.preset!=='custom')applyChoice(R.preset);options();redrawControl(t)}const set=(i,v)=>{const x=document.getElementById(i);if(x)x.textContent=v};if(k==='workers')set('rw',t.value);if(k==='stop_session')set('rs',t.value);if(k==='stop_weekly')set('rk',t.value);const n=document.getElementById('runsum');if(n)n.innerHTML=runSummary(R.minutes?fmtMin(R.minutes):'no time limit');const ad=document.getElementById('adv');if(ad)ad.innerHTML=adviceBox()}});
+  document.activeElement?.blur();const g=R.goal||'',b={...proofSettings(),project_id:R.project_id,prompt:R.prompt,minutes:R.minutes,stop_session:R.stop_session,stop_weekly:R.stop_weekly,on_limit:R.on_limit,workers:R.workers,finish_round:!!R.finish_round,task_id:g[0]==='t'?+g.slice(1):null,question_ids:g==='q'?R.qs:[]};if(g==='q'&&!R.qs.length){render();return}if(R.on_limit==='resume'&&!R.minutes&&!confirm('This run continues after every reset until you stop it. Start it?'))return;if(!(S.danus.prover_accepted||{})[proverTool(S.danus)]){if(!confirm(PROVER_WARNING(S.danus)))return;b.accept=true}call('/api/danus/run',b).then(()=>{if(!msg)O={}})}if(x==='useadvice'){const a=danusAdvice(O[R.project_id]||{},R.goal,S.danus.engine,R.qs);R.workers=a.workers;R.minutes=a.minutes;render()}});
+document.addEventListener('pointerdown',()=>{pressing=true});for(const n of ['pointerup','pointercancel'])document.addEventListener(n,()=>setTimeout(()=>{pressing=false},0));document.addEventListener('input',ev=>{const t=ev.target;if(t.dataset.proofSetting)proofSettings()[t.dataset.proofSetting]=t.value.trim();if(t.id==='prover-question'){PC.draft=t.value;fitQuestion(t);return}if(t.id==='fc-q'){FC.q=t.value;const l=document.getElementById('fc-list');if(l&&FC.data)l.innerHTML=consultedRows(S.danus_run||{});return}if(t.dataset.c){CF[t.dataset.c]=t.value;connectErr=''}if(t.dataset.b&&BD){const k=t.dataset.b;BD[k]=k==='enabled'?t.checked:k==='folder'?t.value:+t.value;document.getElementById('backup-note').textContent=backupNotice()}if(t.dataset.l){draft[t.dataset.l]=t.type==='text'?t.value:+t.value;if(t.type==='range'){t.closest('label').firstChild.textContent=t.closest('label').firstChild.textContent.replace(/\d+%/,t.value+'%')}syncPreset();refreshBar()}if(t.dataset.q&&R){const id=+t.dataset.q;R.qs=t.checked?[...R.qs.filter(x=>x!==id),id]:R.qs.filter(x=>x!==id);if(R.preset!=='custom')applyChoice(R.preset);redrawControl(t);return}if(t.dataset.k){draft.kinds=[...document.querySelectorAll('[data-k]')].filter(x=>x.checked).map(x=>x.dataset.k);render()}if(t.dataset.r&&R){const k=t.dataset.r;R[k]=k==='finish_round'?(t.checked?1:0):['goal','prompt','on_limit'].includes(k)?t.value:+t.value;if(['workers','minutes','on_limit','finish_round','stop_session','stop_weekly'].includes(k)&&R.preset!=='custom'){R.preset='custom';OPEN.add('danus-advanced');document.querySelectorAll('[data-rp]').forEach(x=>{x.checked=false;x.closest('.preset')?.classList.remove('on')})}if(k==='goal'){if(R.preset!=='custom')applyChoice(R.preset);redrawControl(t)}if(k==='project_id'){R.goal='';R.qs=[];if(R.preset!=='custom')applyChoice(R.preset);options();redrawControl(t)}const set=(i,v)=>{const x=document.getElementById(i);if(x)x.textContent=v};if(k==='workers')set('rw',t.value);if(k==='stop_session')set('rs',t.value);if(k==='stop_weekly')set('rk',t.value);const n=document.getElementById('runsum');if(n)n.innerHTML=runSummary(R.minutes?fmtMin(R.minutes):'no time limit');const ad=document.getElementById('adv');if(ad)ad.innerHTML=adviceBox()}});
 document.addEventListener('change',ev=>{const t=ev.target,d=t.dataset||{};if(d.rp&&R){applyChoice(d.rp);redrawControl(t);return}if(d.pk){draft.procedures={...(draft.procedures||{}),[d.pk]:t.checked};redrawControl(t)}if('autop'in d){draft.auto_procedures=t.checked;redrawControl(t)}
  if(d.preset&&d.preset!=='custom'){Object.assign(draft,PRESETS[d.preset][2]);redrawControl(t)}if(d.preset==='custom')syncPreset('custom')
  if('hall'in d){draft.hours=t.checked?'':'9-18';redrawControl(t)}if(d.h!==undefined){const v=[...document.querySelectorAll('[data-h]')].map(x=>x.value);draft.hours=v[0]===v[1]?'':v.join('-');redrawControl(t)}

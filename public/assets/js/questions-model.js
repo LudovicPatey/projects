@@ -203,7 +203,9 @@ export function aiWorkRows(work, strategies = [], projectWide = false) {
   return (work || []).filter((w) => !(fromApp && w.kind === 'prover')).map((w) => {
     const name = AI_WORK_NAME[w.kind] || 'AI task';
     if (w.kind === 'prover') {
-      const strategy = w.has_strategy ? 'It revises its strategy, Proof search with the native prover, below after each lead round.'
+      // A search on several chosen questions writes its strategy on the first one only.
+      const strategy = w.strategy_on ? `It works on ${w.question_ids?.length || 2} chosen questions; its strategy, Proof search with the native prover, is on question ${w.strategy_on}, the first of them.`
+        : w.has_strategy ? 'It revises its strategy, Proof search with the native prover, below after each lead round.'
         : 'Its strategy, Proof search with the native prover, appears below after its first lead round.';
       if (w.status === 'running') {
         return { id: `c${w.campaign_id}`, href: null, running: true, head: `${name} running`, on: null,

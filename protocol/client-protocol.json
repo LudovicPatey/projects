@@ -1,7 +1,7 @@
 {
  "min_version": "1.0.0",
- "client_version": "1.26.38",
- "fingerprint": "ac39016be28085b91c0bfc81cab7bb5676dcfe0fa354d25431f6d64b6937875a",
+ "client_version": "1.26.39",
+ "fingerprint": "e81cbc553f267add9fcf19ccc1557eaeeaaeff91388fe6977eb87c77b9160c2c",
  "routes": [
   "GET /api/ai/procedures AiTaskController::procedures",
   "GET /api/audit/traces AuditController::traces",
@@ -588,6 +588,7 @@
   "ProverController::LEAD_LIMIT": "008edc3ee0aed8b77849193d1914f3675e0bdbb5fbd45cadb42521ee39905c87",
   "ProverController::LEAD_MODES": "6ae63a44e93187348268209d9a4601a63840a87edffd134441d9fc40ca0756f9",
   "ProverController::MAX_LANES": "48c88b4407e072dfe6ba31215d1cfeb1cd5187f9e859051736ae519447332610",
+  "ProverController::MAX_QUESTIONS": "d47074af04023830ed1e0c3acb252a460c3cd5a424fc4850834b85eaab5bfb75",
   "ProverController::MAX_ROUTES": "28a86b21bb19df81c175a7784ade96ec8c70546727c5f227e03d9d31f04f469e",
   "ProverController::NOTE_KINDS": "10f0c67f77f0f274e322b99a136b7f1fe67b7932313ad61e11cbe0a7bffa7481",
   "ProverController::ROUND_LIMIT": "a3de91f848b55e729058441ade2721f2f9070c1562fce0f6acfadf2595a41f16",
@@ -615,16 +616,17 @@
   "ProverController::list": "18cf6aee0b859f4bd5ac095b55ff00a03b4555ffc9ca64cf3157b4ffe7ff0b26",
   "ProverController::note": "a5a29d9151e39aa3b9ae4d74ff4e5dc09e7c649510b73775ba72068e2bde7aa0",
   "ProverController::notes": "4a55b323fb3b195f5bebf08d1f0ee77718005636651fb54b4ea45154cdd1bc2b",
-  "ProverController::present": "2735e833708ffdd40236d81535a65bf0a2a696449fdbb25e1ae94190964b6f2e",
+  "ProverController::present": "a2bc887f87e92e9d99100a8901946a31c9077cac60d37cfebc6a5d9c1ba69818",
+  "ProverController::questionsOf": "8712c7644baf0fee2d8758fb21394028dc4d48b211f90a96cf6d8a7bfb22a0ff",
   "ProverController::rejected": "2744eaea76d2a11c4a6053cf2f6802af5408129df4352218c816a962c6cb43c5",
-  "ProverController::relatedStrategies": "f37438c33e3e45125d2bdb5039807006c345e205bab5d6d5801f3c5a1fb2faf6",
+  "ProverController::relatedStrategies": "5c5b231c54e09adacd0dbbaa8ad860acfda2fc276684bec431c8f93eb49e81b5",
   "ProverController::round": "9e1b08ee70076d93e6a1f03824aa253e2d440236c7aa82fbc763497d3c42dfc7",
   "ProverController::roundStats": "a6dd8bedb721a98ebbd70a9195d37e6cdda1e8b3f2b740d51baa7384728abb46",
   "ProverController::routes": "fe606ad94b28e2cf391996c49e46ce66f5292058bd439ef7e74f5ea268c4bcd2",
   "ProverController::show": "6ca0f97ec81a020d5677f416d99bba391199350825b904bed5d1e74d090dad6f",
-  "ProverController::start": "654ff64709a1d92e0d992d414eb2e88238333043d59fd984da040d296e896097",
+  "ProverController::start": "1ab9d596d1bace036d8e8c9daf84b13671362bcd34c7d9e9303f7997fdb83231",
   "ProverController::stats": "830971a963cefacd8cb62eb5227ac10e621086e2a6207bd85fb1632965075564",
-  "ProverController::teamStrategies": "cca075d354af47b199516e0cd93bcaaa5f38f080bf6bbfd1ea5d0f5be6472e62",
+  "ProverController::teamStrategies": "b66aa0e4ff541409ca702e2ce306d51d1034083798288b75b2d81eb74938089c",
   "ProverController::writeChat": "60bae7281bce9d72082bb019d6f3462784b7eb6280a1b2319849223ccfe52396",
   "QuestionController::ANSWERS": "c836bcd50f1d0b8d0164bb6423480d84e52e7d48fd1202b91236d7f32db31506",
   "QuestionController::FOLLOW_ROUTES": "08cdbe19431a95d4a26470721b40be31be38d4b44c07cc690f2502fb4dabc558",
@@ -637,7 +639,7 @@
   "QuestionController::STATUSES": "489682761bb3bb282f174a63e7c4c8469fea92a9b4ca3810ff9f03f2e5074018",
   "QuestionController::STRATEGY_STATUSES": "2c86026481fc637b59dc4d6ff5c9aa3fb0352cfdaad01a7feedba609e9b7fa51",
   "QuestionController::addLink": "2b51b1603c63a36350046183376d4eb3a7c003a7920dda37dd28938db9b0eda4",
-  "QuestionController::aiWork": "97361d4a88062cc5189fe6dc61411c76cfa257579212460f9fd73bc7966dc7dc",
+  "QuestionController::aiWork": "f5d7609d167f13e5dc30dd8b2320179c2d4c75e4a8b808bd8c1898b0c77b3177",
   "QuestionController::aiWorkSelect": "3fc2eedc324e8b8e05406ea6da5cc8486effd362e3f27abd6dfbf483579ab73e",
   "QuestionController::answerRow": "4db533b94dc10334e735af2f2a76160c6bc571881d4a7c325b322622be5e1e4a",
   "QuestionController::answers": "3a1e9ac8cbcc4eadb7b58a9be9410050ff9138727a9d85a84c0d78be47e91387",
@@ -3270,6 +3272,22 @@
    "changed": [
     "FactController::provingContext",
     "FactController::provingFactsEach"
+   ]
+  },
+  {
+   "date": "2026-12-16",
+   "decision": "compatible",
+   "client_version": "1.26.39",
+   "min_version": "1.0.0",
+   "note": "Campaigns accept an optional question_ids list and return question_ids; a request without it behaves as before, and older clients ignore the new fields.",
+   "changed": [
+    "ProverController::present",
+    "ProverController::relatedStrategies",
+    "ProverController::start",
+    "ProverController::teamStrategies",
+    "QuestionController::aiWork",
+    "+ProverController::MAX_QUESTIONS",
+    "+ProverController::questionsOf"
    ]
   }
  ]
