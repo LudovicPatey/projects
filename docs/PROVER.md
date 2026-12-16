@@ -100,6 +100,13 @@ and fact graph and redesigns the main agent. Its first improvements are adapted 
    so a token starting with `-` cannot be read as an option (from client 1.26.32; before, one round in 64 lost its tools).
    Structured Claude tasks (the periodic lead, the conversation, the verifier) run with `--strict-mcp-config`: no MCP server of
    the member's account starts.
+10. The run's state on the member's computer (`danus_run.json`, a historical name) holds its settings, lease, steps and facts,
+    not the project: until client 1.26.35 it also kept the claimed task's context (85 MB for question 15) and wrote it again at
+    every step. Every file the client rewrites goes through a temporary file of its own writer (`replace_file`): a stop sent from
+    the command line and a step of the run once wrote through the same temporary file, and the run crashed.
+11. A worker sees its clock: the prompt gives the round's length, and every answer of its tools carries `minutes_left`; it keeps
+    its findings in notes as it goes and, about 5 minutes before the end, notes where it stands and submits what is finished
+    (client 1.26.35). Rounds 161, 168 and 170 of question 15 were cut at 30 minutes without a clock, and round 170 kept nothing.
 
 ## Tools of a worker (served by the client)
 

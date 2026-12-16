@@ -58,7 +58,7 @@ import webbrowser
 import zipfile
 import zlib
 
-VERSION = "1.26.34"
+VERSION = "1.26.35"
 # The oldest desktop app this engine runs in. Raise it, with the app's version, only when the app itself must change (main.js,
 # engine.js, or a module the packaged build lacks): its users then get the full installer instead of an engine update.
 MIN_SHELL_VERSION = "1.26.0"
@@ -1374,9 +1374,7 @@ class ApiSpend:
 
     def write(self, d):
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(d), encoding="utf-8")
-        os.replace(str(tmp), str(self.path))
+        replace_file(self.path, json.dumps(d))
 
     def add(self, usd, call=True, correction=False):
         """Adds a call's cost. `call=False`: part of a call still running (not counted as a call). `correction`: may be negative, the
@@ -2700,6 +2698,14 @@ class ToolBusy(LimitReached):
         super().__init__(message, until, tool)
 
 
+def replace_file(path, text):
+    """Write a file whole, through a temporary file of this writer's own: the window, a run and a command line can write the same
+    file at once, and with one shared temporary name one of them found it gone (15 December 2026)."""
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    tmp.write_text(text, encoding="utf-8")
+    os.replace(str(tmp), str(path))
+
+
 def data_dir():
     return config_path().parent
 
@@ -2840,9 +2846,7 @@ class Ledger:
 
     def write(self, d):
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(d), encoding="utf-8")
-        os.replace(str(tmp), str(self.path))
+        replace_file(self.path, json.dumps(d))
 
     def add(self, tasks=0, seconds=0, tokens=0):
         with self.lock:
@@ -3227,8 +3231,14 @@ class DanusRun:
     def write(self, **kw):
         with self.lock:
             s = {**self.read(), **kw, "updated_at": time.time()}
+            # The task's context (the whole project: 85 MB for question 15) was kept here and written again at every step; only the
+            # removed Danus engine read it (15 December 2026).
+            s.pop("context", None)
             data_dir().mkdir(parents=True, exist_ok=True)
-            tmp = self.path.with_suffix(".tmp")
+            # A file of its own for each writer: the window, the run and a command line can write at the same moment. With one
+            # shared name, a stop sent from the command line and a step of the run wrote into the same file, one of them found it
+            # gone, and the run crashed (15 December 2026).
+            tmp = self.path.with_name(f"{self.path.stem}.{os.getpid()}.{threading.get_ident()}.tmp")
             fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)  # it holds the task lease
             with os.fdopen(fd, "w", encoding="utf-8") as f:
                 json.dump(s, f)
@@ -3306,7 +3316,7 @@ class DanusRun:
         task = api.post("/api/ai/tasks/claim", {"kinds": ["derive"], "client_name": name, "ai_model": s["model"], "project_id": s["project_id"], "task_id": task_id}).get("task")
         if not task:
             raise RuntimeError("This request has already been taken by another client.")
-        return self.write(task_id=task["id"], lease=task["lease"], context=task["context"], prompt=task.get("prompt_text") or s.get("prompt") or "", source_type=task.get("source_type"), source_id=task.get("source_id"))
+        return self.write(task_id=task["id"], lease=task["lease"], prompt=task.get("prompt_text") or s.get("prompt") or "", source_type=task.get("source_type"), source_id=task.get("source_id"))
 
     def start_native(self, raw, background=True):
         """A run of the native prover (docs/PROVER.md): no installation. The agents are sessions of Claude or Codex on this
@@ -3721,6 +3731,9 @@ How to work, adaptively:
 6. The lead may change the guidance and your lane while you work: call guidance_read after each fact_submit and at least every
    20 minutes, and switch to your new lane when it changed.
 7. Work until the time of the round ends, or the goal is a usable fact. A hard open problem is not a reason to stop.
+8. The round lasts {minutes} minutes and is then cut off: what is not in a note or a fact is lost. Every tool answer gives minutes_left.
+   note_add a finding as soon as it is solid, and when about 5 minutes are left, note_add where you stand (what holds, what failed,
+   the next step) and fact_submit any finished result.
 End with one paragraph saying what you found and what remains."""
 
 PROVER_VERIFIER = """You are the verifier of the project's prover: the sole authority on correctness. A worker submits the statement and proof in
@@ -4108,7 +4121,12 @@ class ProverToolbox:
         if name == "wait":  # it sleeps: the other tools stay usable meanwhile
             return fn(**{k: v for k, v in (args or {}).items() if k in fn.__code__.co_varnames})
         with self.lock:
-            return fn(**{k: v for k, v in (args or {}).items() if k in fn.__code__.co_varnames})
+            out = fn(**{k: v for k, v in (args or {}).items() if k in fn.__code__.co_varnames})
+        if self.role == "worker" and isinstance(out, dict):
+            # On 15 December 2026 rounds 168 and 170 were cut at their 30 minutes with no clock to see: round 170 kept nothing of its
+            # half hour. Every answer now tells a worker the minutes it has left.
+            out = {**out, "minutes_left": max(0, round((self.deadline - time.time()) / 60))}
+        return out
 
     def campaign_now(self):
         return self.api.get(f"/api/prover/campaigns/{self.campaign['id']}")
@@ -4581,7 +4599,7 @@ def prover_round(api, campaign, round_, opts):
             cmd[0] = shutil.which(cmd[0]) or cmd[0]
             paid = opts.provider == "claude" and claude_call_api()
             env = {**safe_env(opts.provider, paid), "MCP_TOOL_TIMEOUT": "7200000", "MCP_TIMEOUT": "60000"}
-            role = PROVER_LEAD_SESSION.format(minutes=round(limit / 60), lanes=max(2, opts.workers * 2), rules=PROVER_RULES, strategy=PROVER_STRATEGY) if session else PROVER_WORKER.format(rules=PROVER_RULES)
+            role = PROVER_LEAD_SESSION.format(minutes=round(limit / 60), lanes=max(2, opts.workers * 2), rules=PROVER_RULES, strategy=PROVER_STRATEGY) if session else PROVER_WORKER.format(rules=PROVER_RULES, minutes=round(limit / 60))
             prompt = f"{SAFETY}\n\n{role}\n\nRead PROBLEM.md in the current folder to begin."
             inline = f"{SAFETY}\n\n{role}\n\nThe problem, as PROBLEM.md would give it:\n\n{(workdir / 'PROBLEM.md').read_text(encoding='utf-8')}"
             if opts.provider == "codex" and (os.name == "nt" or "codex" in INLINE_INPUT) and prompt_fits("codex", inline):
@@ -6128,9 +6146,7 @@ def read_backup():
 
 def write_backup(d):
     data_dir().mkdir(parents=True, exist_ok=True)
-    tmp = backup_state_path().with_suffix(".tmp")
-    tmp.write_text(json.dumps(d), encoding="utf-8")
-    os.replace(str(tmp), str(backup_state_path()))
+    replace_file(backup_state_path(), json.dumps(d))
 
 
 def save_backup_settings(raw):

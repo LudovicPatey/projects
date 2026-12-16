@@ -190,3 +190,17 @@ print(json.dumps([ids(box.tool_fact_search("端块删除")["results"])[:1], ids(
   assert.deepEqual(named, [2768], 'a fact named by its number comes first');
   assert.deepEqual(usedBy, [902], 'reading a fact says which facts build on it');
 });
+
+// Audit of 15 December 2026: worker rounds 168 and 170 were cut off at their 30 minutes without ever seeing a clock, and round 170 kept
+// nothing of its half hour. A worker is now told the round's length, and every tool answer says how many minutes are left.
+test('a worker is told how long its round lasts, and every tool answer gives the minutes left', () => {
+  const [left, readLeft, leadHas, prompt] = python(`${FAKE}
+box = oq.ProverToolbox(api, campaign, {"id": 51, "kind": "worker", "lane": 0, "lane_task": None}, opts, pathlib.Path("."), "worker", time.time() + 7 * 60)
+lead = oq.ProverToolbox(api, campaign, {"id": 52, "kind": "lead", "lane": None, "lane_task": None}, opts, pathlib.Path("."), "lead", time.time() + 600)
+print(json.dumps([box.call("fact_search", {"query": "ultrafilters"}).get("minutes_left"), box.call("fact_read", {"id": 2768}).get("minutes_left"),
+                  "minutes_left" in lead.call("fact_read", {"id": 2768}), oq.PROVER_WORKER.format(rules="", minutes=30)]))`);
+  assert.equal(left, 7, 'a search says 7 minutes are left');
+  assert.equal(readLeft, 7, 'so does reading a fact');
+  assert.equal(leadHas, false, 'the lead has its own clock in state');
+  assert.match(prompt, /The round lasts 30 minutes[\s\S]*minutes_left[\s\S]*about 5 minutes are left, note_add where you stand/);
+});
