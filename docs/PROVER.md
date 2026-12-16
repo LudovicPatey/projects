@@ -107,6 +107,15 @@ and fact graph and redesigns the main agent. Its first improvements are adapted 
 11. A worker sees its clock: the prompt gives the round's length, and every answer of its tools carries `minutes_left`; it keeps
     its findings in notes as it goes and, about 5 minutes before the end, notes where it stands and submits what is finished
     (client 1.26.35). Rounds 161, 168 and 170 of question 15 were cut at 30 minutes without a clock, and round 170 kept nothing.
+12. Reliability (client 1.26.36): every failure of the network becomes an error the loops handle (a timeout while an answer was
+    read killed the heartbeat, the work loop or a worker); a worker, and an agent of the app's proof search, waits out a failure of
+    the platform when it asks for a round instead of stopping the run; a tool error the gateway did not expect is told to the AI
+    with its kind; `fact_read` sends a proof of more than 40,000 characters in parts (`part`, `proof_parts`) and `note_search`
+    returns at most 20 notes with their evidence cut at 4,000 characters, under the limit of an AI tool's answer; the periodic lead
+    can grep `facts.jsonl`, as its instructions say. Facts submitted at once by several agents are all kept in the run's state.
+    The settings files the window, the work loop, a run and the command line share are changed under a lock the operating system
+    holds and replaced whole (`FileLock`, `update_json`): a Claude task could read `prefs.json` empty while another wrote it, and
+    write back only its own entry.
 
 ## Tools of a worker (served by the client)
 

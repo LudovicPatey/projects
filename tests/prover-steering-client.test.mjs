@@ -204,3 +204,20 @@ print(json.dumps([box.call("fact_search", {"query": "ultrafilters"}).get("minute
   assert.equal(leadHas, false, 'the lead has its own clock in state');
   assert.match(prompt, /The round lasts 30 minutes[\s\S]*minutes_left[\s\S]*about 5 minutes are left, note_add where you stand/);
 });
+
+// Review of 16 December 2026: fact_read returned a proof whole and note_search every note's evidence whole (up to 60,000 characters
+// each, 50 notes), while an answer of a Claude Code tool is cut or refused past about 25,000 tokens.
+test('a long proof is read in parts, and a search of the notes stays short', () => {
+  const [first, second, notes] = python(`${FAKE}
+FACTS.append({"id": 950, "label": "thm:long", "title": "A long proof", "kind": "theorem", "status": "ai_checked", "usable": True, "deps": [], "proof": "x" * 95000, "statement": "S."})
+box = oq.ProverToolbox(api, campaign, {"id": 51, "kind": "worker", "lane": 0, "lane_task": None}, opts, pathlib.Path("."), "worker", time.time() + 600)
+box.refresh()
+box.notes = [{"id": i, "kind": "conclusion", "claim": "A finding about colourings", "evidence": "e" * 50000, "fact_id": None} for i in range(40)]
+a, b = box.tool_fact_read(950), box.tool_fact_read(950, part=3)
+s = box.tool_note_search("colourings", limit=50)
+print(json.dumps([[len(a["proof"]), a.get("proof_part"), a.get("proof_parts")], [len(b["proof"]), b.get("proof_part")], [len(s["results"]), max(len(json.dumps(r)) for r in s["results"])]]))`);
+  assert.deepEqual(first, [40000, 1, 3]);
+  assert.deepEqual(second, [15000, 3]);
+  assert.equal(notes[0], 20, 'at most 20 notes');
+  assert.ok(notes[1] < 5000, `a note takes ${notes[1]} characters`);
+});

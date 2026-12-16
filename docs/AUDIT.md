@@ -34,7 +34,7 @@ is not in the export: open the project in a browser.
 
 ## What an audit covers
 
-Go through the six parts below. For each finding, give the evidence (fact labels, counts, a quotation, a screenshot), say why it
+Go through the seven parts below. For each finding, give the evidence (fact labels, counts, a quotation, a screenshot), say why it
 matters, and propose a fix. Separate what is wrong from what could be better.
 
 ### 1. Validity of the data
@@ -154,6 +154,16 @@ What should go, or be merged into something else?
   per-item tasks replaced by sweeps.
 - Old data formats kept for compatibility that no client sends any more: check the client versions in use before removing them.
 - Text that has become wrong anywhere: help, tour, front page (`public/assets/js/views/landing.js`), docs.
+
+### 7. Reliability
+
+What breaks under load, failure or growth? (Item 9 of the definition of done in `AGENTS.md`.)
+
+- Concurrent writers: files the client, the app and the command line share; rows two clients can claim or update at once.
+- Errors: what failed in the journal, the run's activity and the client's logs; tasks, leases or rounds left running; failures
+  shown nowhere, or lost data.
+- Sizes: what has grown with the project (task contexts, state files, prompts, request bodies, logs) and how close it is to a limit.
+- Restarts: a run, task or round interrupted mid-way, and whether it resumed or was closed cleanly.
 
 ## Reporting
 

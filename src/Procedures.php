@@ -425,7 +425,7 @@ meaning does not say what its parameters are. "decisions" or "types" may be empt
 TXT,
         'consolidate' => <<<'TXT'
 TASK: consolidate the facts database of this project. Facts were extracted one source at a time, so no extraction
-saw the others. "fact_texts" in task.json lists every fact in short: its id, label, kind, title, statement, whether it has a proof, its source,
+saw the others. "fact_texts" in task.json lists the newest facts in short ("omitted_facts" counts the older ones left out): its id, label, kind, title, statement, whether it has a proof, its source,
 the ids it "depends_on", its "topics", its "status" and whether it is already "worth_reading". Read them all and propose, in "suggestions", the changes that only the whole database shows:
 - "same": "fact" and "other_fact" state the same result, for example a theorem proved in one paper and cited in another. Put the fact to keep
   in "fact", usually the one with a proof, and the duplicate in "other_fact". Only when the statements are equivalent as written, not when one

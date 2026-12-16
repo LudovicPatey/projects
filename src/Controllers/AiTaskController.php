@@ -1031,14 +1031,20 @@ final class AiTaskController
         $factIds = self::owned('facts', $pid, (array)$r->input('fact_ids', []));
         $suggestionIds = self::owned('bib_suggestions', $pid, (array)$r->input('suggestion_ids', []));
         $summary = mb_substr(trim($r->str('summary')), 0, 1000) ?: null;
-        $reply = null;
+        $text = null;
         if ($t['kind'] === 'ask') {
             $text = trim((string)$r->input('reply_text', ''));
             if ($text === '') throw new HttpError(422, 'An answer is required: send reply_text.');
             if (mb_strlen($text) > 20000) throw new HttpError(422, 'The answer is too long.');
-            $reply = self::postReply($t, $text, $model, $stamp);
         }
-        self::finish($t, $model, $stamp, $summary, $factIds, $suggestionIds, $reply);
+        $lease = $r->str('lease');
+        $reply = Db::tx(function () use ($t, $lease, $text, $model, $stamp, $summary, $factIds, $suggestionIds) {
+            self::take($t, $lease);
+            $reply = $t['kind'] === 'ask' ? self::postReply($t, $text, $model, $stamp) : null;
+            self::record($t, $model, $stamp, $summary, $factIds, $suggestionIds, $reply);
+            return $reply;
+        });
+        self::afterFinish($t, $summary, $reply, $factIds);
         Response::json(self::present(self::row((int)$t['id'])));
     }
 
@@ -1055,9 +1061,16 @@ final class AiTaskController
         if (!is_array($answer) || array_is_list($answer)) throw new HttpError(422, 'answer must be the JSON object the model returned.');
         $model = Provenance::agentModel($r);
         $stamp = Provenance::stamp($model, $r->input('generation_seconds'));
-        $done = Db::tx(fn() => Procedures::apply($t, $answer, $model, $r->input('generation_seconds')));
-        $reply = isset($done['reply_text']) ? self::postReply($t, mb_substr((string)$done['reply_text'], 0, 20000), $model, $stamp) : null;
-        self::finish($t, $model, $stamp, mb_substr((string)($done['summary'] ?? ''), 0, 1000) ?: null, $done['fact_ids'] ?? [], $done['suggestion_ids'] ?? [], $reply);
+        $lease = $r->str('lease');
+        [$summary, $reply, $factIds] = Db::tx(function () use ($t, $lease, $answer, $model, $stamp, $r) {
+            self::take($t, $lease);
+            $done = Procedures::apply($t, $answer, $model, $r->input('generation_seconds'));
+            $reply = isset($done['reply_text']) ? self::postReply($t, mb_substr((string)$done['reply_text'], 0, 20000), $model, $stamp) : null;
+            $summary = mb_substr((string)($done['summary'] ?? ''), 0, 1000) ?: null;
+            self::record($t, $model, $stamp, $summary, $done['fact_ids'] ?? [], $done['suggestion_ids'] ?? [], $reply);
+            return [$summary, $reply, $done['fact_ids'] ?? []];
+        });
+        self::afterFinish($t, $summary, $reply, $factIds);
         Response::json(self::present(self::row((int)$t['id'])));
     }
 
@@ -1067,17 +1080,39 @@ final class AiTaskController
         Response::json(['procedures' => Procedures::list(), 'capabilities' => Procedures::CAPABILITIES]);
     }
 
-    private static function finish(array $t, ?string $model, array $stamp, ?string $summary, array $factIds, array $suggestionIds, ?array $reply): void
+    /**
+     * Takes a task for its result, inside the transaction that records it: the row stays locked until the result is in, and a task
+     * this client no longer holds (failed or given back meanwhile, cancelled, or already completed by a retry) is refused, which
+     * undoes everything the result wrote. Before 16 December 2026 the result was applied and the task marked done in separate steps:
+     * a client that timed out failed the task, another client ran it again, and its facts and replies came twice.
+     */
+    private static function take(array $t, string $lease): void
+    {
+        $n = Db::run("UPDATE ai_tasks SET status = 'done', lease_hash = NULL, lease_until = NULL, updated_at = ? WHERE id = ? AND status = 'running' AND lease_hash = ?",
+            [Db::now(), $t['id'], hash('sha256', $lease)])->rowCount();
+        if ($n !== 1) throw new HttpError(409, 'This task is no longer assigned to this client.');
+    }
+
+    private static function record(array $t, ?string $model, array $stamp, ?string $summary, array $factIds, array $suggestionIds, ?array $reply): void
+    {
+        $now = Db::now();
+        Db::update('ai_tasks', ['ai_model' => $model, 'ai_user_id' => $stamp['ai_user_id'], 'ai_generation_ms' => $stamp['ai_generation_ms'],
+            'summary_text' => $summary, 'error_text' => null,
+            'result_json' => json_encode(['fact_ids' => $factIds, 'suggestion_ids' => $suggestionIds, 'reply' => $reply], JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE), 'finished_at' => $now, 'updated_at' => $now], 'id = :id', ['id' => $t['id']]);
+    }
+
+    /** What follows a result once it is recorded: its failure no longer fails a task that is done. */
+    private static function afterFinish(array $t, ?string $summary, ?array $reply, array $factIds): void
     {
         $pid = (int)$t['project_id'];
-        $now = Db::now();
-        Db::update('ai_tasks', ['status' => 'done', 'lease_hash' => null, 'lease_until' => null, 'ai_model' => $model, 'ai_user_id' => $stamp['ai_user_id'], 'ai_generation_ms' => $stamp['ai_generation_ms'],
-            'summary_text' => $summary, 'error_text' => null,
-            'result_json' => json_encode(['fact_ids' => $factIds, 'suggestion_ids' => $suggestionIds, 'reply' => $reply]), 'finished_at' => $now, 'updated_at' => $now], 'id = :id', ['id' => $t['id']]);
-        // New facts, extracted or proved, are read with the whole database: merges, links, and the questions they may settle.
-        if ($t['kind'] === 'extract' || ($t['kind'] === 'derive' && $factIds)) self::queueConsolidation($pid);
-        if ($t['requested_by'] && (int)$t['requested_by'] !== Auth::aiUserId()) {
-            Notify::send((int)$t['requested_by'], $pid, 'ai_done', ['link' => self::resultLink($t, $reply), 'excerpt' => $summary ?? 'Your AI request is done.']);
+        try {
+            // New facts, extracted or proved, are read with the whole database: merges, links, and the questions they may settle.
+            if ($t['kind'] === 'extract' || ($t['kind'] === 'derive' && $factIds)) self::queueConsolidation($pid);
+            if ($t['requested_by'] && (int)$t['requested_by'] !== Auth::aiUserId()) {
+                Notify::send((int)$t['requested_by'], $pid, 'ai_done', ['link' => self::resultLink($t, $reply), 'excerpt' => $summary ?? 'Your AI request is done.']);
+            }
+        } catch (\Throwable $e) {
+            error_log("AI task {$t['id']}: done, but what follows failed: " . $e->getMessage());
         }
     }
 
@@ -1091,7 +1126,8 @@ final class AiTaskController
         // Time spent before failing still counts as computing time, once the task stops for good.
         $spent = $final ? Provenance::milliseconds($r->input('generation_seconds')) : null;
         Db::update('ai_tasks', ($spent ? ['ai_generation_ms' => $spent, 'ai_user_id' => Auth::aiUserId()] : []) + ['status' => $final ? 'failed' : 'pending', 'lease_hash' => null, 'lease_until' => null, 'error_text' => $error,
-            'not_before' => $final ? null : gmdate('Y-m-d H:i:s', time() + 120 * (int)$t['attempts']), 'finished_at' => $final ? $now : null, 'updated_at' => $now], 'id = :id', ['id' => $t['id']]);
+            'not_before' => $final ? null : gmdate('Y-m-d H:i:s', time() + 120 * (int)$t['attempts']), 'finished_at' => $final ? $now : null, 'updated_at' => $now],
+            "id = :id AND status = 'running' AND lease_hash = :lh", ['id' => $t['id'], 'lh' => $t['lease_hash']]);
         if ($final && $t['kind'] === 'extract') self::queueConsolidation((int)$t['project_id']);
         Response::json(self::present(self::row((int)$t['id'])));
     }
@@ -1101,7 +1137,8 @@ final class AiTaskController
     {
         self::aiOnly();
         $t = self::leased($r);
-        Db::update('ai_tasks', ['status' => 'pending', 'lease_hash' => null, 'lease_until' => null, 'attempts' => max(0, (int)$t['attempts'] - 1), 'updated_at' => Db::now()], 'id = :id', ['id' => $t['id']]);
+        Db::update('ai_tasks', ['status' => 'pending', 'lease_hash' => null, 'lease_until' => null, 'attempts' => max(0, (int)$t['attempts'] - 1), 'updated_at' => Db::now()],
+            "id = :id AND status = 'running' AND lease_hash = :lh", ['id' => $t['id'], 'lh' => $t['lease_hash']]);
         Response::json(self::present(self::row((int)$t['id'])));
     }
 
@@ -1310,7 +1347,9 @@ final class AiTaskController
             // Each fact with what it says and the notation it defines, not only its title: an AI that sees titles alone cannot tell
             // what is already known, nor build on it. Proofs are added for a proof search, below.
             // Not for a rewrite or its check, which read each fact on its own (unset below).
-            'facts' => $t['kind'] === 'rewrite_check' || $t['kind'] === 'derive' || $t['kind'] === 'notation' && in_array($t['source_type'], ['fact', 'sweep'], true) ? [] : self::factList($pid),
+            // Not for a consolidation either, which has them in fact_texts: with both, its task file was 3.6 MB (16 December 2026).
+            'facts' => $t['kind'] === 'rewrite_check' || $t['kind'] === 'derive' || $t['kind'] === 'notation' && in_array($t['source_type'], ['fact', 'sweep'], true)
+                || $t['kind'] === 'consolidate' && $t['source_type'] !== 'sweep' ? [] : self::factList($pid),
             'bibliography' => Db::all('SELECT id, cite_key, title, authors, year, doi FROM bib_entries WHERE project_id = ? ORDER BY id LIMIT 500', [$pid]),
         ];
         $type = $t['source_type']; $id = (int)$t['source_id'];

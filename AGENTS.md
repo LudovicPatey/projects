@@ -15,6 +15,13 @@ A new or changed feature is not finished until all of the following are part of 
 7. **Front page.** Decide whether the feature changes what the public should know, and update `public/assets/js/views/landing.js` when it does: its text, sections, screenshots and architecture. Remove any claim that has become wrong, and do not advertise what is not available yet. A new menu area must be declared in `FRONT_PAGE_COVERAGE`.
 8. **Client protocol.** Run `npm run protocol` whenever the server changes. If what the AI client relies on changed, decide whether clients already released still work with it. Record `npm run protocol -- --compatible "why"`, or, when they would break, release a new client version first and record `npm run protocol -- --breaking "what breaks"`: the platform then refuses older clients and they ask their user to update. Tests and `npm run deploy` refuse an unrecorded change.
 
+9. **Reliability.** Check the feature for:
+   - concurrent writers: every file or row that two processes, threads or clients can write, with atomic writes through a temporary file of the writer's own (`replace_file` in the client), and conditional updates or transactions on the server;
+   - errors: network failures, timeouts, malformed or partial input (JSON, AI output, a truncated file), and exceptions in threads. A failure says what went wrong where it is shown, leaves no task, lease, round or lock stuck, and never loses data silently;
+   - sizes: anything that grows with the project (facts, notes, contexts, logs, request and response bodies, columns, prompts, argv, memory), with a cap and a clear message when it is reached;
+   - restarts: what happens when the client, the app or the server stops in the middle.
+   Each risk found is fixed with a test that exercises it (several processes, a failing server, an oversized input).
+
 Tests catch a missing article, tour step or front-page decision, but not a stale explanation, so reread the affected text, including the front page.
 
 **Every bug fix comes with a regression test.** A bug found anywhere (in a test run, on the live site, in a screenshot, in an audit)

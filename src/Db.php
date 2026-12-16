@@ -296,6 +296,8 @@ final class Db
         $migrations[] = "ALTER TABLE prover_campaigns ADD COLUMN lead_mode VARCHAR(12) NOT NULL DEFAULT 'periodic'";
         // MySQL cut kinds longer than 10 characters, such as "consolidate": room for procedure names, and the cut rows repaired.
         if (!self::isSqlite()) $migrations[] = 'ALTER TABLE ai_tasks MODIFY kind VARCHAR(40) NOT NULL';
+        // A task's result holds an answer of up to 20,000 characters, which TEXT (64 KB) could not hold once escaped (16 December 2026).
+        if (!self::isSqlite()) $migrations[] = 'ALTER TABLE ai_tasks MODIFY result_json MEDIUMTEXT NULL';
         // The objects a notation entry is written with, X and Y in "Y \\leq X", and their type: it applies to those only.
         $migrations[] = 'ALTER TABLE notations ADD COLUMN params_json TEXT NULL';
         // Whether a source check had the text of the source: one made blind is made again once the source is readable.

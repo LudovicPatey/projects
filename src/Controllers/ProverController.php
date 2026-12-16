@@ -24,6 +24,9 @@ final class ProverController
     public const LEAD_EVERY = 1800;       // seconds between lead rounds, in the periodic mode
     public const LEAD_MODES = ['periodic', 'continuous'];
     private const ROUND_LIMIT = 4 * 3600; // a round still running after this is abandoned
+    // A lead runs at most an hour (a session) and usually minutes: one whose client died blocked every lead for 4 hours, and the
+    // guidance went stale meanwhile (16 December 2026).
+    private const LEAD_LIMIT = 90 * 60;
     private const MAX_LANES = 8;
     private const MAX_ROUTES = 16;
     public const AUDIT_EVERY = 4 * 3600;  // the lead's macro audit, recorded as a checkpoint (after Pharos)
@@ -205,10 +208,13 @@ final class ProverController
         $round = Db::tx(function () use ($c, $engine, $workerModel, $leadModel, $r) {
             $cid = (int)$c['id'];
             $now = Db::now();
-            Db::run("UPDATE prover_rounds SET status = 'failed', finished_at = ?, summary_text = 'Abandoned: the client stopped answering.' WHERE campaign_id = ? AND status = 'running' AND started_at < ?",
-                [$now, $cid, date('Y-m-d H:i:s', time() - self::ROUND_LIMIT)]);
+            // One claim at a time per campaign: two clients asking at once each found no lead running and both became the lead,
+            // then overwrote each other's guidance (16 December 2026). The campaign's row is locked until this claim is recorded.
+            $leadAt = Db::value('SELECT lead_at FROM prover_campaigns WHERE id = ?' . (Db::isSqlite() ? '' : ' FOR UPDATE'), [$cid]);
+            Db::run("UPDATE prover_rounds SET status = 'failed', finished_at = ?, summary_text = 'Abandoned: the client stopped answering.' WHERE campaign_id = ? AND status = 'running' AND (started_at < ? OR kind = 'lead' AND started_at < ?)",
+                [$now, $cid, date('Y-m-d H:i:s', time() - self::ROUND_LIMIT), date('Y-m-d H:i:s', time() - self::LEAD_LIMIT)]);
             $leadRunning = Db::value("SELECT 1 FROM prover_rounds WHERE campaign_id = ? AND kind = 'lead' AND status = 'running'", [$cid]);
-            $due = !$c['lead_at'] || strtotime((string)$c['lead_at']) < time() - self::LEAD_EVERY;
+            $due = !$leadAt || strtotime((string)$leadAt) < time() - self::LEAD_EVERY;
             $lanes = count(self::guidance($c)['lanes'] ?? []) ?: 1;
             $session = $c['lead_mode'] === 'continuous' && $r->input('offer_lead') === true;
             if (!$leadRunning && ($session || $due)) { $kind = 'lead'; $lane = null; }
@@ -463,9 +469,12 @@ final class ProverController
         if (!$vModel) throw new HttpError(422, 'Name the verifier\'s model.');
         $deps = array_values(array_unique(array_map('intval', (array)$r->input('depends_on', []))));
         self::assertUsable($pid, $deps);
-        $n = (int)Db::value('SELECT COUNT(*) FROM facts WHERE project_id = ? AND external_id LIKE ?', [$pid, "prover-r{$x['id']}-%"]) + 1;
         $kind = in_array($r->str('kind'), ['lemma', 'proposition', 'theorem', 'corollary', 'observation', 'counterexample'], true) ? $r->str('kind') : 'lemma';
         $glossary = array_filter((array)$r->input('glossary', []), fn($v, $k) => is_string($k) && is_string($v), ARRAY_FILTER_USE_BOTH);
+        // The fact, its review, the round's count and the note in one step: a failure halfway left a verified fact with no review.
+        [$fid, $f] = Db::tx(function () use ($r, $x, $pid, $kind, $glossary, $deps, $vModel, $v) {
+        if (!Db::isSqlite()) Db::value('SELECT id FROM prover_rounds WHERE id = ? FOR UPDATE', [$x['id']]);
+        $n = (int)Db::value('SELECT COUNT(*) FROM facts WHERE project_id = ? AND external_id LIKE ?', [$pid, "prover-r{$x['id']}-%"]) + 1;
         $fid = FactController::addFact($pid, ['title' => $r->str('title'), 'kind' => $kind, 'labels' => [$kind === 'counterexample' ? 'counterexample' : 'conclusion'], 'method' => 'deduced',
             'statement_text' => $r->str('statement'), 'proof_text' => $r->str('proof'), 'depends_on' => array_map('strval', $deps), 'glossary' => $glossary ?: null,
             'ai_model' => $x['ai_model'], 'tool' => 'prover', 'external_id' => "prover-r{$x['id']}-$n", 'notes' => 'Found by the native prover, accepted by its verifier']);
@@ -477,6 +486,8 @@ final class ProverController
             'created_at' => $now, 'updated_at' => $now]);
         Db::run('UPDATE prover_rounds SET facts = facts + 1 WHERE id = ?', [$x['id']]);
         self::note($x, 'conclusion', $r->str('statement'), 'Verified and recorded as ' . $f['label'], $fid, false);
+        return [$fid, $f];
+        });
         Activity::touch($pid, 'fact', $fid, 'updated');
         Response::json(['id' => $fid, 'label' => $f['label']], 201);
     }

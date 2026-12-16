@@ -127,7 +127,7 @@ g.close()
 `);
   assert.equal(r.status, 0, r.stderr);
   const [claude, codex, calls] = r.stdout.trim().split('\n').map((l) => JSON.parse(l));
-  assert.equal(claude[claude.indexOf('--tools') + 1], 'Read,WebSearch'); assert.ok(claude.includes('--strict-mcp-config'));
+  assert.equal(claude[claude.indexOf('--tools') + 1], 'Read,WebSearch', 'a worker searches with its own tools'); assert.ok(claude.includes('--strict-mcp-config'));
   assert.ok(claude.includes('mcp__prover')); assert.ok(!claude.join(' ').includes('Bash'));
   const cfg = JSON.parse(claude[claude.indexOf('--mcp-config') + 1]).mcpServers.prover;
   assert.ok(cfg.args.includes('prover-tools')); assert.ok(!JSON.stringify(cfg).includes(key.token), 'the platform key is not given to the AI tool');

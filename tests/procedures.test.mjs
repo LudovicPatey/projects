@@ -101,7 +101,7 @@ if a == ["--version"]: print("1.0 (Claude Code)"); sys.exit()
 prompt = sys.stdin.read()
 task = json.load(open("task.json"))
 assert prompt.startswith("You are working for a team") and "TASK: say yes." in prompt and task["facts"] == [1], prompt
-assert a[a.index("--tools") + 1] == "Read" and a[a.index("--model") + 1] == "sonnet", a
+assert a[a.index("--tools") + 1] == "Read,Grep" and a[a.index("--model") + 1] == "sonnet", a
 print(json.dumps({"is_error": False, "result": "", "structured_output": {"summary": "ok", "verdict": "yes"}, "modelUsage": {"claude-sonnet-5-5": {"inputTokens": 1, "outputTokens": 1}}}))
 `, { mode: 0o755 });
   const r = python(`${LOAD}
@@ -109,6 +109,7 @@ class FakeApi:
     url, key = "https://example.test", "SECRET"
     def __init__(self): self.posts = []
     def post(self, path, body=None): self.posts.append((path, body)); return {"summary_text": "applied"}
+    post_result = post
     def get(self, path): return {"procedures": [{"id": "summarize", "label": "Summarize", "description": "D", "tier": "fast", "capabilities": []}, {"id": "shell_thing", "label": "X", "capabilities": ["shell"]}, {"id": "Bad id!"}]}
 api = FakeApi()
 oq.load_config = lambda: {"url": api.url}
@@ -150,7 +151,7 @@ print(json.dumps(oq.provider_command("codex", w / "s", {}, w / "o", w, None, Fal
 `);
   assert.equal(r.status, 0, r.stderr);
   const [plain, web, codex] = r.stdout.trim().split('\n').map((l) => JSON.parse(l));
-  assert.equal(plain[plain.indexOf('--tools') + 1], 'Read'); assert.equal(web[web.indexOf('--tools') + 1], 'Read,WebSearch');
+  assert.equal(plain[plain.indexOf('--tools') + 1], 'Read,Grep'); assert.equal(web[web.indexOf('--tools') + 1], 'Read,Grep,WebSearch');
   assert.ok(codex.includes('read-only') && !codex.includes('--search'));
 });
 

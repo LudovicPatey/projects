@@ -58,7 +58,7 @@ import webbrowser
 import zipfile
 import zlib
 
-VERSION = "1.26.35"
+VERSION = "1.26.36"
 # The oldest desktop app this engine runs in. Raise it, with the app's version, only when the app itself must change (main.js,
 # engine.js, or a module the packaged build lacks): its users then get the full installer instead of an engine update.
 MIN_SHELL_VERSION = "1.26.0"
@@ -91,10 +91,111 @@ class ApiError(Exception):
         self.status, self.data = status, data or {}
 
 
+class NotJson(ApiError, ValueError):
+    """The address answered, but not with JSON: a proxy, an error page, or not the platform at all."""
+
+
 class UpdateRequired(Stop, ApiError):
     """The platform refuses this version of the client: it must be updated before any work."""
     def __init__(self, message, data=None):
         ApiError.__init__(self, 426, message, data)
+
+
+# ----- files several processes share -----
+# The window, the work loop, a proof search (with its tool processes) and the command line run at once on one computer and share
+# the files of the settings folder. A file is always replaced whole, through a temporary file of its writer's own, so that a reader
+# never sees it half written; a file that is read, changed and written back is changed under a lock the operating system holds
+# across processes (16 December 2026: a Claude task could read an empty prefs.json while another rewrote it, and write back only
+# its own entry, losing every preference).
+
+def replace_file(path, text, mode=None):
+    """Write a file whole, through a temporary file of this writer's own: the window, a run and a command line can write the same
+    file at once, and with one shared temporary name one of them found it gone (15 December 2026). `mode`: the temporary file is
+    created with these permissions (0o600 for a secret), so the secret is never readable by others, even for a moment."""
+    path = pathlib.Path(path)
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    if mode is not None:
+        with os.fdopen(os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode), "w", encoding="utf-8") as f:
+            f.write(text)
+    else:
+        tmp.write_text(text, encoding="utf-8")
+    for attempt in range(40):
+        try:
+            os.replace(str(tmp), str(path))
+            return
+        except PermissionError:
+            # Windows refuses to replace a file another thread or process has open for reading, for that moment only.
+            if os.name != "nt" or attempt == 39:
+                try:
+                    tmp.unlink()
+                except OSError:
+                    pass
+                raise
+            time.sleep(0.05)
+
+
+class FileLock:
+    """A lock shared by every thread and process of this computer, held by the operating system so that a crash cannot leave it
+    locked. One object per name; `with FileLock("prefs"):`."""
+    _threads = {}
+    _guard = threading.Lock()
+
+    def __init__(self, name):
+        self.name = name
+        with FileLock._guard:
+            self.local = FileLock._threads.setdefault(name, threading.Lock())
+
+    def __enter__(self):
+        self.local.acquire()
+        try:
+            folder = config_path().parent / "locks"
+            folder.mkdir(parents=True, exist_ok=True)
+            self.f = open(str(folder / f"{self.name}.lock"), "a+b")
+            if os.name == "nt":
+                import msvcrt
+                while True:
+                    try:
+                        self.f.seek(0)
+                        msvcrt.locking(self.f.fileno(), msvcrt.LK_LOCK, 1)
+                        break
+                    except OSError:  # LK_LOCK gives up after 10 seconds: a long holder is waited for
+                        continue
+            else:
+                import fcntl
+                fcntl.flock(self.f.fileno(), fcntl.LOCK_EX)
+        except BaseException:
+            if getattr(self, "f", None):
+                self.f.close()
+                self.f = None
+            self.local.release()
+            raise
+        return self
+
+    def __exit__(self, *a):
+        try:
+            self.f.close()  # closing releases the lock
+        finally:
+            self.f = None
+            self.local.release()
+
+
+def read_json(path, default=None):
+    """A file's JSON, or `default` when it is missing or not JSON."""
+    try:
+        return json.loads(pathlib.Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return default
+
+
+def update_json(path, change, default=None, indent=None, mode=None):
+    """Reads a JSON file, applies `change` (which returns the new value), and writes it back whole, under the file's lock: two
+    writers no longer lose each other's change. Returns the new value."""
+    path = pathlib.Path(path)
+    with FileLock(path.name):
+        new = change(read_json(path, default))
+        path.parent.mkdir(parents=True, exist_ok=True)
+        replace_file(path, json.dumps(new, indent=indent), mode)
+        return new
 
 
 # ----- configuration -----
@@ -126,9 +227,7 @@ def load_config():
 def save_config(data):
     path = config_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=2)
+    replace_file(path, json.dumps(data, indent=2), 0o600)  # a reader never finds it half written ("the settings file is damaged")
     try:
         os.chmod(str(path), 0o600)
     except OSError:
@@ -181,15 +280,43 @@ class Api:
             raise ApiError(e.code, parsed.get("error") or f"HTTP {e.code}", parsed)
         except urllib.error.URLError as e:
             raise ApiError(0, f"Cannot reach the platform: {e.reason}")
+        except (OSError, http.client.HTTPException) as e:
+            # urllib wraps only the failures of the connection in URLError: a timeout or a cut while the answer is read came through
+            # as TimeoutError or IncompleteRead, which no loop caught, and killed the heartbeat, the work loop or a prover worker
+            # (16 December 2026).
+            raise ApiError(0, f"The connection to the platform failed: {type(e).__name__}: {e}")
+
+    def parse(self, raw):
+        try:
+            return json.loads(raw)
+        except ValueError:
+            text = raw.decode("utf-8", "replace") if isinstance(raw, bytes) else str(raw)
+            raise NotJson(0, f"The platform's answer is not JSON (a proxy or a server error page?): {text.strip()[:160]!r}")
 
     def get(self, path):
-        return json.loads(self.raw("GET", path))
+        return self.parse(self.raw("GET", path))
+
+    RESULT_WAITS = (5, 20, 60)
+
+    def post_result(self, path, body):
+        """Sends a task's result: work of up to an hour, which one failure of the network or the server once threw away. The platform
+        records a result in one step, only for the client that holds the task, so sending it again is safe: a failure (status 0 or
+        5xx) is retried, and a refusal after a failure means that the earlier sending was recorded (16 December 2026)."""
+        for i, wait in enumerate((0,) + self.RESULT_WAITS):
+            time.sleep(wait)
+            try:
+                return self.post(path, body)
+            except ApiError as e:
+                if i and e.status == 409:
+                    return {"status": "done", "summary_text": "Recorded (the platform's first answer was lost).", "unconfirmed": True}
+                if not (e.status == 0 or e.status >= 500) or i == len(self.RESULT_WAITS):
+                    raise
 
     def post(self, path, body=None):
-        return json.loads(self.raw("POST", path, body if body is not None else {}))
+        return self.parse(self.raw("POST", path, body if body is not None else {}))
 
     def patch(self, path, body=None):
-        return json.loads(self.raw("PATCH", path, body if body is not None else {}))
+        return self.parse(self.raw("PATCH", path, body if body is not None else {}))
 
 
 def connect():
@@ -600,9 +727,8 @@ def refresh_procedures(api, max_age=PROCEDURE_MAX_AGE):
         if e.status not in (404, 405):
             return cached_procedures(api.url)
         rows = []
-    data[site] = {"at": time.time(), "list": [x for x in (clean_procedure(r) for r in rows) if x]}
-    data_dir().mkdir(parents=True, exist_ok=True)
-    procedures_file().write_text(json.dumps(data, indent=1), encoding="utf-8")
+    entry = {"at": time.time(), "list": [x for x in (clean_procedure(r) for r in rows) if x]}
+    update_json(procedures_file(), lambda d: {**(d if isinstance(d, dict) else {}), site: entry}, indent=1)
     return cached_procedures(api.url)
 
 
@@ -1040,7 +1166,7 @@ def process_procedure(api, task, opts):
         answer, model, seconds = run_ai(tool, prompt, schema, workdir, wanted, "web_search" in caps, opts.timeout)
         remember_alias(wanted, model)
     answer = scrub(answer, api.key)
-    done = api.post(f"/api/ai/tasks/{task['id']}/answer", {"lease": task["lease"], "ai_model": model, "generation_seconds": seconds, "answer": answer})
+    done = api.post_result(f"/api/ai/tasks/{task['id']}/answer", {"lease": task["lease"], "ai_model": model, "generation_seconds": seconds, "answer": answer})
     return {"answered": True, "summary": str(done.get("summary_text") or "Done.")}
 
 
@@ -1330,9 +1456,7 @@ def save_claude_api_key(key):
         raise Stop("This is not a Claude API key. Create one on platform.claude.com, under API keys, and paste it (it starts with sk-ant-).")
     data_dir().mkdir(parents=True, exist_ok=True)
     path = claude_api_key_path()
-    fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        f.write(key + "\n")
+    replace_file(path, key + "\n", 0o600)
     os.chmod(str(path), 0o600)
     ApiSpend().release()  # a new key may have credit again
 
@@ -1353,7 +1477,7 @@ def month_start(now, ahead=0):
 class ApiSpend:
     """What Claude spent through the API this calendar month, from the cost Claude Code reports for each call, and whether the
     API itself is held: its own rate limit, or credit used up. It is measured here, so it covers only this computer."""
-    lock = threading.Lock()
+    lock = FileLock("api_spend.json")  # the window and a command line add to it at once: a lost addition let the API cap be passed
 
     def __init__(self):
         self.path = data_dir() / "api_spend.json"
@@ -1539,7 +1663,9 @@ def safe_env(tool=None, api=None):
 
 def provider_command(provider, schema_path, schema, out_path, workdir, model, web, effort=None):
     if provider == "claude":
-        tools = "Read,WebSearch" if web else "Read"
+        # Grep: the lead is told to search facts.jsonl (every fact of the project, several MB) and a task.json can be large; with
+        # Read alone neither could be searched, and Read refuses a file that large (16 December 2026). Both tools only read.
+        tools = "Read,Grep,WebSearch" if web else "Read,Grep"
         # --strict-mcp-config: no MCP server of the member's account (claude.ai connectors such as their documents) is started for a
         # task that reads untrusted project text; before 15 December 2026 every lead and conversation session connected to them.
         cmd = ["claude", "-p", "--output-format", "json", "--json-schema", json.dumps(schema),
@@ -1969,7 +2095,7 @@ when it has none. If nothing has to change, set "unchanged" to true and copy the
 of the rewritten fact that is not a project symbol, including the local entries you defined. In "uses", list each symbol whose meaning matters:
 "symbol" as the fact writes it, "meaning_here", and "project_symbol", the agreed symbol now used. Fill "proof" only if the fact has a proof.""",
     "consolidate": """TASK: consolidate the facts database of this project. Facts were extracted one source at a time, so no extraction
-saw the others. "fact_texts" in task.json lists every fact in short: its id, label, kind, title, statement, whether it has a proof, its source,
+saw the others. "fact_texts" in task.json lists the newest facts in short ("omitted_facts" counts the older ones left out): its id, label, kind, title, statement, whether it has a proof, its source,
 the ids it "depends_on" and its "topics". Read them all and propose, in "suggestions", the changes that only the whole database shows:
 - "same": "fact" and "other_fact" state the same result, for example a theorem proved in one paper and cited in another. Put the fact to keep
   in "fact", usually the one with a proof, and the duplicate in "other_fact". Only when the statements are equivalent as written, not when one
@@ -2504,7 +2630,7 @@ def work_once(api, opts, name, stop=None):
     try:
         result = process(api, task, per_task)
         if not result.pop("answered", False):  # a procedure's answer has already been sent
-            api.post(url + "/complete", result)
+            api.post_result(url + "/complete", result)
         say(f"          done: {result['summary'][:160]}")
         outcome, summary = "done", result["summary"][:300]
     except ToolBusy as e:
@@ -2535,7 +2661,7 @@ def work_once(api, opts, name, stop=None):
     except Stop as e:
         safe_fail(api, url, task, str(e), False)
         raise
-    except (RuntimeError, ApiError, OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as e:
+    except Exception as e:  # noqa: BLE001 - any error fails the task at once; an AttributeError once left it leased for its whole lease and stopped the loop
         say(f"          failed: {e}")
         summary = str(e)[:300]
         trace("error", error=str(e), traceback=traceback.format_exc())
@@ -2698,14 +2824,6 @@ class ToolBusy(LimitReached):
         super().__init__(message, until, tool)
 
 
-def replace_file(path, text):
-    """Write a file whole, through a temporary file of this writer's own: the window, a run and a command line can write the same
-    file at once, and with one shared temporary name one of them found it gone (15 December 2026)."""
-    tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
-    tmp.write_text(text, encoding="utf-8")
-    os.replace(str(tmp), str(path))
-
-
 def data_dir():
     return config_path().parent
 
@@ -2776,19 +2894,21 @@ def load_limits():
 
 
 def save_limits(raw):
-    current = load_limits()
-    if "ai_billing" in raw:  # one tool's choice leaves the other's as it is
-        raw = {**raw, "ai_billing": billing_setting(raw["ai_billing"], current.get("ai_billing"))}
-    merged = {**current, **raw}
-    clean = {**clean_limits(merged), "review_offered": True, "notation_offered": True, "consolidate_offered": True, "latex_offered": True}
-    data_dir().mkdir(parents=True, exist_ok=True)
-    (data_dir() / "limits.json").write_text(json.dumps(clean, indent=2), encoding="utf-8")
-    return clean
+    # Under the file's lock, and replaced whole: a reader that found it half written took the defaults (no pause, no hours), and a
+    # second writer then saved the defaults with its one change (16 December 2026).
+    with FileLock("limits.json"):
+        current = load_limits()
+        if "ai_billing" in raw:  # one tool's choice leaves the other's as it is
+            raw = {**raw, "ai_billing": billing_setting(raw["ai_billing"], current.get("ai_billing"))}
+        merged = {**current, **raw}
+        clean = {**clean_limits(merged), "review_offered": True, "notation_offered": True, "consolidate_offered": True, "latex_offered": True}
+        data_dir().mkdir(parents=True, exist_ok=True)
+        replace_file(data_dir() / "limits.json", json.dumps(clean, indent=2))
+        return clean
 
 
 # ----- which projects this computer works for: the limits are the same for all -----
 
-paused_lock = threading.Lock()
 
 
 def project_key(url, project):
@@ -2804,19 +2924,18 @@ def read_paused():
 
 
 def set_paused(url, ids, paused):
-    with paused_lock:
-        keys = {project_key(url, x) for x in ids}
-        current = read_paused()
-        current = current | keys if paused else current - keys
-        data_dir().mkdir(parents=True, exist_ok=True)
-        tmp = data_dir() / "paused_projects.tmp"
-        tmp.write_text(json.dumps(sorted(current)), encoding="utf-8")
-        os.replace(str(tmp), str(data_dir() / "paused_projects.json"))
+    keys = {project_key(url, x) for x in ids}
+
+    def change(d):
+        current = {str(x) for x in d} if isinstance(d, list) else set()
+        return sorted(current | keys if paused else current - keys)
+    # The window and "oq pause" once wrote through one shared temporary name (16 December 2026).
+    update_json(data_dir() / "paused_projects.json", change)
 
 
 class Ledger:
     """What this client used today. It is measured here, so it covers only this computer."""
-    lock = threading.Lock()
+    lock = FileLock("usage.json")  # the window and a command line add to it at once
 
     def __init__(self):
         self.path = data_dir() / "usage.json"
@@ -3191,8 +3310,7 @@ def read_prover_state():
 def save_prover_engine(engine):
     if engine not in ("chatgpt", "claude"):
         raise Stop("Choose ChatGPT or Claude.")
-    data_dir().mkdir(parents=True, exist_ok=True)
-    prover_state_path().write_text(json.dumps({**read_prover_state(), "engine": engine}), encoding="utf-8")
+    update_json(prover_state_path(), lambda d: {**(d if isinstance(d, dict) else {}), "engine": engine})
 
 
 def danus_engine():
@@ -3229,7 +3347,7 @@ class DanusRun:
             return {"status": "idle"}
 
     def write(self, **kw):
-        with self.lock:
+        with self.lock, FileLock("danus_run.json"):  # a stop from the command line and the run's steps change it at once
             s = {**self.read(), **kw, "updated_at": time.time()}
             # The task's context (the whole project: 85 MB for question 15) was kept here and written again at every step; only the
             # removed Danus engine read it (15 December 2026).
@@ -3238,12 +3356,14 @@ class DanusRun:
             # A file of its own for each writer: the window, the run and a command line can write at the same moment. With one
             # shared name, a stop sent from the command line and a step of the run wrote into the same file, one of them found it
             # gone, and the run crashed (15 December 2026).
-            tmp = self.path.with_name(f"{self.path.stem}.{os.getpid()}.{threading.get_ident()}.tmp")
-            fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)  # it holds the task lease
-            with os.fdopen(fd, "w", encoding="utf-8") as f:
-                json.dump(s, f)
-            os.replace(str(tmp), str(self.path))
+            replace_file(self.path, json.dumps(s), 0o600)  # it holds the task lease
             return s
+
+    def add_fact(self, fid):
+        """Adds a fact the run produced. Read and written under the lock: two workers submitting at once each wrote back the list
+        they had read, and one fact was lost from the run (16 December 2026)."""
+        with self.lock:
+            return self.write(facts=sorted(set((self.read().get("facts") or []) + [int(fid)])))
 
     def alive(self):
         s = self.read()
@@ -3350,7 +3470,7 @@ class DanusRun:
             self.flag.unlink()
         except OSError:
             pass
-        self.path.write_text(json.dumps({"status": "starting"}), encoding="utf-8")
+        replace_file(self.path, json.dumps({"status": "starting"}), 0o600)
         self.write(status="starting", **run, started_at=time.time(), active_seconds=0, facts=[], stop_reason=None, error=None, lease=None, project_name=None,
                    retry_at=None, launched=False, finishing_since=None, campaign_id=None, activity=[], agents={})
         if background:
@@ -3397,7 +3517,7 @@ class DanusRun:
                 verifier_model=verifier_model_for(verifier), workers=s["workers"], lead=False, once=False,
                 round_seconds=max(1, min(round_minutes, s["minutes"] or round_minutes)) * minute, lead_seconds=60 * minute,
                 wait_poll=float(os.environ.get("OQ_PROVER_POLL") or 20), lead_beat=float(os.environ.get("OQ_PROVER_BEAT") or 900), verify_timeout=1800,
-                should_stop=ended, procs=procs, on_step=lambda text: self.step("text", text, "run"), on_fact=lambda fid: self.write(facts=sorted(set((self.read().get("facts") or []) + [int(fid)]))))
+                should_stop=ended, procs=procs, on_step=lambda text: self.step("text", text, "run"), on_fact=self.add_fact)
             opts.model_used = resolve_prover_model(provider, opts.model)
             opts.lead_model_used = resolve_prover_model(provider, opts.lead_model)
             self.write(model=opts.model_used, lead_model=opts.lead_model_used)
@@ -3419,6 +3539,14 @@ class DanusRun:
                     try:
                         got = api.post(f"/api/prover/campaigns/{c['id']}/rounds", {"engine": provider, "ai_model": opts.model_used, "client_name": f"{platform.node() or 'computer'} (prover)", "offer_lead": False, "lead_model": opts.lead_model_used})
                     except ApiError as e:
+                        # A failure of the network or the server is waited out: one transient 500 ended the whole proof search
+                        # (16 December 2026). A refusal (4xx) still ends it.
+                        if e.status == 0 or e.status >= 500:
+                            self.step("text", f"The platform did not answer ({str(e)[:200]}); agent {n} tries again in a minute.", f"agent {n}")
+                            waited = time.time()
+                            while not ended() and time.time() - waited < float(os.environ.get("OQ_PROVER_RETRY") or 60):
+                                time.sleep(1)
+                            continue
                         state["stop"] = state["stop"] or f"the platform refused a round: {e}"
                         return
                     r, camp = got["round"], got["campaign"]
@@ -3592,7 +3720,7 @@ class DanusRun:
                 if status == "failed" and not facts:
                     api.post(url + "/fail", {"lease": s["lease"], "error": reason[:900], "final": True, "generation_seconds": round(s.get("active_seconds", 0), 3)})
                 else:
-                    api.post(url + "/complete", {"lease": s["lease"], "ai_model": s["model"], "generation_seconds": round(s.get("active_seconds", 0), 3), "fact_ids": facts, "summary": summary})
+                    api.post_result(url + "/complete", {"lease": s["lease"], "ai_model": s["model"], "generation_seconds": round(s.get("active_seconds", 0), 3), "fact_ids": facts, "summary": summary})
             except ApiError as e:
                 say(f"The platform could not record the end of the run: {e}")
         self.write(status=status, stop_reason=reason, finished_at=time.time(), wait_reason=None, retry_at=None, lease=None)
@@ -3853,9 +3981,9 @@ PROVER_SCHEMAS = {
 PROVER_TOOLS = [
     {"name": "fact_search", "description": "Search the project's facts, by words, notation (Delta^0_2, the third jump 0\'\'\') or fact numbers; what_they_build_on lists the facts the best matches depend on. Returns id, label, title, status, usable and the start of the statement.",
      "inputSchema": {"type": "object", "properties": {"query": {"type": "string"}, "limit": {"type": "integer"}}, "required": ["query"]}},
-    {"name": "fact_read", "description": "A fact in full: statement, proof, the facts it depends on, the facts built on it (used_by), its status and whether you may build on it (usable).",
-     "inputSchema": {"type": "object", "properties": {"id": {"type": "integer"}}, "required": ["id"]}},
-    {"name": "note_search", "description": "Search the notes the workers shared: findings, plans, dead ends, rejected proofs.",
+    {"name": "fact_read", "description": "A fact in full: statement, proof, the facts it depends on, the facts built on it (used_by), its status and whether you may build on it (usable). A long proof comes in parts: proof_parts says how many, and part reads the next.",
+     "inputSchema": {"type": "object", "properties": {"id": {"type": "integer"}, "part": {"type": "integer"}}, "required": ["id"]}},
+    {"name": "note_search", "description": "Search the notes the workers shared: findings, plans, dead ends, rejected proofs (at most 20; a long evidence is cut).",
      "inputSchema": {"type": "object", "properties": {"query": {"type": "string"}, "kinds": {"type": "array", "items": {"type": "string"}}, "limit": {"type": "integer"}}, "required": ["query"]}},
     {"name": "note_add", "description": "Share a note: kind is conclusion, example, counterexample, proof_attempt, plan, dead_end, direction or obstacle. Verifiable kinds need their evidence.",
      "inputSchema": {"type": "object", "properties": {"kind": {"type": "string"}, "claim": {"type": "string"}, "evidence": {"type": "string"}}, "required": ["kind", "claim"]}},
@@ -4193,14 +4321,23 @@ class ProverToolbox:
         self.saw("shown", [f["id"] for f in found + under])
         return {"results": [self.brief(f) for f in found], "what_they_build_on": [self.brief(f) for f in under]}
 
-    def tool_fact_read(self, id):
+    # An answer of an AI tool has a limit (about 25,000 tokens for Claude Code): past it, the answer is cut or refused. A proof is
+    # sent in parts of this many characters, and a note's evidence is cut, so that one answer stays well under it (16 December 2026).
+    PROOF_PART = 40_000
+    EVIDENCE_MAX = 4_000
+
+    def tool_fact_read(self, id, part=1):
         self.refresh()
         f = self.facts.get(int(id))
         if not f:
             return {"error": f"No fact {id} in this project."}
         self.saw("read", [f["id"]])
         used_by = [g for g in self.facts.values() if f["id"] in (g.get("deps") or [])]
-        return {**self.brief(f), "statement": f["statement"], "proof": f["proof"], "depends_on": f["deps"],
+        proof = f.get("proof") or ""
+        parts = max(1, -(-len(proof) // self.PROOF_PART))
+        part = min(max(1, int(part or 1)), parts)
+        paging = {"proof_part": part, "proof_parts": parts} if parts > 1 else {}
+        return {**self.brief(f), "statement": f["statement"], "proof": proof[(part - 1) * self.PROOF_PART:part * self.PROOF_PART], **paging, "depends_on": f["deps"],
                 "used_by": [{"id": g["id"], "title": g["title"], "usable": g.get("usable")} for g in sorted(used_by, key=lambda g: -g["id"])[:20]],
                 **({"used_by_more": len(used_by) - 20} if len(used_by) > 20 else {}), "glossary": f.get("glossary"),
                 "references": f.get("external_refs"), "basis": f.get("basis")}
@@ -4208,7 +4345,9 @@ class ProverToolbox:
     def tool_note_search(self, query, kinds=None, limit=10):
         self.refresh()
         rows = [n for n in self.notes if not kinds or n["kind"] in kinds]
-        return {"results": [{k: n.get(k) for k in ("id", "kind", "claim", "evidence", "fact_id")} for n in ranked(rows, query, lambda n: f"{n['kind']} {n['claim']} {n.get('evidence') or ''}", limit)]}
+        found = ranked(rows, query, lambda n: f"{n['kind']} {n['claim']} {n.get('evidence') or ''}", max(1, min(int(limit or 10), 20)))
+        cut = lambda t: t if len(t or "") <= self.EVIDENCE_MAX else t[:self.EVIDENCE_MAX] + " [cut]"
+        return {"results": [{"id": n.get("id"), "kind": n.get("kind"), "claim": cut(n.get("claim")), "evidence": cut(n.get("evidence")), "fact_id": n.get("fact_id")} for n in found]}
 
     def tool_note_add(self, kind, claim, evidence=""):
         if self.role == "lead" and kind not in LEAD_NOTE_KINDS:
@@ -4334,8 +4473,12 @@ class ProverGateway:
                 try:
                     body = json.loads(self.rfile.read(min(int(self.headers.get("Content-Length") or 0), 2_000_000)) or b"{}")
                     out = {"result": box.call(str(body.get("name")), body.get("arguments") or {})}
-                except (ApiError, ValueError, TypeError, RuntimeError, LimitReached, OSError) as e:
-                    out = {"error": str(e)[:2000]}
+                except Exception as e:  # noqa: BLE001 - the AI is told what failed; before, a KeyError closed the connection and it saw "tools not reachable"
+                    if not isinstance(e, (ApiError, ValueError, TypeError, RuntimeError, LimitReached, OSError)):
+                        trace("error", error=f"prover tool: {type(e).__name__}: {e}", traceback=traceback.format_exc())
+                        out = {"error": f"{type(e).__name__}: {e}"[:2000]}
+                    else:
+                        out = {"error": str(e)[:2000]}
                 data = json.dumps(out, ensure_ascii=False).encode("utf-8")
                 self.send_response(200); self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", str(len(data))); self.end_headers()
                 self.wfile.write(data)
@@ -4760,6 +4903,15 @@ class ProverRun:
                 got = self.api.post(f"/api/prover/campaigns/{campaign_id}/rounds", {"engine": self.opts.provider, "ai_model": self.opts.model_used, "client_name": f"{platform.node() or 'computer'} (prover)",
                                                                                "offer_lead": bool(self.opts.lead), "lead_model": self.opts.lead_model_used})
             except ApiError as e:
+                # A failure of the network or the server (status 0 or 5xx) is waited out: one transient 500 once ended the worker
+                # for the rest of the run (16 December 2026). A refusal (4xx) still stops it.
+                if (e.status == 0 or e.status >= 500) and not self.opts.once:
+                    say(f"{time.strftime('%H:%M:%S')}  Worker {n}: the platform did not answer ({e}); it tries again in a minute.")
+                    for _ in range(int(float(os.environ.get("OQ_PROVER_RETRY") or 60))):
+                        if self.stopping():
+                            return
+                        time.sleep(1)
+                    continue
                 say(f"{time.strftime('%H:%M:%S')}  Worker {n} stops: {e}")
                 return
             r, c = got["round"], got["campaign"]
@@ -5159,8 +5311,10 @@ def load_prefs():
 
 
 def save_prefs(**kw):
-    data_dir().mkdir(parents=True, exist_ok=True)
-    (data_dir() / "prefs.json").write_text(json.dumps({**load_prefs(), **kw}), encoding="utf-8")
+    """Changes some preferences, leaving the others: every Claude task records its model aliases here while the window may save a
+    choice, so the file is changed under its lock and replaced whole (16 December 2026: a writer could read it empty and write back
+    only its own entry, losing every preference)."""
+    return update_json(data_dir() / "prefs.json", lambda d: {**(d if isinstance(d, dict) else {}), **kw})
 
 
 def extract_key(text):
@@ -5235,6 +5389,8 @@ def make_handler(service, token, port):
                     raise Stop("Paste the personal key from your profile page. It starts with ouk_.")
                 try:
                     project_summary(Api(url, key))
+                except NotJson:
+                    raise Stop("This address did not answer like an Open Questions platform. Check it.")
                 except ApiError as e:
                     raise Stop(f"The connection failed: {e}")
                 except ValueError:
@@ -5757,10 +5913,10 @@ def store_engine(data, version, folder=None):
     leaves a record that no longer matches, and the engine of the app runs."""
     folder = pathlib.Path(folder) if folder else engine_dir()
     folder.mkdir(parents=True, exist_ok=True)
-    tmp = folder / "oq.py.new"
+    tmp = folder / f"oq.py.{os.getpid()}.{threading.get_ident()}.new"
     tmp.write_bytes(data)
     os.replace(str(tmp), str(folder / "oq.py"))
-    (folder / "engine.json").write_text(json.dumps({"version": version, "sha256": hashlib.sha256(data).hexdigest(), "stored_at": time.time()}), encoding="utf-8")
+    replace_file(folder / "engine.json", json.dumps({"version": version, "sha256": hashlib.sha256(data).hexdigest(), "stored_at": time.time()}))
 
 
 def load_newest_engine(bundled=VERSION, folder=None):
@@ -5897,7 +6053,7 @@ def check_update(force=False):
         result.update(engine_or_installer(evaluate_update(VERSION, info, is_packaged(), installer_system(), release, bool(shell_version())), url))
     result["min_version"] = (info or {}).get("min_version") or state.get("min_version")
     data_dir().mkdir(parents=True, exist_ok=True)
-    update_path().write_text(json.dumps(result), encoding="utf-8")
+    replace_file(update_path(), json.dumps(result))
     return read_update()
 
 
@@ -5942,7 +6098,7 @@ def remember_required(minimum):
             d = {"current": VERSION}
         d["min_version"] = minimum if version_tuple(minimum) else "999.0.0"
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(d), encoding="utf-8")
+        replace_file(path, json.dumps(d))
     except OSError:
         pass
 
@@ -5994,7 +6150,7 @@ def apply_update():
         update_path().unlink(missing_ok=True)
         return version
     target = pathlib.Path(__file__).resolve()
-    tmp = target.with_name(target.name + ".new")
+    tmp = target.with_name(f"{target.name}.{os.getpid()}.new")
     try:
         tmp.write_bytes(data)
         os.chmod(str(tmp), target.stat().st_mode & 0o777)
@@ -6102,7 +6258,7 @@ DEFAULT_BACKUP = {"enabled": False, "every_days": 7, "keep": 4, "folder": ""}
 BACKUP_NAME = re.compile(r"^oq-project-(\d+)-(\d{8}-\d{6})(?:-[a-z0-9-]{1,40})?\.zip$")
 BACKUP_RETRY = 3600
 BACKUP_NOW = {"project": None}
-backup_file_lock = threading.Lock()
+backup_file_lock = FileLock("backup.json")  # the window and "oq backup" change it at once
 
 
 def clean_backup(raw):

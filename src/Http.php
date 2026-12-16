@@ -45,7 +45,15 @@ final class Request
         if ($this->json === null) {
             $ct = $_SERVER['CONTENT_TYPE'] ?? '';
             if (str_contains($ct, 'application/json')) {
-                $this->json = Sanitizer::repairControlsDeep(json_decode(file_get_contents('php://input') ?: '[]', true) ?: []);
+                $raw = (string)file_get_contents('php://input');
+                // A body PHP refused (past post_max_size) arrives empty, and invalid JSON decoded to nothing: both were read as an
+                // empty request, and a client's result was answered "This task is no longer assigned" (16 December 2026).
+                if ($raw === '' && (int)($_SERVER['CONTENT_LENGTH'] ?? 0) > 0) {
+                    throw new HttpError(413, 'The request is larger than the server accepts (' . round((int)$_SERVER['CONTENT_LENGTH'] / 1048576, 1) . ' MB).');
+                }
+                $decoded = $raw === '' ? [] : json_decode($raw, true);
+                if (!is_array($decoded)) throw new HttpError(400, 'The request body is not a JSON object: ' . ($decoded === null ? json_last_error_msg() : gettype($decoded)) . '.');
+                $this->json = Sanitizer::repairControlsDeep($decoded);
             } else {
                 $this->json = $_POST;
             }
@@ -102,14 +110,21 @@ final class Response
         // went past the live site's 256 MB on 5,111 facts (15 December 2026). The answer is the same JSON as for an array.
         $streams = [];
         $data = self::markStreams($data, $streams);
-        $json = json_encode($data, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        // Text that is not valid UTF-8 (a .tex file in Latin-1) made json_encode fail, and the answer was an empty 200.
+        $flags = JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE;
+        $json = json_encode($data, $flags);
+        if ($json === false) {
+            http_response_code(500);
+            echo json_encode(['error' => 'The answer could not be written as JSON: ' . json_last_error_msg() . '.']);
+            exit;
+        }
         if (!$streams) { echo $json; exit; }
         foreach ($streams as $i => $items) {
             [$before, $json] = explode(json_encode("\0oq-stream-$i\0"), (string)$json, 2);
             echo $before, '[';
             $first = true;
             foreach ($items as $item) {
-                echo $first ? '' : ',', json_encode($item, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+                echo $first ? '' : ',', json_encode($item, $flags) ?: 'null';
                 $first = false;
             }
             echo ']';

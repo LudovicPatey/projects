@@ -200,7 +200,7 @@ for (const provider of ['claude', 'codex']) {
     for (const c of calls) {
       assert.deepEqual(c.key, [], 'the AI process receives no platform credential');
       if (provider === 'codex') { assert.ok(c.argv.includes('read-only')); assert.ok(!c.argv.join(' ').includes('dangerously')); }
-      else { const t = c.argv[c.argv.indexOf('--tools') + 1]; assert.ok(['Read', 'Read,WebSearch'].includes(t)); assert.ok(!c.argv.join(' ').includes('bypass')); }
+      else { const t = c.argv[c.argv.indexOf('--tools') + 1]; assert.ok(['Read,Grep', 'Read,Grep,WebSearch'].includes(t)); assert.ok(!c.argv.join(' ').includes('bypass')); }
     }
     const facts = (await app.call(ann, 'GET', `/api/projects/${pid}/facts`)).data.facts;
     const mine = facts.filter((f) => f.external_id?.startsWith('oq-t'));

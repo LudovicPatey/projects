@@ -242,7 +242,15 @@ final class ConsolidationController
         return mb_strlen($text) > $max ? mb_substr($text, 0, $max) . ' [cut]' : $text;
     }
 
-    /** What the AI reads: every fact in short, with its source, its dependencies and its tags, and what was already proposed. */
+    /** The most a consolidation's facts take in its task file, in bytes of JSON. */
+    public const CONTEXT_BUDGET = 700_000;
+
+    /**
+     * What the AI reads: the newest facts in short (as many as CONTEXT_BUDGET holds, at most 600), with their source, dependencies
+     * and tags, and what was already proposed. On 16 December 2026 two consolidations of a project of 5,190 facts failed: their
+     * task file was 3.6 MB, too large for the AI to read, because every fact came twice (here and in the task's fact list), and the
+     * 600 facts were the oldest, so the newest, which most need consolidating, were never read.
+     */
     public static function context(int $pid): array
     {
         $deps = []; $usedBy = [];
@@ -251,28 +259,46 @@ final class ConsolidationController
             $usedBy[(int)$e['depends_on_id']] = ($usedBy[(int)$e['depends_on_id']] ?? 0) + 1;
         }
         $graph = array_column(FactController::graph($pid)['facts'], null, 'id');
+        $sources = [];
+        foreach (Db::all("SELECT s.fact_id, COALESCE(b.cite_key, d.title, s.source_type) AS src FROM fact_sources s JOIN facts f ON f.id = s.fact_id AND s.revision_no = f.current_revision
+                          LEFT JOIN bib_entries b ON s.source_type = 'bib' AND b.id = s.source_id LEFT JOIN documents d ON s.source_type = 'document' AND d.id = s.source_id
+                          WHERE f.project_id = ? AND s.covers <> 'context' ORDER BY s.fact_id, s.id", [$pid]) as $s) {
+            $sources[(int)$s['fact_id']] ??= $s['src'];
+        }
         $facts = array_map(fn($f) => [
             'id' => (int)$f['id'], 'label' => $f['label'], 'kind' => $f['kind'], 'title' => $f['title'],
             // Whole statements: cut at 900 characters, two merges were proposed "as far as the text is shown" and kind changes said
             // "the source explicitly labels" facts with no source (8 December 2026 audit). A statement still cut says so.
             'statement' => self::whole(\App\Sanitizer::toText((string)$f['statement_html']), 4000),
-            'has_proof' => trim((string)$f['proof_html']) !== '',
-            'source' => Db::value("SELECT COALESCE(b.cite_key, d.title, s.source_type) FROM fact_sources s LEFT JOIN bib_entries b ON s.source_type = 'bib' AND b.id = s.source_id
-                                   LEFT JOIN documents d ON s.source_type = 'document' AND d.id = s.source_id WHERE s.fact_id = ? AND s.revision_no = ? AND s.covers <> 'context' LIMIT 1", [$f['id'], $f['current_revision']]),
+            'has_proof' => (bool)$f['has_proof'],
+            'source' => $sources[(int)$f['id']] ?? null,
             'depends_on' => $deps[(int)$f['id']] ?? [], 'used_by' => $usedBy[(int)$f['id']] ?? 0, 'topics' => self::decode($f['topics_json']),
             'basis' => $graph[(int)$f['id']]['basis'] ?? null, 'status' => $graph[(int)$f['id']]['status'] ?? null, 'worth_reading' => $f['highlight_at'] !== null,
             'outside_refs' => array_values(array_map(fn($x) => ['key' => $x['key'], 'label' => $x['label']], array_filter($graph[(int)$f['id']]['outside_refs'] ?? [], fn($x) => !$x['resolved']))),
-        ], Db::all('SELECT f.id, f.label, f.kind, f.title, f.current_revision, f.topics_json, f.highlight_at, r.statement_html, r.proof_html FROM facts f
+        ], Db::all("SELECT f.id, f.label, f.kind, f.title, f.current_revision, f.topics_json, f.highlight_at, r.statement_html, (r.proof_html IS NOT NULL AND TRIM(r.proof_html) <> '') AS has_proof FROM facts f
                     JOIN fact_revisions r ON r.fact_id = f.id AND r.revision_no = f.current_revision
-                    WHERE f.project_id = ? AND f.deleted_at IS NULL AND f.retracted_at IS NULL ORDER BY f.id LIMIT 600', [$pid]));
+                    WHERE f.project_id = ? AND f.deleted_at IS NULL AND f.retracted_at IS NULL ORDER BY f.id DESC LIMIT 600", [$pid]));
+        // Newest first, as many as the budget holds; then in their order.
+        $kept = []; $size = 0;
+        foreach ($facts as $f) {
+            $size += strlen(json_encode($f, JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE));
+            if ($size > self::CONTEXT_BUDGET && $kept) break;
+            $kept[] = $f;
+        }
+        $facts = array_reverse($kept);
         $decided = array_map(fn($s) => ['kind' => $s['kind'], 'fact_id' => (int)$s['fact_id'], 'other_fact_id' => $s['other_fact_id'] ? (int)$s['other_fact_id'] : null,
-            'data' => json_decode((string)$s['data_json'], true), 'status' => $s['status']],
+            'data' => mb_strlen((string)$s['data_json']) > 1500 ? ['reason' => mb_substr((string)(json_decode((string)$s['data_json'], true)['reason'] ?? ''), 0, 600) . ' [cut]'] : json_decode((string)$s['data_json'], true),
+            'status' => $s['status']],
             Db::all("SELECT kind, fact_id, other_fact_id, data_json, status FROM fact_suggestions WHERE project_id = ? AND status IN ('proposed', 'rejected', 'undone') ORDER BY id DESC LIMIT 600", [$pid]));
         // The questions the project asks, with the answers proposed so far: facts may now settle one.
+        $answers = [];
+        foreach (Db::all("SELECT a.question_id, a.fact_id, a.answer, a.state FROM question_answers a JOIN open_questions q ON q.id = a.question_id
+                          WHERE q.project_id = ? AND a.state IN ('proposed', 'ratified', 'rejected') ORDER BY a.id", [$pid]) as $a) {
+            $answers[(int)$a['question_id']][] = ['fact_id' => (int)$a['fact_id'], 'answer' => $a['answer'], 'state' => $a['state']];
+        }
         $questions = array_map(fn($q) => ['id' => (int)$q['id'], 'parent_id' => $q['parent_id'] ? (int)$q['parent_id'] : null, 'title' => $q['title'],
             'statement' => mb_substr(\App\Sanitizer::toText((string)$q['statement_html']), 0, 1500), 'status' => $q['status'],
-            'answers' => array_map(fn($a) => ['fact_id' => (int)$a['fact_id'], 'answer' => $a['answer'], 'state' => $a['state']],
-                Db::all("SELECT fact_id, answer, state FROM question_answers WHERE question_id = ? AND state IN ('proposed', 'ratified', 'rejected') ORDER BY id", [$q['id']]))],
+            'answers' => $answers[(int)$q['id']] ?? []],
             Db::all('SELECT id, parent_id, title, statement_html, status FROM open_questions WHERE project_id = ? AND deleted_at IS NULL ORDER BY id LIMIT 200', [$pid]));
         return ['fact_texts' => $facts, 'open_questions' => $questions, 'topics' => self::topics($pid), 'earlier_suggestions' => $decided,
             // The project's notation, and the symbols several facts define for themselves: what to normalize.

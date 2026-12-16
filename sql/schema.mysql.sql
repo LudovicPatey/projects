@@ -889,7 +889,7 @@ CREATE TABLE IF NOT EXISTS ai_tasks (
   error_text TEXT NULL,
   progress_json TEXT NULL,                -- where a long run stands, sent by its client with each heartbeat (AiTaskController::progress)
   progress_at DATETIME NULL,
-  result_json TEXT NULL,
+  result_json MEDIUMTEXT NULL,
   result_fact_count INT GENERATED ALWAYS AS (CASE WHEN JSON_VALID(result_json) THEN COALESCE(JSON_LENGTH(result_json, '$.fact_ids'), 0) ELSE 0 END) VIRTUAL,
   created_at DATETIME NOT NULL,
   updated_at DATETIME NOT NULL,
