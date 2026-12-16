@@ -87,3 +87,28 @@ test('a lead answer refused for one of its parts records nothing, and a lead rou
   assert.equal((await answer([])).status, 200, 'a retry is accepted');
   assert.equal(count(), 1, 'one checkpoint for the round');
 });
+
+// A prover re-read the whole project with every proof (105 MB for 5,219 facts) every few minutes: the platform now sends the facts
+// without their texts, with a key that changes with them, and the texts of the facts asked for by id.
+test('a proof search reads the facts without their texts, and the texts of the facts whose key changed', async () => {
+  const add = async (title) => (await app.call(client, 'POST', `/api/projects/${pid}/facts`, { title, kind: 'lemma', labels: ['conclusion'], method: 'deduced', ai_model: 'm', statement_text: `${title} holds.`, proof_text: 'A proof of some length. '.repeat(400) })).data.id;
+  const a = await add('Light A'); const b = await add('Light B');
+  const ctx = (q) => app.call(client, 'GET', `/api/projects/${pid}/proving-context${q}`).then((r) => r.data);
+  const full = (await ctx('')).facts.find((f) => f.id === a);
+  const light = await ctx('?texts=none');
+  const la = light.facts.find((f) => f.id === a);
+  assert.equal(la.text_key, full.text_key);
+  assert.equal(la.proof, undefined); assert.equal(la.statement, undefined);
+  assert.equal(la.status, full.status); assert.deepEqual(la.deps, full.deps);
+  const sizes = [JSON.stringify(light).length, JSON.stringify(await ctx('')).length];
+  assert.ok(sizes[0] * 3 < sizes[1], `much smaller without the texts: ${sizes}`);
+  assert.ok(Array.isArray(light.notation));
+  const edit = await app.call(client, 'PATCH', `/api/facts/${b}`, { proof_text: 'A new proof.', ai_model: 'm' });
+  assert.ok(edit.status < 300, JSON.stringify(edit.data));
+  const after = (await ctx('?texts=none')).facts;
+  assert.equal(after.find((f) => f.id === a).text_key, la.text_key, 'an unchanged fact keeps its key');
+  assert.notEqual(after.find((f) => f.id === b).text_key, light.facts.find((f) => f.id === b).text_key, 'a new revision changes it');
+  const only = (await ctx(`?only=${b}`)).facts;
+  assert.deepEqual(only.map((f) => f.id), [b]);
+  assert.equal(only[0].proof, 'A new proof.');
+});

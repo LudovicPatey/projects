@@ -58,7 +58,7 @@ import webbrowser
 import zipfile
 import zlib
 
-VERSION = "1.26.37"
+VERSION = "1.26.38"
 # The oldest desktop app this engine runs in. Raise it, with the app's version, only when the app itself must change (main.js,
 # engine.js, or a module the packaged build lacks): its users then get the full installer instead of an engine update.
 MIN_SHELL_VERSION = "1.26.0"
@@ -2773,6 +2773,23 @@ def safe_fail(api, url, task, error, final):
         pass
 
 
+def remove_old_danus():
+    """Deletes the copy of Danus and its Python that clients before 1.26.31 installed (about 1 GB): the client stopped using it on
+    15 December 2026 but left it on disk. Only that folder is removed; the prover's settings (danus.json) stay."""
+    old = data_dir() / "danus-native"
+    if old.is_symlink() or not old.is_dir():
+        return None
+    try:
+        size = sum(f.stat().st_size for f in old.rglob("*") if f.is_file() and not f.is_symlink())
+    except OSError:
+        size = 0
+    shutil.rmtree(old, ignore_errors=True)
+    if old.exists():
+        return None
+    say(f"Removed the old copy of Danus that this client no longer uses ({size / 2 ** 20:.0f} MB freed).")
+    return size
+
+
 def prepare_work_root():
     """Made at startup: codex's Windows sandbox grants a folder of the home when it starts an AI, in the background, so a folder
     that exists before the first task is readable by its AI from then on."""
@@ -4253,11 +4270,38 @@ class ProverToolbox:
         self.consulted, self.sent, self.flushed = {k: set() for k in ("given", "shown", "read", "cited")}, {k: set() for k in ("given", "shown", "read", "cited")}, 0
         self.refresh(force=True)
 
-    # The project's facts with their proofs (25 MB for a project of 5,000 facts) are read once for every worker and lead of this
-    # process, and again every FACTS_EVERY seconds: each worker read them every 2 minutes on its own (16 December 2026). A round's start
-    # and a submission still read them at once, for everyone. The notes, read by what is new, stay every 2 minutes.
+    # The project's facts with their proofs (105 MB for 5,219 facts, 520 MB of memory while read) are read whole once for every worker
+    # and lead of this process. After that, a reading leaves out the texts (2 MB) and asks only for the facts whose text_key changed:
+    # each worker read the whole project every 2 minutes on its own (16 December 2026). A round's start and a submission read it at
+    # once, the other tools every FACTS_EVERY seconds. The notes, read by what is new, stay every 2 minutes.
     FACTS_EVERY = 300
+    TEXT_FIELDS = ("title", "statement", "proof", "glossary", "external_refs", "in_project_notation", "original_statement", "original_glossary")
+    TEXTS_AT_ONCE = 200  # facts asked for by id in one request; more changed than 2 such requests, and the whole project is read again
     _shared, _shared_lock = {}, threading.Lock()
+
+    def read_facts(self, base, q, old):
+        """The facts of the project, from what this process already has (old, by id) and what changed since."""
+        sep = "&" if q else "?"
+        if old:
+            ctx = self.api.get(f"{base}{q}{sep}texts=none")
+            light, notation = ctx.get("facts") or [], ctx.get("notation") or []
+            if all("text_key" in f for f in light):  # an older platform sends everything whatever it is asked
+                changed = [f["id"] for f in light if f["id"] not in old or old[f["id"]].get("text_key") != f["text_key"]]
+                if len(changed) <= 2 * self.TEXTS_AT_ONCE:
+                    full = {}
+                    for i in range(0, len(changed), self.TEXTS_AT_ONCE):
+                        part = changed[i:i + self.TEXTS_AT_ONCE]
+                        full.update({f["id"]: f for f in self.api.get(f"{base}{q}{sep}only={','.join(map(str, part))}").get("facts") or []})
+                    out = {}
+                    for f in light:
+                        texts = full.get(f["id"]) or old.get(f["id"])
+                        if texts and texts.get("text_key") == f["text_key"]:
+                            out[f["id"]] = {**f, **{k: texts.get(k) for k in self.TEXT_FIELDS}}
+                    return out, notation
+            else:
+                return {f["id"]: f for f in light}, notation
+        ctx = self.api.get(f"{base}{q}")
+        return {f["id"]: f for f in ctx.get("facts") or []}, ctx.get("notation") or []
 
     def refresh(self, force=False):
         if not force and time.time() - self.loaded < 120:
@@ -4267,8 +4311,8 @@ class ProverToolbox:
         with ProverToolbox._shared_lock:
             entry = ProverToolbox._shared.get(key)
             if force or not entry or time.time() - entry["at"] > self.FACTS_EVERY:
-                ctx = self.api.get(f"/api/projects/{self.campaign['project_id']}/proving-context{q}")
-                entry = {"at": time.time(), "facts": {f["id"]: f for f in ctx.get("facts") or [] if f.get("status") != "retracted"}, "notation": ctx.get("notation") or []}
+                facts, notation = self.read_facts(f"/api/projects/{self.campaign['project_id']}/proving-context", q, entry and entry["all"])
+                entry = {"at": time.time(), "all": facts, "facts": {i: f for i, f in facts.items() if f.get("status") != "retracted"}, "notation": notation}
                 ProverToolbox._shared = {k: v for k, v in ProverToolbox._shared.items() if time.time() - v["at"] < 3600}
                 ProverToolbox._shared[key] = entry
         self.facts, self.notation = entry["facts"], entry["notation"]
@@ -5690,6 +5734,7 @@ def cmd_app(a):
 
     threading.Thread(target=keep_checking, daemon=True).start()
     threading.Thread(target=backup_scheduler, daemon=True).start()
+    threading.Thread(target=remove_old_danus, daemon=True).start()
     if load_config().get("key"):
         try:
             service.danus.resume_after_restart()

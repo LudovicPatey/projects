@@ -312,3 +312,58 @@ print(json.dumps([len(a["fact_texts"]), a["fact_texts"][0]["statement"][-5:], "n
   assert.match(err, /consolidate\) is \d+\.\d MB, more than the 6 MB/);
   assert.equal(written, false);
 });
+
+// A reading of the project is 105 MB with its proofs (5,219 facts): after the first, the prover reads the facts without their texts
+// and asks only for those whose text_key changed. An older platform, which sends everything, still works.
+test('after the first reading, the prover reads only the texts that changed', () => {
+  const out = python(`
+gets = []
+texts = {1: "1.0", 2: "1.0", 3: "1.0"}
+def fact(i, light):
+    f = {"id": i, "label": f"f{i}", "title": f"T{i}", "kind": "lemma", "status": "ai_checked", "usable": True, "deps": [], "text_key": texts[i]}
+    return f if light else {**f, "statement": f"S{i} {texts[i]}", "proof": f"P{i} {texts[i]}"}
+class Api:
+    old = False
+    def get(self, p):
+        gets.append(p)
+        if "/proving-context" in p:
+            if self.old: return {"facts": [{k: v for k, v in fact(i, False).items() if k != "text_key"} for i in texts], "notation": []}
+            if "only=" in p: return {"facts": [fact(int(i), False) for i in p.split("only=")[1].split(",")], "notation": []}
+            return {"facts": [fact(i, "texts=none" in p) for i in texts], "notation": [{"symbol": "x"}]}
+        if "/notes" in p: return {"notes": []}
+        return {"status": "active", "guidance": None, "instructions": [], "recent_rounds": []}
+    def post(self, p, body=None): return {"ok": True}
+api = Api()
+campaign = {"id": 4, "project_id": 1, "question_id": 15, "goal": None, "guidance": None, "instructions": []}
+opts = type("O", (), {"wait_poll": 0.01, "provider": "claude", "workers": 2, "round_seconds": 60, "lead_seconds": 60, "model": "m", "lead_model": "m"})()
+box = oq.ProverToolbox(api, campaign, {"id": 1, "kind": "worker", "lane": 0, "lane_task": None}, opts, pathlib.Path("."), "worker", time.time() + 600)
+texts[2] = "2.0"; texts[4] = "1.0"
+box.refresh(force=True)
+ctx = [g for g in gets if "/proving-context" in g]
+got = [ctx, box.facts[2]["proof"], box.facts[1]["proof"], sorted(box.facts), box.notation]
+api.old = True
+box.refresh(force=True)
+got.append([box.facts[2]["proof"], len(box.facts)])
+print(json.dumps(got))`);
+  const [ctx, p2, p1, ids, notation, old] = out;
+  assert.deepEqual(ctx, ['/api/projects/1/proving-context?question=15', '/api/projects/1/proving-context?question=15&texts=none', '/api/projects/1/proving-context?question=15&only=2,4']);
+  assert.equal(p2, 'P2 2.0', 'a changed fact gets its new texts');
+  assert.equal(p1, 'P1 1.0', 'an unchanged fact keeps its texts');
+  assert.deepEqual(ids, [1, 2, 3, 4]);
+  assert.deepEqual(notation, [{ symbol: 'x' }]);
+  assert.deepEqual(old, ['P2 2.0', 4], 'an older platform still works');
+});
+
+// Clients before 1.26.31 installed Danus and its Python (959 MB here): the client stopped using them but left them on disk.
+test('the old copy of Danus is deleted, and the prover settings stay', () => {
+  const out = python(`
+d = oq.data_dir(); (d / "danus-native" / "danus" / "runtime").mkdir(parents=True, exist_ok=True)
+(d / "danus-native" / "danus" / "runtime" / "big").write_bytes(b"x" * 3000)
+(d / "danus.json").write_text("{}")
+said = []; oq.say = said.append
+size = oq.remove_old_danus()
+print(json.dumps([size, (d / "danus-native").exists(), (d / "danus.json").exists(), said, oq.remove_old_danus()]))`);
+  assert.equal(out[0], 3000); assert.equal(out[1], false); assert.equal(out[2], true);
+  assert.match(out[3][0], /Removed the old copy of Danus/);
+  assert.equal(out[4], null, 'nothing to do the next time');
+});

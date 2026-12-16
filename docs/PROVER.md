@@ -124,6 +124,10 @@ and fact graph and redesigns the main agent. Its first improvements are adapted 
     stay under their cap when sending fails, and a batch the platform refuses is dropped instead of blocking the others. A failed
     automatic update is shown on the Updates panel. On the platform, a lead's answer is recorded in one step after it is checked,
     with one checkpoint per lead round.
+14. Client 1.26.38: after its first reading of the project, a computer reads the facts without their texts (`texts=none`) and asks
+    only for the facts whose `text_key` changed (`only=`): a reading was 105 MB with 5,219 facts, and took 520 MB of memory. The
+    app also deletes the old copy of Danus and its Python (`danus-native`, about 1 GB), left on disk since the client stopped
+    using it; the prover settings stay.
 
 ## Tools of a worker (served by the client)
 

@@ -423,11 +423,17 @@ final class FactController
      * proofs went past the live site's 256 MB (15 December 2026).
      * @param ?list<int> $only these facts only, in this order
      */
-    public static function provingFactsEach(int $pid, ?array $only = null): \Generator
+    /**
+     * The facts of a project as a proof search reads them. Each has a text_key, its revision and the notation rewrite it is shown in:
+     * the same key, the same texts. Without $texts only the rest is sent (2 MB instead of 105 MB for 5,000 facts), and a client
+     * then asks with $only for the facts whose key changed: a prover re-read the whole project every few minutes (16 December 2026).
+     */
+    public static function provingFactsEach(int $pid, ?array $only = null, bool $texts = true): \Generator
     {
         $byId = array_column(self::graph($pid)['facts'], null, 'id');
-        $sql = 'SELECT r.fact_id, r.revision_no, r.statement_html, r.proof_html, r.glossary_json, r.external_refs_json FROM fact_revisions r
-                JOIN facts f ON f.id = r.fact_id AND r.revision_no = f.current_revision WHERE f.project_id = ? AND f.deleted_at IS NULL';
+        $cols = $texts ? ', r.statement_html, r.proof_html, r.glossary_json, r.external_refs_json' : '';
+        $sql = "SELECT r.fact_id, r.revision_no$cols FROM fact_revisions r
+                JOIN facts f ON f.id = r.fact_id AND r.revision_no = f.current_revision WHERE f.project_id = ? AND f.deleted_at IS NULL";
         // A fact may be built on when it is established, and everything it relies on too.
         $trusted = [];
         $ok = function (int $id, array $seen = []) use (&$ok, &$trusted, $byId): bool {
@@ -450,16 +456,22 @@ final class FactController
             [$in, $args] = Db::in($ids);
             $rev = [];
             foreach (Db::run("$sql AND f.id IN $in", array_merge([$pid], $args)) as $x) $rev[(int)$x['fact_id']] = $x;
-            $notation = self::currentRewrites($pid, true, $ids, $currentIds);
+            $notation = $texts ? self::currentRewrites($pid, true, $ids, $currentIds) : [];
             foreach ($ids as $id) {
                 $f = $byId[$id];
                 $x = $rev[$id] ?? null;
                 if (!$x) continue;
-                self::$textsRead++;
                 $n = $notation[$id] ?? null;
-                yield ['id' => $id, 'label' => $f['label'], 'title' => $n['title'] ?? $f['title'], 'kind' => $f['display_kind'], 'revision' => (int)$x['revision_no'],
+                $head = ['id' => $id, 'label' => $f['label'], 'title' => $n['title'] ?? $f['title'], 'kind' => $f['display_kind'], 'revision' => (int)$x['revision_no'],
+                    'text_key' => $x['revision_no'] . '.' . ($currentIds[$id] ?? 0),
                     'basis' => $f['basis'], 'status' => $f['status'], 'chain' => $f['chain'], 'incomplete' => $f['incomplete'], 'trusted' => $ok($id), 'usable' => $use($id),
-                    'ai_model' => $f['ai_model'], 'tool' => $f['tool'], 'external_id' => $f['external_id'], 'deps' => array_map('intval', $f['deps']),
+                    'ai_model' => $f['ai_model'], 'tool' => $f['tool'], 'external_id' => $f['external_id'], 'deps' => array_map('intval', $f['deps'])];
+                if (!$texts) {
+                    yield $head;
+                    continue;
+                }
+                self::$textsRead++;
+                yield $head + [
                     'statement' => Sanitizer::toText((string)($n['statement_html'] ?? $x['statement_html'])),
                     'proof' => Sanitizer::toText((string)($n ? ($n['proof_html'] ?: $x['proof_html']) : $x['proof_html'])),
                     'glossary' => $gloss($n['local_json'] ?? $x['glossary_json']),
@@ -474,7 +486,9 @@ final class FactController
     {
         $pid = $r->int('pid');
         Access::member($pid);
-        $facts = self::provingFactsEach($pid); // streamed (Response::json)
+        // texts=none: every fact without its texts; only=1,2,3: those facts with their texts (at most 500).
+        $only = isset($r->query['only']) ? array_slice(array_values(array_filter(array_map('intval', explode(',', (string)$r->query['only'])))), 0, 500) : null;
+        $facts = self::provingFactsEach($pid, $only, ($r->query['texts'] ?? '') !== 'none'); // streamed (Response::json)
         $qid = (int)($r->query['question'] ?? 0);
         $strategies = [];
         if ($qid && Db::value('SELECT 1 FROM open_questions WHERE id = ? AND project_id = ? AND deleted_at IS NULL', [$qid, $pid])) {
