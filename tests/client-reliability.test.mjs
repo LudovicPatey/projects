@@ -181,3 +181,134 @@ print(json.dumps([r if isinstance(r, str) else "returned", posts]))`);
   assert.equal(out[0], 'returned', 'the loop goes on');
   assert.deepEqual(out[1], ['/api/ai/tasks/9/fail']);
 });
+
+// Debug traces: a batch the platform always refused was written back at the head of the queue and blocked every trace behind it;
+// the files waiting to be sent had no cap when sending kept failing; and every process sent on its own, so the window and a proof
+// search's tool processes sent the same file twice.
+test('debug traces: a refused batch is dropped, what waits stays under its cap, and one process sends at a time', () => {
+  const out = python(`
+import http.server
+got = []
+class H(http.server.BaseHTTPRequestHandler):
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)))
+        refuse = any(e.get("n") == 0 for e in body["entries"])
+        got.append([e.get("n") for e in body["entries"]])
+        self.send_response(422 if refuse else 200); self.send_header("Content-Type", "application/json"); self.end_headers()
+        self.wfile.write(b'{"error": "bad"}' if refuse else b'{"ok": true}')
+    def log_message(self, *a): pass
+web = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H); threading.Thread(target=web.serve_forever, daemon=True).start()
+api = oq.Api(f"http://127.0.0.1:{web.server_address[1]}", "k")
+folder = oq.trace_dir(); folder.mkdir(parents=True, exist_ok=True)
+(folder / "sending-1.000000.jsonl").write_text(json.dumps({"n": 0}) + "\\n")
+(folder / "sending-2.000000.jsonl").write_text(json.dumps({"n": 1}) + "\\n")
+first = oq.send_traces(api)
+left = sorted(p.name for p in folder.glob("sending-*"))
+oq.TRACE_PENDING_MAX = 1000
+for i in range(5): (folder / f"sending-{3 + i}.000000.jsonl").write_text(json.dumps({"n": 10 + i, "pad": "x" * 400}) + "\\n")
+held = oq.FileLock("traces"); held.__enter__()
+busy = oq.send_traces(api)
+held.__exit__(None, None, None)
+oq.send_traces(api)
+print(json.dumps([first, left, got, busy]))`);
+  const [first, left, got, busy] = out;
+  assert.equal(first, true, 'the refused batch did not stop the queue');
+  assert.deepEqual(left, []);
+  assert.deepEqual(got.slice(0, 2), [[0], [1]], 'the refused batch, then the next one');
+  assert.equal(busy, false, 'another sender at work: this one waits');
+  assert.deepEqual(got.slice(2), [[13], [14]], 'over the cap (two files of about 430 bytes fit in 1,000), the oldest waiting traces were dropped');
+});
+
+// An AI's output was held in memory until it ended: a codex session of several hours (a stream of events) took hundreds of MB per
+// worker. It is now written to a file, and only its end (24 MB) is read back, from a whole line.
+test('the output of a long AI session is kept on disk, and only its end is read back', () => {
+  const out = python(`
+import sys as s
+p = oq.run_tree([s.executable, "-c", "import sys\\nfor i in range(300000): sys.stdout.write(f'line {i:06d} ' + 'x' * 90 + chr(10))\\nsys.stderr.write('done')"], text=True, encoding="utf-8", errors="replace", timeout=60)
+lines = p.stdout.splitlines()
+print(json.dumps([len(p.stdout) <= oq.RUN_OUTPUT_KEEP, lines[0][:5], lines[-1][:11], p.stderr, p.returncode]))`);
+  assert.deepEqual(out, [true, 'line ', 'line 299999', 'done', 0]);
+});
+
+// An automatic update that failed was swallowed by "except Exception: pass": the app stayed on its version with nothing to say why.
+test('a failed automatic update is said on the Updates panel and in the log', () => {
+  const out = python(`
+oq.data_dir().mkdir(parents=True, exist_ok=True)
+oq.update_path().write_text(json.dumps({"current": oq.VERSION, "available": True, "latest": "9.9.9", "mode": "engine", "checked_at": time.time()}))
+said = []
+oq.say = said.append
+oq.note_update_failure(OSError("the engine could not be stored"))
+u = oq.read_update()
+print(json.dumps([u["install_error"], said[0], u["latest"], "u.install_error" in oq.UI_HTML]))`);
+  assert.match(out[0], /automatic update failed: the engine could not be stored/);
+  assert.equal(out[1], out[0]);
+  assert.equal(out[2], '9.9.9', 'the rest of the check is kept');
+  assert.equal(out[3], true, 'the Updates panel shows it');
+});
+
+// "oq prove stop" stopped every campaign running on the computer, and a run started later deleted that stop before the others saw it.
+test('one campaign\'s run stops alone, and the stop of every run reaches only the runs started before it', () => {
+  const out = python(`
+import argparse
+oq.data_dir().mkdir(parents=True, exist_ok=True)
+opts = argparse.Namespace(minutes=0)
+five, six = oq.ProverRun(None, opts, 5), oq.ProverRun(None, opts, 6)
+oq.prover_stop_flag(6).write_text("stop")
+one = [five.stopping(), six.stopping()]
+time.sleep(1.2)
+oq.prover_stop_flag(None).write_text("stop")
+two = [five.stopping()]
+time.sleep(1.2)
+later = oq.ProverRun(None, opts, 7)
+two.append(later.stopping())
+print(json.dumps([one, two]))`);
+  assert.deepEqual(out, [[false, true], [true, false]]);
+});
+
+// Every worker read the whole project (its facts with their proofs, 25 MB on 5,000 facts) every 2 minutes on its own.
+test('the workers of one computer share one reading of the project, renewed every 5 minutes', () => {
+  const out = python(`
+gets = []
+class Api:
+    def get(self, p):
+        gets.append(p.split("?")[0])
+        if "/proving-context" in p: return {"facts": [{"id": 1, "label": "a", "title": "T", "kind": "lemma", "status": "ai_checked", "usable": True, "deps": [], "proof": "P", "statement": "S"}], "notation": []}
+        if "/notes" in p: return {"notes": []}
+        return {"status": "active", "guidance": None, "instructions": [], "recent_rounds": []}
+    def post(self, p, body=None): return {"ok": True}
+api = Api()
+campaign = {"id": 4, "project_id": 1, "question_id": 15, "goal": None, "guidance": None, "instructions": []}
+opts = type("O", (), {"wait_poll": 0.01, "provider": "claude", "workers": 2, "round_seconds": 60, "lead_seconds": 60, "model": "m", "lead_model": "m"})()
+a = oq.ProverToolbox(api, campaign, {"id": 1, "kind": "worker", "lane": 0, "lane_task": None}, opts, pathlib.Path("."), "worker", time.time() + 600)
+b = oq.ProverToolbox(api, campaign, {"id": 2, "kind": "worker", "lane": 1, "lane_task": None}, opts, pathlib.Path("."), "worker", time.time() + 600)
+start = gets.count("/api/projects/1/proving-context")
+for box in (a, b, a, b):
+    box.loaded = 0  # two minutes later
+    box.refresh()
+after = gets.count("/api/projects/1/proving-context")
+print(json.dumps([start, after - start, len(a.facts), gets.count("/api/prover/campaigns/4/notes")]))`);
+  const [start, more, facts, notes] = out;
+  assert.equal(start, 2, 'each round starts from a fresh reading');
+  assert.equal(more, 0, 'within 5 minutes, the refreshes read the shared copy');
+  assert.equal(facts, 1);
+  assert.ok(notes >= 6, 'the notes are still read every time');
+});
+
+// A task's file had no size limit: two consolidations of 3.6 MB failed after the AI had worked on them, and again at each attempt.
+test('a task file too large has its long texts cut, and one still too large fails before any AI time is spent', () => {
+  const out = python(`
+d = pathlib.Path(oq.data_dir()); d.mkdir(parents=True, exist_ok=True)
+oq.write_task_file(d / "a.json", {"task": {"kind": "consolidate"}, "fact_texts": [{"id": i, "statement": "s" * 20000} for i in range(400)]})
+a = json.loads((d / "a.json").read_text())
+try:
+    oq.write_task_file(d / "b.json", {"task": {"kind": "consolidate"}, "fact_texts": [{"id": i, "statement": "short " * 50} for i in range(30000)]})
+    b = "written"
+except RuntimeError as e:
+    b = str(e)
+print(json.dumps([len(a["fact_texts"]), a["fact_texts"][0]["statement"][-5:], "note_from_the_client" in a, (d / "a.json").stat().st_size < oq.TASK_FILE_MAX, b, (d / "b.json").exists()]))`);
+  const [n, end, note, under, err, written] = out;
+  assert.equal(n, 400, 'every item kept');
+  assert.equal(end, '[cut]'); assert.equal(note, true); assert.equal(under, true);
+  assert.match(err, /consolidate\) is \d+\.\d MB, more than the 6 MB/);
+  assert.equal(written, false);
+});

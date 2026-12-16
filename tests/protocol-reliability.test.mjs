@@ -70,3 +70,20 @@ test('a lead round whose client stopped answering is abandoned after 90 minutes,
   const dead = rounds.find((r) => Number(r.id) === first.id);
   if (dead) assert.equal(dead.status, 'failed');
 });
+
+// The lead's answer wrote its strategy revision and its checkpoint before its instructions were checked: a refused instruction
+// left them written, and the client's retry wrote a second checkpoint, though a checkpoint is written once.
+test('a lead answer refused for one of its parts records nothing, and a lead round keeps one checkpoint', async () => {
+  const qid = (await app.call(owner, 'POST', `/api/projects/${pid}/questions`, { title: 'A question of its own' })).data.id;
+  const c = (await app.call(client, 'POST', `/api/projects/${pid}/prover/campaigns`, { question_id: qid })).data;
+  const round = (await app.call(client, 'POST', `/api/prover/campaigns/${c.id}/rounds`, { engine: 'claude', ai_model: 'claude-opus-5-5' })).data.round;
+  assert.equal(round.kind, 'lead');
+  const count = () => Number(execFileSync('php', ['-r', '$p = new PDO("sqlite:" . $argv[1]); echo $p->query("SELECT COUNT(*) FROM prover_checkpoints WHERE round_id = " . (int)$argv[2])->fetchColumn();', path.join(app.dir, 'storage/t.sqlite'), String(round.id)], { encoding: 'utf8' }));
+  const answer = (instructions) => app.call(client, 'POST', `/api/prover/rounds/${round.id}/lead`, { summary: 'S', guidance: 'G', lanes: [{ title: 'L', task: 'T' }],
+    checkpoint: { write: true, verdict: 'Still open.' }, instructions });
+  assert.equal((await answer([{ id: 1, response: '' }])).status, 422);
+  assert.equal(count(), 0, 'nothing of the refused answer was kept');
+  assert.equal((await answer([])).status, 200);
+  assert.equal((await answer([])).status, 200, 'a retry is accepted');
+  assert.equal(count(), 1, 'one checkpoint for the round');
+});

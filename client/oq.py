@@ -58,7 +58,7 @@ import webbrowser
 import zipfile
 import zlib
 
-VERSION = "1.26.36"
+VERSION = "1.26.37"
 # The oldest desktop app this engine runs in. Raise it, with the app's version, only when the app itself must change (main.js,
 # engine.js, or a module the packaged build lacks): its users then get the full installer instead of an engine update.
 MIN_SHELL_VERSION = "1.26.0"
@@ -140,13 +140,16 @@ class FileLock:
     _threads = {}
     _guard = threading.Lock()
 
-    def __init__(self, name):
-        self.name = name
+    def __init__(self, name, wait=True):
+        """`wait=False`: when another thread or process holds it, entering raises BlockingIOError at once."""
+        self.name, self.wait = name, wait
         with FileLock._guard:
             self.local = FileLock._threads.setdefault(name, threading.Lock())
 
     def __enter__(self):
-        self.local.acquire()
+        if not self.local.acquire(blocking=self.wait):
+            raise BlockingIOError(f"{self.name} is locked")
+        self.f = None
         try:
             folder = config_path().parent / "locks"
             folder.mkdir(parents=True, exist_ok=True)
@@ -156,13 +159,18 @@ class FileLock:
                 while True:
                     try:
                         self.f.seek(0)
-                        msvcrt.locking(self.f.fileno(), msvcrt.LK_LOCK, 1)
+                        msvcrt.locking(self.f.fileno(), msvcrt.LK_LOCK if self.wait else msvcrt.LK_NBLCK, 1)
                         break
                     except OSError:  # LK_LOCK gives up after 10 seconds: a long holder is waited for
+                        if not self.wait:
+                            raise BlockingIOError(f"{self.name} is locked")
                         continue
             else:
                 import fcntl
-                fcntl.flock(self.f.fileno(), fcntl.LOCK_EX)
+                try:
+                    fcntl.flock(self.f.fileno(), fcntl.LOCK_EX | (0 if self.wait else fcntl.LOCK_NB))
+                except BlockingIOError:
+                    raise BlockingIOError(f"{self.name} is locked")
         except BaseException:
             if getattr(self, "f", None):
                 self.f.close()
@@ -480,7 +488,12 @@ def trace_waiting():
 
 def send_traces(api=None, quick=False):
     """Sends what was recorded, oldest first, 1000 entries or 3 MB at a time. What could not be sent waits for the next time."""
-    if not TRACE_LOCK.acquire(blocking=False):
+    # One sender on the computer at a time: the window and each tool process of a proof search (at its exit) sent the same file
+    # twice, or wrote back one the other had already sent (16 December 2026).
+    try:
+        lock = FileLock("traces", wait=False)
+        lock.__enter__()
+    except BlockingIOError:
         return False
     try:
         folder = trace_dir()
@@ -488,6 +501,12 @@ def send_traces(api=None, quick=False):
         if pending.exists() and pending.stat().st_size:
             pending.replace(folder / f"sending-{time.time():.6f}.jsonl")
         files = sorted(folder.glob("sending-*.jsonl")) if folder.exists() else []
+        # What waits to be sent stays under its cap even when sending keeps failing: the oldest files go first.
+        sizes = {f: f.stat().st_size for f in files}
+        while files and sum(sizes[f] for f in files) > TRACE_PENDING_MAX:
+            old = files.pop(0)
+            old.unlink(missing_ok=True)
+            TRACE["error"] = "The oldest traces were dropped: they could not be sent and passed the space they may take."
         if not files:
             return True
         if api is None:
@@ -511,7 +530,11 @@ def send_traces(api=None, quick=False):
                         api.raw("POST", TRACE_PATH, {"client_name": name, "entries": batch}, timeout=15 if quick else 120)
                 except Exception as e:
                     TRACE["error"] = str(e)[:300]
-                    f.write_text("".join(json.dumps(x, ensure_ascii=False) + "\n" for x in batch) + "".join(x + "\n" for x in lines), encoding="utf-8")
+                    if isinstance(e, ApiError) and 400 <= e.status < 500 and e.status not in (401, 403, 408, 429):
+                        # A batch the platform refuses will be refused again: it is dropped, and the traces behind it go on.
+                        TRACE["error"] = f"A batch of {len(batch)} traces was refused and dropped: {str(e)[:200]}"
+                        continue
+                    replace_file(f, "".join(json.dumps(x, ensure_ascii=False) + "\n" for x in batch) + "".join(x + "\n" for x in lines))
                     return False
                 TRACE["sent_at"], TRACE["error"] = time.time(), None
             f.unlink()
@@ -520,7 +543,7 @@ def send_traces(api=None, quick=False):
         TRACE["error"] = str(e)[:300]
         return False
     finally:
-        TRACE_LOCK.release()
+        lock.__exit__(None, None, None)
 
 
 def trace_uploader():
@@ -1154,7 +1177,7 @@ def process_procedure(api, task, opts):
             except Stop:
                 pass  # the question can still be answered from the thread
         public = {k: task.get(k) for k in ("id", "kind", "source_type", "source_id", "prompt_text")}
-        (workdir / "task.json").write_text(json.dumps({"task": public, **task["context"]}, ensure_ascii=False, indent=1), encoding="utf-8")
+        write_task_file(workdir / "task.json", {"task": public, **task["context"]})
         tool, wanted = opts.provider, opts.model or (rewrite_model(opts.provider) if task["kind"] == "notation" else chosen_model(opts.provider, task["kind"]))
         if recipe.get("independent") and task.get("ai_model") and tool_of(task["ai_model"]) != opts.provider:
             # The platform chose this computer's other AI, another company's: its check of the proofs is the more independent.
@@ -1710,6 +1733,25 @@ def kill_live_trees():
 atexit.register(kill_live_trees)
 
 
+# An AI's output is written to a file while it runs, and only its end is read back: a session of several hours (codex's stream of
+# events) once took hundreds of MB of memory per worker. What is read is the final answer, or the last events of the stream.
+RUN_OUTPUT_KEEP = 24 * 2 ** 20
+RUN_ERROR_KEEP = 2 ** 20
+
+
+def read_end(f, keep, text, encoding, errors):
+    """The end of a file of output, at most `keep` bytes, from a whole line."""
+    f.flush()
+    f.seek(0, 2)
+    size = f.tell()
+    start = max(0, size - keep)
+    f.seek(start)
+    data = f.read()
+    if start:
+        data = data[data.find(b"\n") + 1:]
+    return data.decode(encoding or "utf-8", errors or "replace") if text else data
+
+
 def run_tree(cmd, input=None, timeout=None, procs=None, **kw):
     """subprocess.run with captured output, for an AI: the command runs in its own process group, and at the time limit the whole
     group is stopped, then TimeoutExpired is raised. Without that, the call waited for grandchildren that still held its output."""
@@ -1719,21 +1761,28 @@ def run_tree(cmd, input=None, timeout=None, procs=None, **kw):
         kw["start_new_session"] = True
     kw.setdefault("stdin", subprocess.PIPE if input is not None else subprocess.DEVNULL)
     began, out, err, outcome = time.time(), None, None, "finished"
-    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **kw)
+    text = kw.get("text") or kw.get("encoding") or kw.get("universal_newlines")
+    out_file, err_file = tempfile.TemporaryFile(), tempfile.TemporaryFile()
+    p = subprocess.Popen(cmd, stdout=out_file, stderr=err_file, **kw)
     LIVE_TREES.add(p)
     if procs is not None:
         procs.add(p)  # the caller can stop it: a proof search stopped now
+    def collect():
+        return (read_end(out_file, RUN_OUTPUT_KEEP, text, kw.get("encoding"), kw.get("errors")),
+                read_end(err_file, RUN_ERROR_KEEP, text, kw.get("encoding"), kw.get("errors")))
     try:
         try:
-            out, err = p.communicate(input, timeout=timeout)
+            p.communicate(input, timeout=timeout)
+            out, err = collect()
         except subprocess.TimeoutExpired:
             outcome = "time limit: the whole process tree was stopped"
             kill_tree(p)
             try:
-                out, err = p.communicate(timeout=10)
+                p.wait(timeout=10)
             except subprocess.TimeoutExpired:
-                outcome += ", but its output stayed open"
-            raise subprocess.TimeoutExpired(cmd, timeout)
+                outcome += ", but it did not stop at once"
+            out, err = collect()
+            raise subprocess.TimeoutExpired(cmd, timeout, output=out, stderr=err)
         except BaseException as e:
             outcome = f"stopped by {type(e).__name__}: the whole process tree was stopped"
             kill_tree(p)
@@ -1744,7 +1793,7 @@ def run_tree(cmd, input=None, timeout=None, procs=None, **kw):
             procs.discard(p)
         trace("process", cmd=cmd, cwd=kw.get("cwd"), timeout=timeout, environment=sorted(kw.get("env") or {}), input=input, pid=p.pid,
               outcome=outcome, returncode=p.poll(), stdout=out, stderr=err, seconds=round(time.time() - began, 3))
-        for f in (p.stdin, p.stdout, p.stderr):
+        for f in (p.stdin, out_file, err_file):
             try:
                 f and f.close()
             except OSError:
@@ -1801,6 +1850,37 @@ def inline_input(provider, prompt, name, workdir, *, include_attachments=True):
     inlined = INPUT_FILE.sub(lambda _: f"Begin with {name}, included below. Use the inline copies of the files shown here. "
                               f"Read any other files the task needs from the current folder.\n\n{files}", prompt)
     return inlined if prompt_fits(provider, inlined) else None
+
+
+# The most data a task's file may hold. Past it, an AI does not read it whole: on 15 December 2026 two consolidations of 3.6 MB
+# failed after the AI had worked on them, and were tried again with the same result.
+TASK_FILE_MAX = 6 * 2 ** 20
+TASK_TEXT_CUT = 4000
+
+
+def clip_texts(x, n):
+    if isinstance(x, str):
+        return x if len(x) <= n else x[:n] + " [cut]"
+    if isinstance(x, list):
+        return [clip_texts(v, n) for v in x]
+    if isinstance(x, dict):
+        return {k: clip_texts(v, n) for k, v in x.items()}
+    return x
+
+
+def write_task_file(path, data):
+    """Writes a task's data for the AI. Too large, its long texts are cut first (and the AI is told); still too large, the task fails
+    at once with its size, before any AI time is spent on what it could not read."""
+    text = json.dumps(data, ensure_ascii=False, indent=1)
+    if len(text.encode("utf-8")) > TASK_FILE_MAX:
+        data = {**clip_texts(data, TASK_TEXT_CUT), "note_from_the_client": f"Texts longer than {TASK_TEXT_CUT} characters were cut, ending with [cut], so that this file can be read whole."}
+        text = json.dumps(data, ensure_ascii=False, indent=1)
+    size = len(text.encode("utf-8"))
+    if size > TASK_FILE_MAX:
+        kind = (data.get("task") or {}).get("kind") if isinstance(data.get("task"), dict) else None
+        raise RuntimeError(f"The data of this task ({kind or 'task'}) is {size / 2 ** 20:.1f} MB, more than the {TASK_FILE_MAX // 2 ** 20} MB an AI reads: "
+                           "the platform must send less for it. No AI time was spent.")
+    pathlib.Path(path).write_text(text, encoding="utf-8")
 
 
 def run_ai(provider, prompt, schema, workdir, model, web, timeout, effort=None):
@@ -2370,7 +2450,7 @@ def process(api, task, opts):
             return process_latex(api, task, opts, workdir)
         if kind in ("review", "lean", "notation", "consolidate"):
             public = {k: task.get(k) for k in ("id", "kind", "source_type", "source_id", "prompt_text")}
-            (workdir / "task.json").write_text(json.dumps({"task": public, **task["context"]}, ensure_ascii=False, indent=1), encoding="utf-8")
+            write_task_file(workdir / "task.json", {"task": public, **task["context"]})
             return {"review": process_review, "lean": process_lean, "notation": process_notation, "consolidate": process_consolidate}[kind](api, task, opts, workdir)
         source_text = None
         doc = task["context"].get("document")
@@ -2385,7 +2465,7 @@ def process(api, task, opts):
                 if kind == "extract":
                     raise
         public = {k: task.get(k) for k in ("id", "kind", "source_type", "source_id", "prompt_text")}
-        (workdir / "task.json").write_text(json.dumps({"task": public, **task["context"]}, ensure_ascii=False, indent=1), encoding="utf-8")
+        write_task_file(workdir / "task.json", {"task": public, **task["context"]})
         wanted = opts.model or chosen_model(opts.provider, kind)
         answer, model, seconds = run_ai(opts.provider, build_prompt(task), SCHEMAS[kind], workdir, wanted, kind == "bib", opts.timeout)
         remember_alias(wanted, model)
@@ -4173,13 +4253,25 @@ class ProverToolbox:
         self.consulted, self.sent, self.flushed = {k: set() for k in ("given", "shown", "read", "cited")}, {k: set() for k in ("given", "shown", "read", "cited")}, 0
         self.refresh(force=True)
 
+    # The project's facts with their proofs (25 MB for a project of 5,000 facts) are read once for every worker and lead of this
+    # process, and again every FACTS_EVERY seconds: each worker read them every 2 minutes on its own (16 December 2026). A round's start
+    # and a submission still read them at once, for everyone. The notes, read by what is new, stay every 2 minutes.
+    FACTS_EVERY = 300
+    _shared, _shared_lock = {}, threading.Lock()
+
     def refresh(self, force=False):
         if not force and time.time() - self.loaded < 120:
             return
         q = f"?question={self.campaign['question_id']}" if self.campaign.get("question_id") else ""
-        ctx = self.api.get(f"/api/projects/{self.campaign['project_id']}/proving-context{q}")
-        self.facts = {f["id"]: f for f in ctx.get("facts") or [] if f.get("status") != "retracted"}
-        self.notation = ctx.get("notation") or []
+        key = (id(self.api), self.campaign["project_id"], self.campaign.get("question_id"))
+        with ProverToolbox._shared_lock:
+            entry = ProverToolbox._shared.get(key)
+            if force or not entry or time.time() - entry["at"] > self.FACTS_EVERY:
+                ctx = self.api.get(f"/api/projects/{self.campaign['project_id']}/proving-context{q}")
+                entry = {"at": time.time(), "facts": {f["id"]: f for f in ctx.get("facts") or [] if f.get("status") != "retracted"}, "notation": ctx.get("notation") or []}
+                ProverToolbox._shared = {k: v for k, v in ProverToolbox._shared.items() if time.time() - v["at"] < 3600}
+                ProverToolbox._shared[key] = entry
+        self.facts, self.notation = entry["facts"], entry["notation"]
         new = self.api.get(f"/api/prover/campaigns/{self.campaign['id']}/notes?since={self.last_note}").get("notes") or []
         have = {n["id"] for n in self.notes}
         self.notes += [n for n in new if n["id"] not in have]  # the notes added here are already in the list
@@ -4881,14 +4973,22 @@ def prover_wake(api, box, opts):
 class ProverRun:
     """`oq.py prove run`: rounds until a stop, in parallel workers, within the limits of this computer."""
 
-    def __init__(self, api, opts):
+    def __init__(self, api, opts, campaign_id=None):
         self.api, self.opts = api, opts
-        self.flag = data_dir() / "prover_stop"
+        # Each run has its own stop: "oq prove stop" stopped every campaign of the computer, and a run started later deleted a stop
+        # that another had not seen yet (16 December 2026). The stop of all runs reaches those started before it only.
+        self.flag = prover_stop_flag(campaign_id)
+        self.started = time.time()
         self.until = time.time() + opts.minutes * 60 if opts.minutes else None
         self.facts = 0
 
     def stopping(self):
-        return self.flag.exists() or (self.until and time.time() >= self.until)
+        every = prover_stop_flag(None)
+        try:
+            stop_all = every.stat().st_mtime >= self.started - 1
+        except OSError:
+            stop_all = False
+        return self.flag.exists() or stop_all or bool(self.until and time.time() >= self.until)
 
     def worker(self, n, campaign_id):
         while not self.stopping():
@@ -4937,14 +5037,20 @@ class ProverRun:
             pass
 
 
+def prover_stop_flag(campaign_id):
+    """The stop of one campaign's run on this computer, or of every run (None)."""
+    return data_dir() / (f"prover_stop_{int(campaign_id)}" if campaign_id else "prover_stop")
+
+
 def cmd_prove(a):
-    api, _ = connect()
-    prepare_work_root()
     if a.action == "stop":
         data_dir().mkdir(parents=True, exist_ok=True)
-        (data_dir() / "prover_stop").write_text("stop", encoding="utf-8")
-        print("The prover stops after the rounds in progress.")
+        prover_stop_flag(a.campaign).write_text("stop", encoding="utf-8")
+        print(f"The run of campaign {a.campaign} stops after its rounds in progress." if a.campaign else
+              "Every run of the prover on this computer stops after its rounds in progress (one campaign only: --campaign ID).")
         return 0
+    api, _ = connect()
+    prepare_work_root()
     if not a.project:
         raise Stop("Give the project: --project ID.")
     if a.action == "stats":
@@ -4980,13 +5086,13 @@ def cmd_prove(a):
     if a.lead and c.get("lead_mode") != "continuous":
         say("This campaign has a periodic lead: --lead has no effect. Start it with --lead-mode continuous to have a lead session run all the time.")
     try:
-        (data_dir() / "prover_stop").unlink()
+        prover_stop_flag(c["id"]).unlink()  # its own earlier stop; the stop of every run is left for the others
     except OSError:
         pass
-    run = ProverRun(api, a)
+    run = ProverRun(api, a, c["id"])
     a.should_stop = run.stopping
     say(f"Campaign {c['id']}: {a.workers} worker(s) on {a.provider} ({a.model or 'default model'}), verified on {a.verifier} ({a.verifier_model or 'default model'}). "
-        f"Stop with: python3 oq.py prove stop")
+        f"Stop with: python3 oq.py prove stop --campaign {c['id']}")
     threads = [threading.Thread(target=run.worker, args=(i + 1, c["id"]), daemon=True) for i in range(a.workers)]
     for i, t in enumerate(threads):
         t.start()
@@ -4998,7 +5104,7 @@ def cmd_prove(a):
             while t.is_alive():
                 t.join(1)
     except KeyboardInterrupt:
-        (data_dir() / "prover_stop").write_text("stop", encoding="utf-8")
+        run.flag.write_text("stop", encoding="utf-8")
         say("Stopping after the rounds in progress.")
     say("The prover stopped.")
     return 0
@@ -5578,8 +5684,8 @@ def cmd_app(a):
                     blocker = update_blocker(dict(NOW), service.danus.alive(), any(v.get("running") for v in service.jobs.values()), bool(BACKUP_NOW["project"]))
                     if auto_update_due(load_prefs(), state, blocker):
                         install_update(service, port, token)
-            except Exception:
-                pass
+            except Exception as e:  # noqa: BLE001 - the loop goes on, and the failure is shown on the Updates panel
+                note_update_failure(e)
             time.sleep(wait)
 
     threading.Thread(target=keep_checking, daemon=True).start()
@@ -6015,6 +6121,18 @@ def update_path():
     return data_dir() / "update.json"
 
 
+def note_update_failure(e):
+    """An automatic update that failed says so on the Updates panel and in the log: before 16 December 2026 it failed in silence,
+    and the client stayed on its old version with nothing to say why."""
+    text = f"The automatic update failed: {str(e)[:240] or type(e).__name__}"
+    say(text)
+    trace("error", error=text, traceback=traceback.format_exc())
+    try:
+        update_json(update_path(), lambda d: {**(d if isinstance(d, dict) else {}), "install_error": text, "install_error_at": time.time()})
+    except OSError:
+        pass
+
+
 def read_update():
     try:
         d = json.loads(update_path().read_text(encoding="utf-8"))
@@ -6026,7 +6144,7 @@ def read_update():
     minimum = d.get("min_version") if version_tuple(d.get("min_version")) else None
     return {"current": VERSION, "required": bool(minimum and is_newer(minimum, VERSION)), "min_version": minimum,
             "available": bool(d.get("available")), "latest": d.get("latest"), "mode": d.get("mode"), "checked_at": d.get("checked_at"),
-            "error": d.get("error"), "source": d.get("source"), "download_url": d.get("asset_url") or (f"{url}/#/client" if url else None), "packaged": is_packaged(),
+            "error": d.get("error"), "install_error": d.get("install_error") if d.get("available") else None, "source": d.get("source"), "download_url": d.get("asset_url") or (f"{url}/#/client" if url else None), "packaged": is_packaged(),
             "needs_app": d.get("needs_app"), "shell": shell_version(), "engine_problem": engine_problem() if is_packaged() else None, "engine_failed": failed_engine() if is_packaged() else None,
             "auto": auto_updates_on(load_prefs()), "restarts": is_packaged() and shell_fits(SHELL_RESTARTS_SINCE, shell_version())}
 
@@ -6717,6 +6835,7 @@ def parser():
     pv.add_argument("--lead", action="store_true", help="in a continuous campaign, this computer runs the lead session when none runs (it takes one of its workers)")
     pv.add_argument("--lead-minutes", type=int, default=60, help="length of one lead session; the next one continues from its handover")
     pv.add_argument("--once", action="store_true", help="one round per worker, then stop")
+    pv.add_argument("--campaign", type=int, help="with stop: stop only the run of this campaign (default: every run on this computer)")
     pv.set_defaults(fn=cmd_prove)
     pt = sub.add_parser("prover-tools", help=argparse.SUPPRESS)
     pt.add_argument("--port", type=int, required=True)
@@ -7096,7 +7215,7 @@ const DEBUG_TEXT='Each AI process this computer runs (its prompt, its whole outp
 const bytes=b=>b<1e6?Math.max(1,Math.ceil(b/1e3))+' KB':(b/1e6).toFixed(1)+' MB';
 const debugPanel=()=>{const d=S.debug||{},w=d.waiting_bytes||0;const st=d.error?`Not sent yet (${d.error}): kept on this computer and sent later.`:w?`${bytes(w)} waiting, sent within 30 seconds.`:d.sent_at?`Everything sent, last ${when(d.sent_at)}.`:d.on?'Nothing recorded yet: it starts with the next task.':'';return`<section class=panel><h2>5. Debug recording</h2><div class="row${d.on?'':' off'}"><div><b>Record everything for an audit</b><small>For when work goes wrong and the owners of a project need to see why, on any system. ${e(DEBUG_TEXT)}</small>${st?`<small class=debug-state>${d.on?`On since ${e(d.since||'')}. `:''}${e(st)}</small>`:''}</div><button class=toggle role=switch aria-checked=${!!d.on} data-a=debugtoggle title="${d.on?'Stop recording. What was sent stays on the platform for 30 days; what is waiting is still sent':'Start recording everything this computer does, and sending it to the platform'}" aria-label="Record everything for an audit: ${d.on?'on':'off'}">${d.on?'On':'Off'}<i></i></button></div>${d.error&&w?`<div class=row><div><b>${bytes(w)} not sent yet</b><small>Kept on this computer.</small></div><button class=btn data-a=debugsend title="Tries to send the records now. Nothing is lost if it fails.">Send now</button></div>`:''}</section>`};
 const debugLine=()=>{const d=S.debug||{};if(!d.on)return'';return`<section class="panel row on" style="align-items:center"><div><b>Debug recording is on</b><small>Everything this computer does is recorded and sent to the platform, for an audit of the run.</small></div><button class=btn data-go=account title="Opens Accounts, where recording is turned off">Change</button></section>`};
-const updatesPanel=()=>{const u=S.update||{},engine=!!u.shell;const state=u.available?`Version ${u.latest} is available${u.mode==='installer'?(u.needs_app?': it needs the new app, to download and install.':': download the new app.'):'.'}`:u.error?u.error:u.checked_at?`Up to date. Checked ${when(u.checked_at)}.`:'Not checked yet.';return`<section class=panel><h2>4. Updates</h2><div class=row><div><b>Version ${e(S.version)}${engine&&u.shell!==S.version?` <span class="pill muted" title="The version of the app installed on this computer. Its engine updates without reinstalling it.">app ${e(u.shell)}</span>`:''}</b><small>${e(state)}</small></div><div class=actions>${u.available&&u.mode!=='installer'?updateButton(u):''}<button class=btn data-a=updatecheck ${checking?'disabled':''} title="Asks GitHub and the platform for a newer version. Nothing is installed.">${checking?'Checking…':'Check now'}</button></div></div>${engine?`<div class="row${u.auto?'':' off'}"><div><b>Install updates automatically</b><small>Updates of the engine install themselves, between two tasks and never during a proof search; the app restarts and the work resumes. A new version of the app itself is never installed by itself: you are asked to download it.</small></div><button class=toggle role=switch aria-checked=${!!u.auto} data-a=updateauto title="${u.auto?'Stop installing updates by themselves: the app then shows Update now':'Install engine updates by themselves when no work is under way'}" aria-label="Install updates automatically: ${u.auto?'on':'off'}">${u.auto?'On':'Off'}<i></i></button></div>`:''}${u.engine_problem?`<div class=err>${e(u.engine_problem)}</div>`:''}</section>`};
+const updatesPanel=()=>{const u=S.update||{},engine=!!u.shell;const state=u.available?`Version ${u.latest} is available${u.mode==='installer'?(u.needs_app?': it needs the new app, to download and install.':': download the new app.'):'.'}`:u.error?u.error:u.checked_at?`Up to date. Checked ${when(u.checked_at)}.`:'Not checked yet.';return`<section class=panel><h2>4. Updates</h2><div class=row><div><b>Version ${e(S.version)}${engine&&u.shell!==S.version?` <span class="pill muted" title="The version of the app installed on this computer. Its engine updates without reinstalling it.">app ${e(u.shell)}</span>`:''}</b><small>${e(state)}</small></div><div class=actions>${u.available&&u.mode!=='installer'?updateButton(u):''}<button class=btn data-a=updatecheck ${checking?'disabled':''} title="Asks GitHub and the platform for a newer version. Nothing is installed.">${checking?'Checking…':'Check now'}</button></div></div>${engine?`<div class="row${u.auto?'':' off'}"><div><b>Install updates automatically</b><small>Updates of the engine install themselves, between two tasks and never during a proof search; the app restarts and the work resumes. A new version of the app itself is never installed by itself: you are asked to download it.</small></div><button class=toggle role=switch aria-checked=${!!u.auto} data-a=updateauto title="${u.auto?'Stop installing updates by themselves: the app then shows Update now':'Install engine updates by themselves when no work is under way'}" aria-label="Install updates automatically: ${u.auto?'on':'off'}">${u.auto?'On':'Off'}<i></i></button></div>`:''}${u.install_error?`<div class=err>${e(u.install_error)} The app keeps its version; it tries again later, or click Update now.</div>`:''}${u.engine_problem?`<div class=err>${e(u.engine_problem)}</div>`:''}</section>`};
 const fmtMin=m=>{m=Math.round(m);return m>=60?`${Math.floor(m/60)} h ${String(m%60).padStart(2,'0')}`:`${m} min`};
 const runLabels={starting:['Starting','warn'],running:['Running','good'],finishing:['Finishing the round','good'],waiting:['Waiting for the reset','warn'],stopping:['Stopping','warn'],stopped:['Finished',''],failed:['Failed','bad'],cancelled:['Cancelled',''],interrupted:['Interrupted','warn']};
 // A run that waits for a usage limit to reset continues by itself: say when, that nothing is lost, and what the person need not do.

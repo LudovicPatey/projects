@@ -116,6 +116,14 @@ and fact graph and redesigns the main agent. Its first improvements are adapted 
     The settings files the window, the work loop, a run and the command line share are changed under a lock the operating system
     holds and replaced whole (`FileLock`, `update_json`): a Claude task could read `prefs.json` empty while another wrote it, and
     write back only its own entry.
+13. Client 1.26.37: each run has its own stop (`oq prove stop --campaign ID`; without it, every run started before the stop), and a
+    run that starts no longer deletes another's stop. The workers and the lead of one computer share one reading of the project's
+    facts, renewed every 5 minutes (each worker read the whole project every 2 minutes); a round's start and a submission still
+    read it at once. An AI's output goes to a file while it runs and only its last 24 MB are read back. A task's file over 6 MB has
+    its long texts cut, and fails at once with its size if it is still too large. Debug traces are sent by one process at a time,
+    stay under their cap when sending fails, and a batch the platform refuses is dropped instead of blocking the others. A failed
+    automatic update is shown on the Updates panel. On the platform, a lead's answer is recorded in one step after it is checked,
+    with one checkpoint per lead round.
 
 ## Tools of a worker (served by the client)
 

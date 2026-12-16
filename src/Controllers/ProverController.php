@@ -268,6 +268,11 @@ final class ProverController
         $g = ['summary' => $text('summary', 2000), 'elaboration' => $text('elaboration', 20000), 'guidance' => $text('guidance', 20000), 'lanes' => $lanes, 'routes' => $routes, 'model' => $x['ai_model'], 'at' => Db::now()];
         $model = $x['ai_model'];
         $sid = $c['strategy_id'] ? (int)$c['strategy_id'] : null;
+        $cp = $r->input('checkpoint');
+        if (is_array($cp) && ($cp['write'] ?? false) === true && trim((string)($cp['verdict'] ?? '')) === '') throw new HttpError(422, 'A checkpoint needs its verdict.');
+        // The whole answer is recorded in one step, after it was checked: a refused instruction once left the strategy and the
+        // checkpoint written, and the client's retry wrote a second checkpoint (16 December 2026).
+        [$checkpoint, $applied, $stop] = Db::tx(function () use ($r, $x, $c, $g, $routes, $lanes, $model, $cp, &$sid) {
         if ($c['question_id']) {
             // A route that develops a team strategy names it: only a live strategy of the question, never the prover's own.
             $team = array_column(self::teamStrategies($c), 'title', 'id');
@@ -300,20 +305,21 @@ final class ProverController
                 }
             });
         }
-        // The audit and its record are one action: a checkpoint is written once and never changed.
-        $cp = $r->input('checkpoint');
+        // The audit and its record are one action: a checkpoint is written once and never changed, one per lead round.
         $checkpoint = null;
         if (is_array($cp) && ($cp['write'] ?? false) === true) {
             $body = [];
             foreach (['verdict' => 4000, 'established' => 20000, 'expected' => 20000, 'dangerous' => 8000, 'changes' => 8000] as $k => $n) $body[$k] = mb_substr(trim((string)($cp[$k] ?? '')), 0, $n);
-            if ($body['verdict'] === '') throw new HttpError(422, 'A checkpoint needs its verdict.');
             $body['routes'] = $routes;
-            $checkpoint = Db::insert('prover_checkpoints', ['campaign_id' => $c['id'], 'round_id' => $x['id'], 'trigger_text' => mb_substr(trim((string)($cp['trigger'] ?? '')), 0, 500) ?: 'Audit',
+            $checkpoint = Db::value('SELECT id FROM prover_checkpoints WHERE round_id = ?', [$x['id']]);
+            $checkpoint = $checkpoint ? (int)$checkpoint : Db::insert('prover_checkpoints', ['campaign_id' => $c['id'], 'round_id' => $x['id'], 'trigger_text' => mb_substr(trim((string)($cp['trigger'] ?? '')), 0, 500) ?: 'Audit',
                 'body_json' => json_encode($body, JSON_UNESCAPED_UNICODE), 'ai_model' => $x['ai_model'], 'created_at' => Db::now()]);
         }
         $applied = self::applyInstructions($x, (array)$r->input('instructions', []));
         $stop = $r->input('stop') === true;
         Db::update('prover_campaigns', ['guidance_json' => json_encode($g, JSON_UNESCAPED_UNICODE), 'strategy_id' => $sid, 'status' => $stop ? 'paused' : $c['status'], 'lead_at' => Db::now(), 'updated_at' => Db::now()], 'id = :id', ['id' => $c['id']]);
+        return [$checkpoint, $applied, $stop];
+        });
         Response::json(['ok' => true, 'strategy_id' => $sid, 'paused' => $stop, 'checkpoint_id' => $checkpoint, 'instructions_applied' => $applied]);
     }
 
