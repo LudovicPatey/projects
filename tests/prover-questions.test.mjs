@@ -93,3 +93,19 @@ return questionTree;`);
   assert.match(tree({ qs: [] })(o), /Check at least one question/);
   assert.match(ui, /question_ids:g==='q'\?R\.qs:\[\]\};if\(g==='q'&&!R\.qs\.length\)\{render\(\);return\}/, 'the questions checked are sent, and nothing starts with none');
 });
+
+// The tree sat in the left half of the form, beside an empty column under the Instructions box (17 December 2026). The
+// tree now spans the form, and the optional Instructions are a line that opens, right before Advanced.
+test('the run form gives the tree its full width and folds the optional Instructions before Advanced', () => {
+  const ui = fs.readFileSync('client/oq.py', 'utf8');
+  const form = ui.match(/^ const pb=proverProblem\(S\.danus\);return`<section class="panel run-form">[\s\S]*?Start proving<\/button><\/section>`\};$/m)[0];
+  const grid = form.match(/<div class="grid run-target">([\s\S]*?)<\/div>/)[1];
+  assert.match(grid, /<label class=f>Project<select[\s\S]*<label class=f>Goal<select/, 'project and goal side by side');
+  assert.doesNotMatch(grid, /questionTree|data-r=prompt/, 'neither the tree nor the instructions share a column');
+  const at = (s) => form.indexOf(s);
+  assert.ok(at('questionTree(o)') > at('<div class="grid run-target">') && at('questionTree(o)') < at('How long, and with how many agents'));
+  assert.ok(at('data-keep=danus-instructions') > at('How long, and with how many agents'), 'the instructions come after the settings');
+  assert.ok(at('data-r=prompt') > at('data-keep=danus-instructions') && at('data-r=prompt') < at('data-keep=danus-advanced'), 'inside their own line, before Advanced');
+  assert.match(form, /<summary>Instructions for the agents \(optional\)<span id=rpw>\$\{\(R\.prompt\|\|''\)\.trim\(\)\?' · written':''\}<\/span><\/summary>/, 'closed, the line says when some are written');
+  assert.match(ui, /if\(k==='prompt'\)\{const w=document\.getElementById\('rpw'\);if\(w\)w\.textContent=t\.value\.trim\(\)\?' · written':''\}/);
+});

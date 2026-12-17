@@ -61,3 +61,22 @@ test('the rail\'s absolutely placed "badge" class is used by the rail only', () 
   assert.deepEqual(uses.filter((u) => !u.startsWith('public/assets/js/main.js')), []);
   assert.match(rules(appCss).find((r) => r.selector === '.badge')?.body || '', /position:\s*absolute/, 'the rule this guards');
 });
+
+// In the AI client, panels let long words break anywhere (paths, keys) and buttons may wrap on narrow screens, so a button
+// inherited the breaking: "Update now" in the update banner showed as "Updat / e now" (17 December 2026).
+test('AI client: buttons break between words, never inside one', () => {
+  const css = rules(clientCss);
+  assert.ok(css.some((r) => /overflow-wrap\s*:\s*anywhere/.test(r.body) && /\.panel\b/.test(r.selector)), 'panels still let long words break');
+  const opt = css.filter((r) => r.selector.split(',').some((s) => /^(button)?\.btn$|^a\.btn$|^button\.btn$/.test(s.trim())) && /overflow-wrap\s*:\s*normal/.test(r.body));
+  assert.ok(opt.length, 'a rule on .btn resets overflow-wrap to normal');
+  assert.ok(css.some((r) => /:is\([^)]*\.update[^)]*\)>\.btn/.test(r.selector) && /flex-shrink\s*:\s*0/.test(r.body)), 'a button beside text is not squeezed');
+  assert.match(fs.readFileSync('scripts/visual-audit.js', 'utf8'), /word cut over two lines/, 'the layout audit reports a word cut in two');
+});
+
+// A field of the AI client (name, hint, then its box) sat 4 px apart and only 12 px from the next field, so on Limits
+// "0 means no cap." and the boxes ran together (17 December 2026).
+test('AI client: a field keeps its box apart from its hint, and space before the next field', () => {
+  const last = (sel, prop) => { let v = null; for (const r of rules(clientCss)) if (r.selector === sel) { const m = r.body.match(new RegExp(`(?:^|;)\\s*${prop}\\s*:\\s*([^;]+)`)); if (m) v = m[1].trim(); } return v; };
+  assert.ok(parseFloat(last('label.f', 'margin-bottom')) >= 16, 'at least 16 px between fields');
+  assert.ok(rules(clientCss).some((r) => /label\.f>small\+/.test(r.selector) && /margin-top\s*:\s*[4-9]px/.test(r.body)), 'the box stands apart from its hint');
+});
