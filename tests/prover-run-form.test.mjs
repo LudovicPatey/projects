@@ -105,15 +105,18 @@ test('a run waiting for a reset says when it continues, by itself', () => {
 // list, until the member switched to another project and back. They were loaded only when the form was first made, and emptied when a
 // run started; a load that failed was never tried again.
 test('the run form loads the project\'s questions whenever they are missing, one load at a time', async () => {
-  assert.match(ui, /if\(!O\[R\.project_id\]\)options\(\);/, 'the form asks for them at every display while they are missing');
+  assert.match(ui, /if\(!O\[R\.project_id\]&&!\(\(OF\[R\.project_id\]\|\|0\)>Date\.now\(\)\)\)options\(\);/, 'the form asks for them at every display while they are missing, a minute after a failure');
   const calls = [];
-  const env = new Function('fetch', 'T', `let OP = {}, O = {}, R = { project_id: 7, preset: 'custom' }, view = 'work';
+  const env = new Function('fetch', 'T', `let OP = {}, OF = {}, O = {}, R = { project_id: 7, preset: 'custom' }, view = 'work';
 const render = () => {}; const applyChoice = () => {};
-${ui.match(/const options=async\(\)=>\{.*?finally\{delete OP\[id\]\}\};/)[0]}
-return { options, O: () => O, reset: () => { O = {}; } };`)(async (u, o) => { calls.push(JSON.parse(o.body).project_id); return { ok: true, json: async () => ({ questions: [{ id: 10 }] }) }; }, 't');
+${ui.match(/^const options=async[^\n]*$/m)[0]}
+return { options, O: () => O, OF: () => OF, reset: () => { O = {}; } };`)(async (u, o) => { calls.push(JSON.parse(o.body).project_id); if (down) throw new Error('down'); return { ok: true, json: async () => ({ questions: [{ id: 10 }] }) }; }, 't');
+  let down = false;
   await Promise.all([env.options(), env.options()]);
   assert.deepEqual(calls, [7], 'one load at a time');
   assert.deepEqual(env.O()[7].questions, [{ id: 10 }]);
   await env.options(); assert.equal(calls.length, 1, 'loaded: not asked again');
   env.reset(); await env.options(); assert.equal(calls.length, 2, 'emptied when a run started: loaded again');
+  env.reset(); down = true; await env.options(); assert.ok(env.OF()[7] > Date.now(), 'a failed load is tried again later, not lost');
+  down = false; await env.options(); assert.equal(calls.length, 4); assert.ok(env.O()[7]);
 });

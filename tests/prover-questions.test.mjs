@@ -109,3 +109,37 @@ test('the run form gives the tree its full width and folds the optional Instruct
   assert.match(form, /<summary>Instructions for the agents \(optional\)<span id=rpw>\$\{\(R\.prompt\|\|''\)\.trim\(\)\?' · written':''\}<\/span><\/summary>/, 'closed, the line says when some are written');
   assert.match(ui, /if\(k==='prompt'\)\{const w=document\.getElementById\('rpw'\);if\(w\)w\.textContent=t\.value\.trim\(\)\?' · written':''\}/);
 });
+
+// The goals were read only when the form was drawn, so "Questions I check below" appeared only seconds after opening Prove new
+// facts (17 December 2026). They are now read ahead for each active project, and a failed reading waits a minute.
+test('the goals of active projects are read ahead, once, and a failure waits before trying again', async () => {
+  const ui = fs.readFileSync('client/oq.py', 'utf8');
+  const src = ui.match(/^const options=async[^\n]*\n^const preloadGoals=[^\n]*$/m)[0];
+  const calls = []; let fail = false;
+  const env = new Function('fetch', 'S', `let O={},OP={},OF={},R=null,view='home';const T='t';const applyChoice=()=>{};const render=()=>{};
+${src}
+return {preloadGoals, O, OF};`);
+  const fetch = async (url, opt) => { calls.push(JSON.parse(opt.body).project_id); if (fail) throw new Error('down'); return { ok: true, json: async () => ({ questions: [{ id: 1 }], requests: [] }) }; };
+  const S = { projects: [{ id: 7 }, { id: 8, paused: 1 }, { id: 9 }] };
+  const a = env(fetch, S);
+  a.preloadGoals(); a.preloadGoals(); await new Promise((r) => setTimeout(r, 10));
+  assert.deepEqual(calls, [7, 9], 'each active project once, paused ones skipped, no second reading while one runs');
+  a.preloadGoals(); await new Promise((r) => setTimeout(r, 10));
+  assert.deepEqual(calls, [7, 9], 'goals already read are kept');
+  assert.ok(a.O[7].questions.length);
+  calls.length = 0; fail = true;
+  const b = env(fetch, { projects: [{ id: 3 }] });
+  b.preloadGoals(); await new Promise((r) => setTimeout(r, 10)); b.preloadGoals(); await new Promise((r) => setTimeout(r, 10));
+  assert.deepEqual(calls, [3], 'a failed reading is not repeated at every poll');
+  assert.ok(b.OF[3] > Date.now() + 50000);
+  assert.match(ui, /render\(poll\);preloadGoals\(\);/, 'read ahead whenever the app has its projects');
+  assert.match(ui, /if\(!O\[R\.project_id\]&&!\(\(OF\[R\.project_id\]\|\|0\)>Date\.now\(\)\)\)options\(\);/, 'the form does not retry in a loop after a failure');
+  assert.match(ui, /Loading the questions…/, 'the goal list says while they load');
+});
+
+// On Home, a figure without a daily cap read "0 no cap", the two run together (17 December 2026).
+test('Home sets the cap of a figure apart from it', () => {
+  const ui = fs.readFileSync('client/oq.py', 'utf8');
+  assert.equal((ui.match(/'· no daily cap'/g) || []).length, 3);
+  assert.match(ui, /\.tile>b span\{[^}]*margin-left:\.4em/);
+});

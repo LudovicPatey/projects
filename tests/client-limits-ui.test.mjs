@@ -148,3 +148,41 @@ test('the proof search page shows a run as one card and the models under Advance
   assert.ok(form.indexOf('proverPanel(S.danus,pb)') < form.indexOf('data-r=project_id'), 'the AI is chosen first');
   assert.ok(form.indexOf('${proofModels()}') > form.indexOf('<details class=adv'), 'models under Advanced');
 });
+
+// Asked on 17 December 2026: the lists of facts of a search showed at most 120 facts taken into account, and every fact produced,
+// in one long list. Both now come by pages of 25 with a bar to move between them, the page kept when the facts are read again.
+test('the facts of a search come by pages, every fact reachable, a search starting at its first page', () => {
+  const part = source.slice(source.indexOf('let FC={'), source.indexOf('function usedBody('));
+  const env = new Function('S', `const e=(x)=>String(x??'').replace(/[&<>"]/g,(c)=>'&#'+c.charCodeAt(0)+';');const chatMarkdown=(t)=>t;const when=()=>'';const T='t';
+${part}
+return {FC:()=>FC,set:(d)=>{FC.data=d},consultedRows,producedBody};`)({ url: '' });
+  const facts = Array.from({ length: 160 }, (_, i) => ({ id: 1000 + i, title: i % 2 ? 'Lemma on colours' : 'Theorem', shown: 1, usable: true }));
+  const produced = Array.from({ length: 60 }, (_, i) => ({ id: 2000 + i, title: 'New fact', status: 'ai_checked' }));
+  env.set({ facts, produced });
+  const ids = (html) => [...html.matchAll(/<span class=fc-id>(\d+)/g)].map((m) => +m[1]);
+  let html = env.consultedRows({});
+  assert.deepEqual(ids(html), facts.slice(0, 25).map((f) => f.id));
+  assert.match(html, /1–25 of 160 · page 1 of 7/);
+  assert.match(html, /data-fc-page="used:0" disabled/, 'no page before the first');
+  env.FC().pages.used = 7; html = env.consultedRows({});
+  assert.deepEqual(ids(html), facts.slice(150).map((f) => f.id), 'the last facts are reachable');
+  assert.match(html, /data-fc-page="used:8" disabled/);
+  env.FC().pages.used = 99; assert.match(env.consultedRows({}), /page 7 of 7/, 'a page past the end shows the last one');
+  env.FC().q = 'lemma'; env.FC().pages.used = 1; assert.match(env.consultedRows({}), /1–25 of 80 · page 1 of 4/);
+  const body = env.producedBody({ facts: produced.slice(0, 30).map((f) => f.id) });
+  assert.match(body, /This run <span>30<\/span>[\s\S]*1–25 of 30 · page 1 of 2[\s\S]*Earlier runs on this goal <span>30<\/span>[\s\S]*1–25 of 30/, 'each group of produced facts has its pages');
+  env.set({ facts: facts.slice(0, 10), produced: [] }); env.FC().q = '';
+  assert.doesNotMatch(env.consultedRows({}), /class=pager/, 'no bar for a single page');
+  assert.match(source, /if\(t\.id==='fc-q'\)\{FC\.q=t\.value;FC\.pages\.used=1;/, 'a new search starts at its first page');
+  assert.match(source, /class=pager role=navigation/, 'not a <nav>, which the sidebar styles');
+  assert.match(source, /\.fc-id\{[^}]*white-space:nowrap/, 'a fact number never breaks in two');
+});
+
+// "Find a fact" kept the browser's own look: the fields' rules covered text, number and password boxes, not search boxes.
+test('every kind of text box the client uses has the look of its fields', () => {
+  const style = source.match(/<style>([\s\S]*?)<\/style>/)[1];
+  const base = style.match(/(?:^|})([^{}]*input\[type=text\][^{}]*)\{width:100%/)[1];
+  for (const type of new Set([...source.matchAll(/<input[^>]*type=(text|search|email|url|tel|password|number)\b/g)].map((m) => m[1]))) {
+    assert.ok(base.includes(`input[type=${type}]`), `input type=${type} is styled like the other fields`);
+  }
+});

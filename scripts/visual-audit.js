@@ -18,13 +18,14 @@
     const cs = getComputedStyle(el); const fs = parseFloat(cs.fontSize); const r = el.getBoundingClientRect();
     if (r.width < fs * 3 && r.height > fs * 2.5) problems.push(`squeezed text: ${name(el)} is ${Math.round(r.width)}px wide and ${Math.round(r.height)}px tall`);
   }
-  // A word cut in two inside a button, a badge or a heading ("Updat / e now"): a label must break between words, if at all.
-  for (const el of document.querySelectorAll('button, a.btn, .pill, summary, h1, h2, h3, legend')) {
+  // A word or a number cut in two inside a button, a badge, a heading or a fact number ("Updat / e now", "1197 / 2"): a label
+  // must break between words, if at all.
+  for (const el of document.querySelectorAll('button, a.btn, .pill, summary, h1, h2, h3, legend, .fc-id')) {
     if (!visible(el) || el.closest('.sr-only, svg, .katex')) continue;
     const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
     for (let n = walker.nextNode(); n; n = walker.nextNode()) {
       if (n.parentElement.closest('.katex')) continue;
-      for (const m of n.textContent.matchAll(/[A-Za-zÀ-ÿ]{3,}/g)) {
+      for (const m of n.textContent.matchAll(/[A-Za-zÀ-ÿ0-9]{3,}/g)) {
         const range = document.createRange(); range.setStart(n, m.index); range.setEnd(n, m.index + m[0].length);
         const tops = new Set([...range.getClientRects()].filter((x) => x.width > 0).map((x) => Math.round(x.top)));
         if (tops.size > 1) { problems.push(`word cut over two lines: "${m[0]}" in ${name(el)}`); break; }
