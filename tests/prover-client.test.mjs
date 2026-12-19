@@ -26,7 +26,15 @@ prompt = sys.stdin.read()
 log = open(os.environ["HOME"] + "/claude.log", "a")
 def out(structured=None, result=""):
     print(json.dumps({"is_error": False, "result": result, "structured_output": structured, "modelUsage": {"claude-opus-5-5" if "--mcp-config" in a or "lanes" in prompt else "claude-sonnet-5-5": {"inputTokens": 5, "outputTokens": 5}}}))
-if "--mcp-config" in a and os.environ.get("FAKE_NO_TOOLS"):
+no_tools = os.environ.get("FAKE_NO_TOOLS") if "--mcp-config" in a else None
+if no_tools:
+    open(os.environ["HOME"] + "/untouched.log", "a").write(json.dumps(prompt) + "\\n")
+    if no_tools in ("listed", "once"):
+        srv = json.loads(a[a.index("--mcp-config") + 1])["mcpServers"]["prover"]
+        subprocess.run([srv["command"]] + srv["args"], input=json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}) + "\\n", capture_output=True, text=True)
+    if no_tools == "once" and "ended without calling any of the prover's tools" in prompt:
+        no_tools = None
+if no_tools:
     out(result="The prover server never connected; here is unverified text.")
 elif "--mcp-config" in a:
     log.write("worker " + json.dumps(a) + "\\n")
@@ -40,6 +48,9 @@ elif "--mcp-config" in a:
     rpc("initialize", {"protocolVersion": "2025-06-18"})
     names = [t["name"] for t in rpc("tools/list")["result"]["tools"]]
     call = lambda name, args: json.loads(rpc("tools/call", {"name": name, "arguments": args})["result"]["content"][0]["text"])
+    if os.environ.get("FAKE_NO_TOOLS"):  # the second start of a round: one call is enough
+        call("note_search", {"query": "induction"}); p.stdin.close(); p.wait()
+        out(result="Found the notes."); sys.exit(0)
     found = call("fact_search", {"query": "checked lemma"})["results"]
     base = [f for f in found if f["usable"]][0]
     bad = call("fact_submit", {"title": "Bad", "statement": "Every S is bad.", "proof": "WRONG step: apply the checked lemma to every S at once.", "depends_on": [base["id"]]})
@@ -87,8 +98,8 @@ before(async () => {
 after(() => { app?.stop(); if (tmp) fs.rmSync(tmp, { recursive: true, force: true }); });
 
 test('the tools process speaks MCP, and forwards each call with the round\'s token', async () => {
-  const seen = [];
-  const server = http.createServer((req, res) => { let b = ''; req.on('data', (d) => { b += d; }); req.on('end', () => { seen.push([req.headers['x-oq-token'], JSON.parse(b)]); res.end(JSON.stringify({ result: { ok: 1 } })); }); });
+  const seen = [], listed = [];
+  const server = http.createServer((req, res) => { let b = ''; req.on('data', (d) => { b += d; }); req.on('end', () => { if (req.url === '/listed') { listed.push(req.headers['x-oq-token']); res.writeHead(204).end(); return; } seen.push([req.headers['x-oq-token'], JSON.parse(b)]); res.end(JSON.stringify({ result: { ok: 1 } })); }); });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   const p = spawn('python3', [CLIENT, 'prover-tools', '--port', String(server.address().port), '--token', 'T0K'], { env: env() });
   const lines = []; let buf = '';
@@ -106,6 +117,7 @@ test('the tools process speaks MCP, and forwards each call with the round\'s tok
   assert.deepEqual(JSON.parse(lines[2].result.content[0].text), { ok: 1 }); assert.equal(lines[2].result.isError, false);
   assert.equal(lines[3].error.code, -32601);
   assert.deepEqual(seen, [['T0K', { name: 'fact_search', arguments: { query: 'x' } }]]);
+  assert.deepEqual(listed, ['T0K'], 'and says that the tools were listed');
 });
 
 test('the AI gets the tools and web search, and no shell or file writing; the gateway refuses a wrong token', () => {
@@ -190,14 +202,81 @@ print(json.dumps([p.returncode, p.stdout.splitlines(), p.stderr[-300:]]))
   assert.deepEqual(JSON.parse(JSON.parse(lines[1]).result.content[0].text), { ok: 1 }, 'the call reaches the gateway with the token');
 });
 
-test('a round whose AI never reached its tools fails, and says so', async () => {
+const untouched = path_ => fs.existsSync(path_) ? fs.readFileSync(path_, 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : [];
+const roundWithout = async (mode) => {
+  const log = path.join(env().HOME, 'untouched.log'); fs.rmSync(log, { force: true });
   const r = spawnSync('python3', [CLIENT, 'prove', 'run', '--project', String(pid), '--question', String(qid), '--workers', '1', '--once', '--provider', 'claude', '--model', 'claude-opus-5-5', '--verifier', 'claude', '--verifier-model', 'claude-sonnet-5-5'],
-    { encoding: 'utf8', env: { ...env(), FAKE_NO_TOOLS: '1' }, timeout: 120000 });
-  assert.match(r.stdout + r.stderr, /never reached the prover's tools/);
+    { encoding: 'utf8', env: { ...env(), FAKE_NO_TOOLS: mode }, timeout: 120000 });
   const c = (await app.call(ann, 'GET', `/api/projects/${pid}/prover/campaigns`)).data.campaigns[0];
   const last = (await app.call(ann, 'GET', `/api/prover/campaigns/${c.id}`)).data.recent_rounds[0];
+  return { text: r.stdout + r.stderr, last, prompts: untouched(log) };
+};
+
+test('a round whose AI never reached its tools is started once more, then fails, and says so', async () => {
+  const { text, last, prompts } = await roundWithout('1');
+  assert.match(text, /never reached the prover's tools \(they never loaded, even when started a second time\)/);
   assert.equal(last.kind, 'worker');
   assert.equal(last.status, 'failed', 'not recorded as a round done');
+  assert.equal(prompts.length, 2, 'started twice, never more');
+});
+
+// Regression (rounds 237, 246 and 249 of campaign 5, 18 and 19 December 2026): ChatGPT ended in under a minute without calling a tool,
+// and the round failed at once, without saying whether the tools had loaded.
+test('an AI that ends without calling a tool is started once more in its round, and told why', async () => {
+  const { text, last, prompts } = await roundWithout('once');
+  assert.equal(last.status, 'done', text);
+  assert.equal(last.summary_text, 'Found the notes.');
+  assert.equal(prompts.length, 2);
+  assert.doesNotMatch(prompts[0], /ended without calling any/);
+  assert.match(prompts[1], /ended without calling any of the prover's tools/);
+  assert.match(text, /they had loaded, and it called none.*started once more/s);
+});
+
+test('a failed round says that the tools had loaded, when they had', async () => {
+  const { text, last } = await roundWithout('listed');
+  assert.equal(last.status, 'failed');
+  assert.match(text, /\(they had loaded, and it called none, even when started a second time\)/);
+});
+
+test('no second start once the search is stopping, or when the round has no time left', () => {
+  const r = python(`${LOAD}
+import time, types
+starts = []
+class Box:
+    def __init__(self, *a): self.deadline, self.role = a[-1], "worker"
+    def flush(self, force=False): pass
+def ends(cmd, **kw):
+    starts.append(1)
+    return types.SimpleNamespace(stdout=json.dumps({"result": "Nothing."}), stderr="", returncode=0)
+oq.ProverToolbox, oq.questions_text, oq.prover_problem, oq.run_tree = Box, (lambda *a: ""), (lambda *a: "P"), ends
+got = {}
+for name, stop, seconds in (("going on", False, 600), ("stopping", True, 600), ("no time", False, 5)):
+    starts.clear()
+    opts = types.SimpleNamespace(provider="claude", model="claude-opus-5-5", workers=1, round_seconds=seconds, lead_seconds=600, should_stop=lambda: stop)
+    try: oq.prover_round(None, {"id": 1}, {"id": 7, "kind": "worker"}, opts)
+    except RuntimeError: got[name] = len(starts)
+print(json.dumps(got))`);
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(JSON.parse(r.stdout.trim().split('\n').at(-1)), { 'going on': 2, stopping: 1, 'no time': 1 });
+});
+
+test('a session cut by its time limit without one tool call is not a round done', () => {
+  const r = python(`${LOAD}
+import tempfile, types
+class Box:
+    def __init__(self, *a): self.deadline, self.role = a[-1], "worker"
+    def flush(self, force=False): pass
+def cut(cmd, **kw): raise oq.subprocess.TimeoutExpired(cmd, 1)
+oq.ProverToolbox, oq.questions_text, oq.prover_problem, oq.run_tree = Box, (lambda *a: ""), (lambda *a: "P"), cut
+opts = types.SimpleNamespace(provider="claude", model="claude-opus-5-5", workers=1, round_seconds=60, lead_seconds=60)
+try:
+    print(json.dumps(["done", oq.prover_round(None, {"id": 1}, {"id": 7, "kind": "worker"}, opts)[1]]))
+except RuntimeError as e:
+    print(json.dumps(["failed", str(e)]))`);
+  assert.equal(r.status, 0, r.stderr);
+  const [state, why] = JSON.parse(r.stdout.trim().split('\n').at(-1));
+  assert.equal(state, 'failed', why);
+  assert.match(why, /never reached the prover's tools/);
 });
 
 // Audit of 15 December 2026: every lead and conversation session started the member's claude.ai connectors (their documents among

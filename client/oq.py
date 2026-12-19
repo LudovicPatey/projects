@@ -58,7 +58,7 @@ import webbrowser
 import zipfile
 import zlib
 
-VERSION = "1.26.41"
+VERSION = "1.26.42"
 # The oldest desktop app this engine runs in. Raise it, with the app's version, only when the app itself must change (main.js,
 # engine.js, or a module the packaged build lacks): its users then get the full installer instead of an engine update.
 MIN_SHELL_VERSION = "1.26.0"
@@ -3974,6 +3974,12 @@ How to work, adaptively:
    the next step) and fact_submit any finished result.
 End with one paragraph saying what you found and what remains."""
 
+# Added to the prompt of a session started again because the first one called no tool, and the time a round must still have for it.
+PROVER_AGAIN = """Your previous session in this round ended without calling any of the prover's tools, so nothing it wrote was checked or
+kept. Your first action must be to call one of them: fact_search, or state if you lead. What you write in your answer is not kept: only
+what you give to the tools is. Do not end after a first assessment: work until the goal of your round is reached or its time ends."""
+PROVER_AGAIN_SECONDS = 30
+
 PROVER_VERIFIER = """You are the verifier of the project's prover: the sole authority on correctness. A worker submits the statement and proof in
 claim.json; the facts it cites are in claim.json too, with their statements, and you may assume them. Check the proof in order, item by item:
 the logical validity of each inference, the correct use of each cited fact (it says exactly what the step needs, with its hypotheses),
@@ -4609,6 +4615,7 @@ class ProverGateway:
 
     def __init__(self, toolbox):
         self.toolbox, self.token, self.calls = toolbox, secrets.token_urlsafe(24), 0
+        self.listed = False  # the AI tool asked for the list of tools: they had loaded, whether or not it then called one
         box, token, gate = toolbox, self.token, self
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -4616,8 +4623,11 @@ class ProverGateway:
                 pass
 
             def do_POST(self):
-                if not hmac.compare_digest(self.headers.get("X-OQ-Token", ""), token) or self.path != "/tool":
+                if not hmac.compare_digest(self.headers.get("X-OQ-Token", ""), token) or self.path not in ("/tool", "/listed"):
                     self.send_response(403); self.end_headers(); return
+                if self.path == "/listed":
+                    gate.listed = True
+                    self.send_response(204); self.end_headers(); return
                 gate.calls += 1
                 try:
                     body = json.loads(self.rfile.read(min(int(self.headers.get("Content-Length") or 0), 2_000_000)) or b"{}")
@@ -4659,6 +4669,10 @@ def cmd_prover_tools(a):
                                                           "capabilities": {"tools": {}}, "serverInfo": {"name": "prover", "version": VERSION}}})
         elif method == "tools/list":
             send({"jsonrpc": "2.0", "id": mid, "result": {"tools": [t for t in PROVER_TOOLS if t["name"] in PROVER_ROLES[a.role]]}})
+            try:  # only to tell, if the AI calls none of them, that they had loaded: the tools work without it
+                urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{int(a.port)}/listed", data=b"", headers={"X-OQ-Token": a.token}, method="POST"), timeout=5).close()
+            except (OSError, ValueError):
+                pass
         elif method == "tools/call":
             p = msg.get("params") or {}
             try:
@@ -4910,7 +4924,10 @@ def prover_round(api, campaign, round_, opts):
             if opts.provider == "codex" and (os.name == "nt" or "codex" in INLINE_INPUT) and prompt_fits("codex", inline):
                 # Codex's Windows sandbox could not read its own folder (7 December 2026): the problem comes in the prompt, when it fits.
                 prompt = inline
-            said, active = "", 0.0
+            said, active, again = "", 0.0, False
+            def untouched():
+                tools = "they had loaded, and it called none" if gate.listed else "they never loaded"
+                return f"{opts.provider} never reached the prover's tools ({tools}{', even when started a second time' if again else ''}), so nothing it did was checked or kept. It said: {said[:400]}"
             while True:
                 left = box.deadline - time.time()
                 began = time.time()
@@ -4938,11 +4955,20 @@ def prover_round(api, campaign, round_, opts):
                             raise RuntimeError(f"codex could not use the prover's tools: {refused[:300]}")
                     if not gate.calls:
                         # A session that never reached its tools read no fact, kept no note and could submit nothing: on 15 December 2026
-                        # round 155 worked eight minutes this way and was recorded as done. It fails, so that the next round starts again.
-                        raise RuntimeError(f"{opts.provider} never reached the prover's tools, so nothing it did was checked or kept. It said: {said[:400]}")
+                        # round 155 worked eight minutes this way and was recorded as done. ChatGPT also ends at times in under a minute
+                        # without calling one (rounds 237, 246 and 249, 18 and 19 December 2026): it is started once more in the same
+                        # round and told so. After that the round fails, and the next one starts again.
+                        if again or box.deadline - time.time() < PROVER_AGAIN_SECONDS or (getattr(opts, "should_stop", None) or bool)():
+                            raise RuntimeError(untouched())
+                        say(f"{time.strftime('%H:%M:%S')}  Round {round_['id']}: {untouched()[:300]} It is started once more.")
+                        again = True
+                        prompt += "\n\n" + PROVER_AGAIN
+                        continue
                 except subprocess.TimeoutExpired:
                     active += time.time() - began
                     Ledger().add(seconds=time.time() - began)
+                    if not gate.calls:  # recorded as done before, with "its facts and notes are kept", though it could keep none
+                        raise RuntimeError(untouched()) from None
                     said = said or "The round reached its time limit; its facts and notes are kept."
                     break
                 # The lead stays on: once its session ends, the client waits for the workers' reports, or the next beat, and wakes it.
