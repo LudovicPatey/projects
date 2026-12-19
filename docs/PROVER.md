@@ -82,6 +82,7 @@ and fact graph and redesigns the main agent. Its first improvements are adapted 
 1. A member starts a campaign (`oq.py prove start`), on a question or on the whole project.
 2. A client that runs the prover asks for a round: the platform answers with a lead round when one is due
    (none yet, or the last is older than 30 minutes), otherwise with a worker round on the lane worked least recently.
+   A lead stopped before its answer does not count, so the next round is a lead's again; one that failed does.
 3. Worker round: the client refreshes its copy of the project's facts, writes the problem, the guidance and the lane,
    and starts a session (at most `round_minutes`) with the tools below. When it ends, the round is recorded with its
    time, facts and notes.

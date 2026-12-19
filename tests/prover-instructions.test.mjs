@@ -115,3 +115,24 @@ test('the facts a search produced are listed with their round, their basis and w
   assert.equal(second.status, 'disputed', 'where it stands now, not when it was found');
   assert.equal((await app.call(key, 'GET', `/api/prover/campaigns/${campaign.id}/consulted?round=${r.id + 1000}`)).data.produced.length, 0, 'one round only');
 });
+
+// Regression (live, 19 December 2026): a search was stopped during its lead's round and started again with another model. The lead's
+// claim alone counted as a plan for 30 minutes, so the new search began with a worker on the old plan instead of a lead.
+test('a lead stopped before its answer does not count: the next round is a lead\'s; one that answered or failed counts', async () => {
+  const c = (await app.call(key, 'POST', `/api/projects/${(await app.call(owner, 'POST', '/api/projects', { title: 'Stopped lead', question_html: '<p>Q</p>' })).data.id}/prover/campaigns`, { goal: 'G.' })).data;
+  const next = async () => (await app.call(key, 'POST', `/api/prover/campaigns/${c.id}/rounds`, { engine: 'codex', ai_model: 'gpt-6.3-astra' })).data.round;
+  const finish = (r, x) => app.call(key, 'POST', `/api/prover/rounds/${r.id}/finish`, x);
+  const plan = (r) => app.call(key, 'POST', `/api/prover/rounds/${r.id}/lead`, { summary: 'S', guidance: 'G', lanes: [{ title: 'A', task: 'T' }] });
+  const first = await next(); assert.equal(first.kind, 'lead');
+  await finish(first, { seconds: 40, summary: 'Stopped before its end, as asked; its facts and notes are kept.' });
+  const second = await next(); assert.equal(second.kind, 'lead', 'no plan was given');
+  assert.equal((await plan(second)).status, 200);
+  await finish(second, { seconds: 5, summary: 'S' });
+  const worker = await next(); assert.equal(worker.kind, 'worker', 'its plan counts');
+  await finish(worker, { seconds: 5, summary: 'Stopped before its end.' });
+  assert.equal((await next()).kind, 'worker', 'a stopped worker calls for no lead');
+  const other = (await app.call(key, 'POST', `/api/projects/${(await app.call(owner, 'POST', '/api/projects', { title: 'Failed lead', question_html: '<p>Q</p>' })).data.id}/prover/campaigns`, { goal: 'G.' })).data;
+  const bad = (await app.call(key, 'POST', `/api/prover/campaigns/${other.id}/rounds`, { engine: 'codex', ai_model: 'gpt-6.3-astra' })).data.round;
+  await finish(bad, { error: 'It failed.' });
+  assert.equal((await app.call(key, 'POST', `/api/prover/campaigns/${other.id}/rounds`, { engine: 'codex', ai_model: 'gpt-6.3-astra' })).data.round.kind, 'worker', 'a lead that fails does not keep the workers waiting');
+});

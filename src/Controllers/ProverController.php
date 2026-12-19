@@ -287,6 +287,14 @@ final class ProverController
         $failed = $r->input('error') !== null && trim((string)$r->input('error')) !== '';
         Db::update('prover_rounds', ['status' => $failed ? 'failed' : 'done', 'finished_at' => Db::now(), 'seconds' => max(0, min(86400, (int)$r->input('seconds'))),
             'summary_text' => mb_substr(trim($failed ? (string)$r->input('error') : $r->str('summary')), 0, 2000) ?: null], 'id = :id', ['id' => $x['id']]);
+        // A lead stopped before its answer gave no plan: the next round is a lead's again. Its claim alone used to count for 30 minutes, so
+        // a search started again with another model worked from the old plan first (19 December 2026). One that failed still counts:
+        // a lead that always fails must not keep the workers from their rounds. A continuous lead is offered its session at every claim.
+        if (!$failed && $x['kind'] === 'lead') {
+            $c = Db::one('SELECT guidance_json, lead_mode FROM prover_campaigns WHERE id = ?', [$x['campaign_id']]);
+            $plan = json_decode((string)$c['guidance_json'], true);
+            if ($c['lead_mode'] !== 'continuous' && (int)($plan['round'] ?? 0) !== (int)$x['id']) Db::update('prover_campaigns', ['lead_at' => null], 'id = :id', ['id' => $x['campaign_id']]);
+        }
         // A round that added facts: the whole database is read again, with the questions they may settle.
         if (Db::value("SELECT 1 FROM facts WHERE project_id = ? AND external_id LIKE ? AND deleted_at IS NULL", [$x['project_id'], "prover-r{$x['id']}-%"])) AiTaskController::queueConsolidation((int)$x['project_id']);
         Response::json(['ok' => true]);
@@ -370,6 +378,7 @@ final class ProverController
         }
         $applied = self::applyInstructions($x, (array)$r->input('instructions', []));
         $stop = $r->input('stop') === true;
+        $g['round'] = (int)$x['id']; // the round that gave this plan: finish() tells a lead that answered from one that was stopped
         Db::update('prover_campaigns', ['guidance_json' => json_encode($g, JSON_UNESCAPED_UNICODE), 'strategy_id' => $sid, 'status' => $stop ? 'paused' : $c['status'], 'lead_at' => Db::now(), 'updated_at' => Db::now()], 'id = :id', ['id' => $c['id']]);
         return [$checkpoint, $applied, $stop];
         });

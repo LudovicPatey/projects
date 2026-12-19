@@ -1,7 +1,7 @@
 {
  "min_version": "1.0.0",
- "client_version": "1.26.43",
- "fingerprint": "5a5ce8d5ed54f94422e67f2a56db2b08f46afd3aadf05aee55bcc3b0eb9e355d",
+ "client_version": "1.26.44",
+ "fingerprint": "1d8127fa495ec48c61fa2d2195b5f789ff566553240d795da40a83d05f865d2f",
  "routes": [
   "GET /api/ai/procedures AiTaskController::procedures",
   "GET /api/audit/traces AuditController::traces",
@@ -605,11 +605,11 @@
   "ProverController::claim": "ee2b67c2cd806228c700884f9b7b364a15d6f1b533ea387d34c799f049948622",
   "ProverController::consulted": "7b38e38b94bc87b19b90aac04823e23dd905565ad2c616cd095c05330c4973e3",
   "ProverController::consultedList": "1a3e1bea88d2d4de1d84874dfb1a575a4ffcfa3ca59af4fbd4a897c8b6edaa6f",
-  "ProverController::finish": "18ed9cfeb958fd3333939f821c5047139e9f1c5d09da286510207303382c12a3",
+  "ProverController::finish": "e47452a57725a071ce81e31fb644615a7d409c488a8f6ddffe4307d8d7cf86ba",
   "ProverController::guidance": "f87f9e79e943b9910579c549ccaea3dc5074c6b75aff46e5851519dcd4bd3cbe",
   "ProverController::instructions": "fdf95edc6147e7fb6a27e7aa56def07dff54ace1b17438f84acb4ad98facbe44",
   "ProverController::ints": "c95cedb8f2c6cce2480c4cddcfd15cf49165dc0e7871f35e4b47949d398c57b5",
-  "ProverController::lead": "5cb4e7768dbc75877c576f06c262a58d663c4b9dab119ae16949c673146bb60b",
+  "ProverController::lead": "6381a7894f23a69437c8872d839f8ee56bdf90d84e3b2e773b6afe22bba93c9b",
   "ProverController::list": "18cf6aee0b859f4bd5ac095b55ff00a03b4555ffc9ca64cf3157b4ffe7ff0b26",
   "ProverController::namedFacts": "dd3f9f4a69021b74c53956599d6d8aa8ad137fcb271ecaf5fa78c3a11e70f953",
   "ProverController::note": "a5a29d9151e39aa3b9ae4d74ff4e5dc09e7c649510b73775ba72068e2bde7aa0",
@@ -3366,6 +3366,37 @@
     "+ProverController::namedFacts",
     "+ProverController::plan",
     "+ProverController::strategyPlans"
+   ]
+  },
+  {
+   "date": "2026-12-19",
+   "decision": "compatible",
+   "client_version": "1.26.44",
+   "min_version": "1.0.0",
+   "note": "A lead round ended without an answer no longer counts as the latest plan, so the next claim is a lead round; requests and answers are unchanged",
+   "changed": [
+    "ProverController::finish",
+    "ProverController::lead"
+   ]
+  },
+  {
+   "date": "2026-12-19",
+   "decision": "compatible",
+   "client_version": "1.26.44",
+   "min_version": "1.0.0",
+   "note": "A lead round ended without an answer no longer counts as the latest plan, so the next claim is a lead round; requests and answers are unchanged",
+   "changed": [
+    "ProverController::lead"
+   ]
+  },
+  {
+   "date": "2026-12-19",
+   "decision": "compatible",
+   "client_version": "1.26.44",
+   "min_version": "1.0.0",
+   "note": "A lead round ended without an answer no longer counts as the latest plan, so the next claim is a lead round; requests and answers are unchanged",
+   "changed": [
+    "ProverController::finish"
    ]
   }
  ]
