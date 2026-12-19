@@ -58,7 +58,7 @@ import webbrowser
 import zipfile
 import zlib
 
-VERSION = "1.26.43"
+VERSION = "1.26.44"
 # The oldest desktop app this engine runs in. Raise it, with the app's version, only when the app itself must change (main.js,
 # engine.js, or a module the packaged build lacks): its users then get the full installer instead of an engine update.
 MIN_SHELL_VERSION = "1.26.0"
@@ -1733,6 +1733,32 @@ def kill_live_trees():
 atexit.register(kill_live_trees)
 
 
+class AiGroup:
+    """Every AI process of one proof search: its agents, its lead and the checks of its proofs. stop() ends them all, and one started
+    afterwards does not run. On 19 December 2026 only the agents' sessions were known to Stop now: the lead's AI kept working, the
+    client gave up after 30 seconds, and the lead's round stayed open on the platform, which gave no lead to the next search."""
+
+    def __init__(self):
+        self.lock, self.running, self.stopped = threading.Lock(), set(), False
+
+    def add(self, p):
+        with self.lock:
+            self.running.add(p)
+            late = self.stopped
+        if late:
+            kill_tree(p)
+
+    def discard(self, p):
+        with self.lock:
+            self.running.discard(p)
+
+    def stop(self):
+        with self.lock:
+            self.stopped, live = True, list(self.running)
+        for p in live:
+            kill_tree(p)
+
+
 # An AI's output is written to a file while it runs, and only its end is read back: a session of several hours (codex's stream of
 # events) once took hundreds of MB of memory per worker. What is read is the final answer, or the last events of the stream.
 RUN_OUTPUT_KEEP = 24 * 2 ** 20
@@ -1754,7 +1780,10 @@ def read_end(f, keep, text, encoding, errors):
 
 def run_tree(cmd, input=None, timeout=None, procs=None, **kw):
     """subprocess.run with captured output, for an AI: the command runs in its own process group, and at the time limit the whole
-    group is stopped, then TimeoutExpired is raised. Without that, the call waited for grandchildren that still held its output."""
+    group is stopped, then TimeoutExpired is raised. Without that, the call waited for grandchildren that still held its output.
+    `procs` is the AiGroup of a proof search, which can stop it."""
+    if procs is not None and procs.stopped:
+        raise RuntimeError("The proof search was stopped.")
     if os.name == "nt":
         kw["creationflags"] = kw.get("creationflags", 0) | subprocess.CREATE_NEW_PROCESS_GROUP
     else:
@@ -1766,7 +1795,7 @@ def run_tree(cmd, input=None, timeout=None, procs=None, **kw):
     p = subprocess.Popen(cmd, stdout=out_file, stderr=err_file, **kw)
     LIVE_TREES.add(p)
     if procs is not None:
-        procs.add(p)  # the caller can stop it: a proof search stopped now
+        procs.add(p)
     def collect():
         return (read_end(out_file, RUN_OUTPUT_KEEP, text, kw.get("encoding"), kw.get("errors")),
                 read_end(err_file, RUN_ERROR_KEEP, text, kw.get("encoding"), kw.get("errors")))
@@ -1883,7 +1912,12 @@ def write_task_file(path, data):
     pathlib.Path(path).write_text(text, encoding="utf-8")
 
 
-def run_ai(provider, prompt, schema, workdir, model, web, timeout, effort=None):
+def ai_options(effort=None, procs=None):
+    """The optional arguments of run_ai, given only when set."""
+    return {**({"effort": effort} if effort else {}), **({"procs": procs} if procs is not None else {})}
+
+
+def run_ai(provider, prompt, schema, workdir, model, web, timeout, effort=None, procs=None):
     """Runs the AI on a task whose data is in a file of its folder, and checks that it read it: the answer repeats a value only
     that file holds. Without the check, an AI whose sandbox denied it the file answered "I could not read task.json" with nothing
     to do, and the task ended done with no result, again and again (codex on Windows, 7 December 2026). It is asked once more
@@ -1895,16 +1929,16 @@ def run_ai(provider, prompt, schema, workdir, model, web, timeout, effort=None):
     except ValueError:
         data = None
     if not isinstance(data, dict) or not isinstance(schema, dict) or not isinstance(schema.get("properties"), dict):
-        return run_ai_once(provider, prompt, schema, workdir, model, web, timeout, **({"effort": effort} if effort else {}))
+        return run_ai_once(provider, prompt, schema, workdir, model, web, timeout, **ai_options(effort, procs))
     check, original = secrets.token_hex(6), path.read_text(encoding="utf-8")
     path.write_text(json.dumps({"input_check": check, **data}, ensure_ascii=False, indent=1), encoding="utf-8")
     try:
-        return checked_run(provider, prompt, schema, workdir, model, web, timeout, path, check, **({"effort": effort} if effort else {}))
+        return checked_run(provider, prompt, schema, workdir, model, web, timeout, path, check, **ai_options(effort, procs))
     finally:
         path.write_text(original, encoding="utf-8")  # a later run in this folder has its own check
 
 
-def checked_run(provider, prompt, schema, workdir, model, web, timeout, path, check, effort=None):
+def checked_run(provider, prompt, schema, workdir, model, web, timeout, path, check, effort=None, procs=None):
     schema = {**schema, "properties": {**schema["properties"], "input_check": {"type": "string"}}, "required": [*(schema.get("required") or []), "input_check"]}
     rule = f'\n\nCopy the value of "input_check" from the {path.name} JSON into "input_check" of your answer. If you cannot read that JSON, leave "input_check" empty.'
     asked = prompt + rule
@@ -1912,12 +1946,12 @@ def checked_run(provider, prompt, schema, workdir, model, web, timeout, path, ch
     # A tool that once could not read its folder gets its files in the prompt, when they fit; otherwise it reads them in its folder,
     # where it may well manage: an AI that once forgot to copy the check does not make every later task fail.
     sent_inline = provider in INLINE_INPUT and inlined is not None
-    answer, used, seconds = run_ai_once(provider, inlined if sent_inline else asked, schema, workdir, model, web, timeout, **({"effort": effort} if effort else {}))
+    answer, used, seconds = run_ai_once(provider, inlined if sent_inline else asked, schema, workdir, model, web, timeout, **ai_options(effort, procs))
     if str(answer.get("input_check") or "").strip() != check and not sent_inline:
         # A large source can stay in its folder while the smaller task JSON is supplied directly.
         retry = inlined or inline_input(provider, asked, path.name, workdir, include_attachments=False)
         if retry is not None:
-            answer, used, more = run_ai_once(provider, retry, schema, workdir, model, web, timeout, **({"effort": effort} if effort else {}))
+            answer, used, more = run_ai_once(provider, retry, schema, workdir, model, web, timeout, **ai_options(effort, procs))
             seconds = round(seconds + more, 3)
             sent_inline = True
             if str(answer.get("input_check") or "").strip() == check and inlined is not None and provider not in INLINE_INPUT:
@@ -1930,7 +1964,7 @@ def checked_run(provider, prompt, schema, workdir, model, web, timeout, path, ch
     return answer, used, seconds
 
 
-def run_ai_once(provider, prompt, schema, workdir, model, web, timeout, effort=None):
+def run_ai_once(provider, prompt, schema, workdir, model, web, timeout, effort=None, procs=None):
     check_model_hold(provider, model)
     schema_path, out_path = workdir / ".schema.json", workdir / ".answer.json"
     schema_path.write_text(json.dumps(schema), encoding="utf-8")
@@ -1939,7 +1973,7 @@ def run_ai_once(provider, prompt, schema, workdir, model, web, timeout, effort=N
     api = provider == "claude" and claude_call_api()
     started = time.time()
     try:
-        p = run_tree(cmd, input=prompt, text=True, encoding="utf-8", errors="replace", cwd=str(workdir), env=safe_env(provider, api), timeout=timeout)
+        p = run_tree(cmd, input=prompt, text=True, encoding="utf-8", errors="replace", cwd=str(workdir), env=safe_env(provider, api), timeout=timeout, procs=procs)
     except subprocess.TimeoutExpired:
         raise RuntimeError(f"The AI did not finish within {timeout} seconds.")
     seconds = round(time.time() - started, 3)
@@ -3591,7 +3625,8 @@ class DanusRun:
         session with the platform's facts as its tools; rounds in progress finish when the time is up (or stop at once when asked)."""
         beat = threading.Event()
         reason, final_status = "your request", "stopped"
-        procs = set()
+        procs = AiGroup()
+        open_rounds = {}  # agent -> the round it is in: none stays open on the platform after the run
         state = {"stop": None, "time_up": False}
         minute = int(os.environ.get("OQ_DANUS_MINUTE") or 60)
         poll = float(os.environ.get("OQ_DANUS_POLL") or 20)
@@ -3655,6 +3690,7 @@ class DanusRun:
                     self.agent(n, state="running", round=(self.read().get("agents") or {}).get(str(n), {}).get("round", 0) + 1, error=None)
                     self.step("text", f"Round {r['id']}: {what}", role)
                     began = time.time()
+                    open_rounds[n] = r["id"]
                     try:
                         seconds, said = prover_round(api, camp, r, opts)
                         api.post(f"/api/prover/rounds/{r['id']}/finish", {"seconds": seconds, "summary": said})
@@ -3672,13 +3708,10 @@ class DanusRun:
                         self.step("text", f"Round {r['id']} stopped at a usage limit. Its facts and notes are kept.", role)
                         self.agent(n, state="idle")
                     except Exception as e:  # noqa: BLE001 - a failed round is recorded, and the agent goes on
-                        if self.wants_stop() or (state["time_up"] and not self.read().get("finish_round", True)):
+                        if procs.stopped or self.wants_stop() or (state["time_up"] and not self.read().get("finish_round", True)):
                             # Stopped on purpose: the AI's process was killed, which is not a failure (8 December 2026, Windows: Stop
                             # now showed each round in progress as "failed: codex stopped with an error").
-                            try:
-                                api.post(f"/api/prover/rounds/{r['id']}/finish", {"seconds": 0, "summary": "Stopped before its end, as asked; its facts and notes are kept."})
-                            except ApiError:
-                                pass
+                            self.close_round(api, r["id"], {"seconds": round(time.time() - began), "summary": STOPPED_ROUND})
                             self.step("text", f"Round {r['id']} stopped, as asked. Its facts and notes are kept.", role)
                             self.agent(n, state="idle")
                             return
@@ -3687,6 +3720,8 @@ class DanusRun:
                         self.agent(n, state="error", error=str(e)[:300])
                         if not ended():
                             time.sleep(min(60, poll))
+                    finally:
+                        open_rounds.pop(n, None)
 
             def heartbeat():
                 while not beat.wait(20):
@@ -3709,8 +3744,7 @@ class DanusRun:
                 s = self.read()
                 if self.wants_stop():
                     reason = "your request"
-                    for p in list(procs):
-                        kill_tree(p)  # Stop now: the rounds in progress stop too
+                    procs.stop()  # Stop now: the rounds in progress stop too
                     break
                 block = danus_block(s)
                 now = time.time()
@@ -3729,8 +3763,7 @@ class DanusRun:
                         self.write(status="finishing", finishing_since=s.get("active_seconds", 0))
                         say(f"{time.strftime('%H:%M:%S')}  Time is up: each agent finishes the round it is in.")
                     else:
-                        for p in list(procs):
-                            kill_tree(p)
+                        procs.stop()
                 agents = list((self.read().get("agents") or {}).values())
                 failures = failures + 1 if agents and len(agents) == s["workers"] and all(a.get("state") == "error" for a in agents) else 0
                 if failures >= 3:
@@ -3738,8 +3771,7 @@ class DanusRun:
                 if not self.keep_lease(api, s, prover_progress(s)):
                     reason, final_status = "a cancellation on the platform", "cancelled"
                     state["stop"] = reason
-                    for p in list(procs):
-                        kill_tree(p)
+                    procs.stop()
                     break
             if state["stop"] and final_status != "cancelled":
                 reason = state["stop"]
@@ -3750,10 +3782,11 @@ class DanusRun:
         finally:
             state["stop"] = state["stop"] or reason
             self.write(status="stopping")
-            for p in list(procs):
-                kill_tree(p)
+            procs.stop()
             for t in threads:
                 t.join(30)
+            for rid in list(open_rounds.values()):  # an agent that has not answered in that time
+                self.close_round(api, rid, {"seconds": 0, "summary": STOPPED_ROUND})
             try:
                 if final_status != "cancelled" and self.read().get("lease"):
                     self.keep_lease(api, self.read(), prover_progress({**self.read(), "status": final_status, "stop_reason": reason}))
@@ -3767,10 +3800,17 @@ class DanusRun:
                 pass
 
     def safe_round_end(self, api, r, error):
-        try:
-            api.post(f"/api/prover/rounds/{r['id']}/finish", {"error": error[:900] or "failed"})
-        except ApiError:
-            pass
+        self.close_round(api, r["id"], {"error": error[:900] or "failed"})
+
+    def close_round(self, api, rid, body):
+        """End a round on the platform. A moment without network is tried again: a round left open holds the next lead back."""
+        for wait in (1, 3, None):
+            try:
+                return api.post(f"/api/prover/rounds/{rid}/finish", body)
+            except ApiError as e:
+                if wait is None or not (e.status == 0 or e.status >= 500):
+                    return None
+                time.sleep(wait)
 
     def execute(self, api):
         if self.read().get("prover") == "native":
@@ -3832,6 +3872,7 @@ def danus_question(s):
     return s.get("question_id") or (s.get("source_id") if s.get("source_type") == "question" else None)
 
 
+STOPPED_ROUND = "Stopped before its end, as asked; its facts and notes are kept."
 MAX_RUN_QUESTIONS = 20  # as ProverController::MAX_QUESTIONS
 
 
@@ -4537,11 +4578,12 @@ class ProverToolbox:
         it until it resets, and so do the session and weekly caps of the Limits page (verifier_block). A fact checked by the agents'
         own AI is not independent: the platform reads it from the verifier's model, and an independent review is still due."""
         other, own = self.opts.verifier, self.opts.provider
+        group = ai_options(procs=getattr(self.opts, "procs", None))
         if other != own:
             held = verifier_block(other, own)
             if not held:
                 try:
-                    return run_ai(other, prompt, schema, folder, model, web, timeout)
+                    return run_ai(other, prompt, schema, folder, model, web, timeout, **group)
                 except LimitReached as e:
                     hold_limit(e, other)
                     held = (str(e), e.until)
@@ -4551,7 +4593,7 @@ class ProverToolbox:
                 if say_step:
                     say_step(f"{TOOL_NAMES.get(other, other)} cannot check proofs now ({held[0].rstrip('.')}): {TOOL_NAMES.get(own, own)} checks them meanwhile, "
                              "in a fresh session. These checks are not independent: the platform still asks for an independent review.")
-        return run_ai(own, prompt, schema, folder, model if other == own else verifier_model_for(own), web, timeout)
+        return run_ai(own, prompt, schema, folder, model if other == own else verifier_model_for(own), web, timeout, **group)
 
     def verify(self, statement, proof, deps, glossary):
         """A fresh verifier session, in its own folder, with only the claim and the facts it cites."""
@@ -4956,7 +4998,7 @@ def prover_round(api, campaign, round_, opts):
                                                            "related_strategies": campaign.get("related_strategies") or []},
                                                           ensure_ascii=False, indent=1), encoding="utf-8")
             prompt = f"{SAFETY}\n\n" + PROVER_LEAD.format(lanes=max(1, opts.workers * 2), rules=PROVER_RULES, strategy=PROVER_STRATEGY) + "\n\nRead lead.json in the current folder to begin."
-            answer, model, seconds = run_ai(opts.provider, prompt, PROVER_SCHEMAS["lead"], workdir, model, True, opts.round_seconds, **({"effort": effort} if effort else {}))
+            answer, model, seconds = run_ai(opts.provider, prompt, PROVER_SCHEMAS["lead"], workdir, model, True, opts.round_seconds, **ai_options(effort, getattr(opts, "procs", None)))
             box.saw("cited", box.named(answer.get("summary"), answer.get("elaboration"), answer.get("guidance"), json.dumps(answer.get("lanes") or [], ensure_ascii=False)))
             box.flush(force=True)
             api.post(f"/api/prover/rounds/{round_['id']}/lead", {**answer, "instructions": [i for i in answer.get("instructions") or [] if str(i.get("response") or "").strip()],
@@ -7835,7 +7877,7 @@ document.addEventListener('click',ev=>{pressing=false;const b=ev.target.closest(
   view=next;history.replaceState(null,'','#'+view);msg='';draft={...S.limits};MD=null;MO={};BD=null;render();
   window.scrollTo(0,0);
   const title=document.querySelector('main h1');if(title){title.tabIndex=-1;title.focus({preventScroll:true})}
-  return}if(b.dataset.pswitch){const q=S.projects.find(p=>p.id===+b.dataset.pswitch);return call('/api/project/pause',{project_id:q.id,paused:!q.paused})}if(b.dataset.tool)return call('/api/tool/'+b.dataset.tool,{tool:b.dataset.n});if(b.dataset.use)return call('/api/limits',{}).then(()=>call('/api/start',{provider:b.dataset.use}));const x=b.dataset.a;if(x==='prover-send')return submitChat();if(x==='prover-retry')return requestLead({retry:true});if(x==='prover-reload'){PC.error='';return render()}if(x==='start')call('/api/start',{provider:S.provider});if(x==='stop'){S.stopping=true;render();call('/api/stop')}if(x==='disconnect'&&confirm('Disconnect this computer?'))call('/api/disconnect');if(x==='connect'&&!connecting){CF={url:document.getElementById('url').value,key:document.getElementById('key').value};connecting=true;connectErr='';render();call('/api/connect',CF).then(()=>{connecting=false;if(msg){connectErr=msg;msg=''}else{CF={};connectErr=''}render();document.getElementById('cerr')?.scrollIntoView({block:'center'})})}if(x==='save')saveAll();if(x==='discard'){draft={...S.limits};MD=null;MO={};render()}if(x==='updatecheck'){checking=true;render();call('/api/update/check').finally(()=>{checking=false;render()})}if(x==='updateapply'&&confirm('Install version '+S.update.latest+' now?\n\n'+updateEffect(S.update)+(S.update.mode==='engine'?' Your settings, accounts and projects are kept.':''))){updating=true;render();call('/api/update/apply').finally(()=>{if(msg){updating=false;render()}else setTimeout(()=>{updating=false;load()},6000)})}if(x==='updateauto')call('/api/update/auto',{on:!S.update.auto});if(x==='backupnow')call('/api/backup/run');if(x==='backupopen')call('/api/backup/open');if(x==='backupsave'){if(!document.querySelector('[data-b=keep]').reportValidity())return;document.activeElement?.blur();call('/api/backup/settings',BD).then(()=>{if(!msg){BD=null;render()}})}if(x==='debugtoggle'){const on=!S.debug?.on;if(on&&!confirm('Record everything for an audit?\n\n'+DEBUG_TEXT))return;call('/api/debug',{on})}if(x==='debugsend')call('/api/debug',{send:true});if(x==='apikeysave'){const i=document.getElementById('akey'),v=i?.value||'';if(i)i.value='';call('/api/claude-api-key',{key:v}).then(()=>{AKE=msg;msg='';if(!AKE)AKR=0;render();document.getElementById('akerr')?.scrollIntoView({block:'center'})})}if(x==='apikeyreplace'){AKR=1;AKE='';render()}if(x==='apikeycancel'){AKR=0;AKE='';render()}if(x==='apikeyremove'&&confirm('Remove the Claude API key from this computer? Claude then works only with your subscription, unless a key is set in this program\'s environment. Your choice of billing is kept.'))call('/api/claude-api-key',{remove:true});if(x==='apicapsave'){const c=document.getElementById('acap');call('/api/limits',{claude_api_cap_usd:c?+c.value:0}).then(()=>{if(!msg)draft={...S.limits}})}if(x==='danusstop'&&confirm('Stop the proof search now? Its facts so far are kept.'))call('/api/danus/stop');if(x==='match-limits'&&R){
+  return}if(b.dataset.pswitch){const q=S.projects.find(p=>p.id===+b.dataset.pswitch);return call('/api/project/pause',{project_id:q.id,paused:!q.paused})}if(b.dataset.tool)return call('/api/tool/'+b.dataset.tool,{tool:b.dataset.n});if(b.dataset.use)return call('/api/limits',{}).then(()=>call('/api/start',{provider:b.dataset.use}));const x=b.dataset.a;if(x==='prover-send')return submitChat();if(x==='prover-retry')return requestLead({retry:true});if(x==='prover-reload'){PC.error='';return render()}if(x==='start')call('/api/start',{provider:S.provider});if(x==='stop'){S.stopping=true;render();call('/api/stop')}if(x==='disconnect'&&confirm('Disconnect this computer?'))call('/api/disconnect');if(x==='connect'&&!connecting){CF={url:document.getElementById('url').value,key:document.getElementById('key').value};connecting=true;connectErr='';render();call('/api/connect',CF).then(()=>{connecting=false;if(msg){connectErr=msg;msg=''}else{CF={};connectErr=''}render();document.getElementById('cerr')?.scrollIntoView({block:'center'})})}if(x==='save')saveAll();if(x==='discard'){draft={...S.limits};MD=null;MO={};render()}if(x==='updatecheck'){checking=true;render();call('/api/update/check').finally(()=>{checking=false;render()})}if(x==='updateapply'&&confirm('Install version '+S.update.latest+' now?\n\n'+updateEffect(S.update)+(S.update.mode==='engine'?' Your settings, accounts and projects are kept.':''))){updating=true;render();call('/api/update/apply').finally(()=>{if(msg){updating=false;render()}else setTimeout(()=>{updating=false;load()},6000)})}if(x==='updateauto')call('/api/update/auto',{on:!S.update.auto});if(x==='backupnow')call('/api/backup/run');if(x==='backupopen')call('/api/backup/open');if(x==='backupsave'){if(!document.querySelector('[data-b=keep]').reportValidity())return;document.activeElement?.blur();call('/api/backup/settings',BD).then(()=>{if(!msg){BD=null;render()}})}if(x==='debugtoggle'){const on=!S.debug?.on;if(on&&!confirm('Record everything for an audit?\n\n'+DEBUG_TEXT))return;call('/api/debug',{on})}if(x==='debugsend')call('/api/debug',{send:true});if(x==='apikeysave'){const i=document.getElementById('akey'),v=i?.value||'';if(i)i.value='';call('/api/claude-api-key',{key:v}).then(()=>{AKE=msg;msg='';if(!AKE)AKR=0;render();document.getElementById('akerr')?.scrollIntoView({block:'center'})})}if(x==='apikeyreplace'){AKR=1;AKE='';render()}if(x==='apikeycancel'){AKR=0;AKE='';render()}if(x==='apikeyremove'&&confirm('Remove the Claude API key from this computer? Claude then works only with your subscription, unless a key is set in this program\'s environment. Your choice of billing is kept.'))call('/api/claude-api-key',{remove:true});if(x==='apicapsave'){const c=document.getElementById('acap');call('/api/limits',{claude_api_cap_usd:c?+c.value:0}).then(()=>{if(!msg)draft={...S.limits}})}if(x==='danusstop'&&confirm('Stop the proof search now? Every AI working on it stops at once, even in the middle of a proof or a plan: what it had not saved yet is lost. The facts and notes so far are kept, and a new search on the same goal continues from them.'))call('/api/danus/stop');if(x==='match-limits'&&R){
     matchRunLimits();render();
     const summary=document.getElementById('runsum');summary.tabIndex=-1;summary.focus({preventScroll:true});return
   }

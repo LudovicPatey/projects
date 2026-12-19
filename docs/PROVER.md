@@ -222,6 +222,10 @@ platform's view of the run are the same:
   waits until the date given (`danus_block`), or stops as set, and Claude's other models keep working; no call is spent on a held model.
 - **Stop now** records the rounds it interrupts as stopped, not failed. So does the AI's usage limit: a round it cuts is finished
   with "Stopped at a usage limit" and keeps the facts and notes it added.
+- **Stop now** ends every AI of the run at once (client 1.26.44, `AiGroup`): the agents, the lead and the checks of proofs; none starts
+  afterwards. Each round is then ended on the platform, also when its agent does not answer, and again after a moment without network.
+  Before, the lead's AI was not reached: the client gave up after 30 seconds and the lead's round stayed open, so that the next search
+  on the goal got no lead for up to 90 minutes. A client that is killed still leaves its round open for that long.
 - The verifier is the other company's AI when both are signed in. When it is held (its own limit, or the session and weekly caps
   of the Limits page: `verifier_block`), the agents' own AI checks the proof in a fresh session with its verifier model, as Danus
   did, and the run says so once a round. Such a check is not independent: the platform reads that from the verifier's model and

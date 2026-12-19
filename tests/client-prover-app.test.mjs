@@ -27,6 +27,11 @@ a = sys.argv[1:]
 prompt = sys.stdin.read() if "-p" in a else ""
 def out(structured=None, result=""):
     print(json.dumps({"is_error": False, "result": result, "structured_output": structured, "modelUsage": {"claude-opus-5-5": {"inputTokens": 5, "outputTokens": 5}}}))
+def hang(name):
+    if os.path.exists(os.environ["HOME"] + "/" + name):
+        open(os.environ["HOME"] + "/" + name + ".tmp", "w").write(str(os.getpid()))
+        os.replace(os.environ["HOME"] + "/" + name + ".tmp", os.environ["HOME"] + "/" + name + ".pid")
+        time.sleep(120)
 if "--mcp-config" in a:
     with open(os.environ["HOME"] + "/worker_lanes", "a") as f:
         f.write(("lane" if "Build one." in prompt + (open("PROBLEM.md").read() if os.path.exists("PROBLEM.md") else "") else "none") + "\\n")
@@ -51,10 +56,12 @@ if "--mcp-config" in a:
         print(json.dumps({"is_error": True, "result": "You've hit your 5-hour limit · resets 11pm"})); sys.exit(1)
     out(result="Found a lemma.")
 elif "lanes" in prompt:
+    hang("hanglead")
     if os.path.exists(os.environ["HOME"] + "/slowlead"):
         time.sleep(3)
     out({"summary": "Start.", "elaboration": "Nothing yet.", "guidance": "Try ultrafilters.", "lanes": [{"title": "Ultrafilters", "task": "Build one."}], "routes": [], "stop": False})
 elif "claim.json" in prompt:
+    hang("hangcheck")
     out({"verdict": "correct", "report": "Checked.", "repair_hints": ""})
 else:
     out({"ok": "ok"})
@@ -133,6 +140,77 @@ test('Stop now stops the round in progress too', async () => {
   assert.ok(Object.values(s.agents || {}).every((a) => a.state !== 'error'), 'no agent in error');
   const c = (await app.call(key, 'GET', `/api/prover/campaigns/${s.campaign_id}`)).data;
   assert.ok(!(c.recent_rounds || []).some((x) => x.status === 'failed'), `no round recorded as failed: ${JSON.stringify(c.recent_rounds)}`);
+});
+
+// Regression (live, 19 December 2026): only the agents' sessions were known to Stop now. Stopped during the lead's round, the lead's AI
+// kept working, the run ended after 30 seconds without it, and round 253 stayed "running" on the platform for 90 minutes, during which
+// a new search got no lead. The AI that checks a proof was left working in the same way.
+for (const [what, flag] of [['the lead', 'hanglead'], ['the check of a proof', 'hangcheck']]) {
+  test(`Stop now also stops ${what}, and leaves no round open on the platform`, async () => {
+    const p2 = (await app.call(ann, 'POST', '/api/projects', { title: `Stop ${what}`, question_html: '<p>Q</p>' })).data.id;
+    await app.call(key, 'POST', `/api/projects/${p2}/facts/batch`, { format: 'native', ai_model: 'gpt-5.6-sol', facts: [
+      { ref: 'checked', title: 'checked', kind: 'lemma', labels: ['conclusion'], method: 'deduced', statement_text: 'The checked lemma holds.', proof_text: 'Proof.' }] });
+    const made = (await app.call(ann, 'GET', `/api/projects/${p2}/facts`)).data;
+    await app.call(ann, 'POST', `/api/facts/${(made.facts || made.items || made)[0].id}/reviews`, { verdict: 'correct' });
+    fs.writeFileSync(path.join(tmp, flag), '');
+    const p = spawn(process.env.PYTHON || 'python3', ['-c', `${LOAD}oq.DanusRun().start(json.loads(${JSON.stringify(JSON.stringify({ ...RUN, project_id: p2, minutes: 60, accept: true }))}), background=False)
+# Looked at while the client is still open, as the app is after Stop now: at its exit, it ends every AI it knows.
+def alive():
+    try: os.kill(int(open(os.path.join(os.environ["HOME"], "${flag}.pid")).read()), 0); return True
+    except OSError: return False
+end = time.time() + 3
+while alive() and time.time() < end: time.sleep(0.05)
+print(json.dumps({**oq.DanusRun().public(), "ai_alive": alive()}))`, CLIENT], { env: env() });
+    let out = ''; p.stdout.on('data', (d) => { out += d; });
+    const ended = new Promise((r) => p.on('exit', r));
+    try {
+      const pidFile = path.join(tmp, `${flag}.pid`);
+      const until = Date.now() + 60000; while (!fs.existsSync(pidFile) && Date.now() < until) await new Promise((r) => setTimeout(r, 100));
+      assert.ok(fs.existsSync(pidFile), `${what} started`);
+      const began = Date.now();
+      assert.equal(python('print(oq.DanusRun().request_stop())').stdout.trim(), 'True');
+      await ended;
+      assert.ok(Date.now() - began < 20000, 'it does not wait for the AI');
+      const s = JSON.parse(out.trim().split('\n').pop());
+      assert.equal(s.ai_alive, false, 'its AI was stopped');
+      assert.equal(s.status, 'stopped');
+      assert.ok(!s.activity.some((x) => x.kind === 'error'), JSON.stringify(s.activity));
+      const rounds = (await app.call(key, 'GET', `/api/prover/campaigns/${s.campaign_id}`)).data.recent_rounds;
+      assert.ok(rounds.length >= 1);
+      assert.ok(rounds.every((x) => x.status === 'done'), `every round is over, and none failed: ${JSON.stringify(rounds)}`);
+    } finally { p.kill(); fs.rmSync(path.join(tmp, flag), { force: true }); }
+  });
+}
+
+// An AI started at the moment of the stop, after the others were ended, does not survive it. And the end of a round is told again when
+// the network fails for a moment, but not when the platform refuses it.
+test('an AI started during a stop does not run, and the end of a round survives a moment without network', () => {
+  const r = python(`import subprocess, threading
+oq.time.sleep = lambda n: None
+g = oq.AiGroup(); g.stop()
+p = subprocess.Popen(["sleep", "60"], start_new_session=True)
+g.add(p)
+late = p.wait(timeout=10)
+refused = ""
+try:
+    oq.run_tree(["sleep", "60"], procs=g)
+except RuntimeError as e:
+    refused = str(e)
+tries = []
+class Api:
+    def __init__(self, *status): self.status = list(status)
+    def post(self, path, body):
+        tries.append(path)
+        if self.status:
+            raise oq.ApiError(self.status.pop(0), "no")
+        return {"ok": True}
+run = oq.DanusRun()
+got = [run.close_round(Api(0, 500), 7, {}), len(tries), run.close_round(Api(409), 7, {}), len(tries), run.close_round(Api(500, 500, 500), 7, {}), len(tries)]
+print(json.dumps([late, refused, got]))`);
+  assert.equal(r.status, 0, r.stderr);
+  const [late, refused, got] = JSON.parse(r.stdout.trim().split('\n').pop());
+  assert.ok(late < 0, 'killed'); assert.match(refused, /was stopped/);
+  assert.deepEqual(got, [{ ok: true }, 3, null, 4, null, 7]);
 });
 
 // Regression (8 December 2026): a round cut by Claude's usage limit, after it had added facts, was recorded as failed (rounds 29 and 30
