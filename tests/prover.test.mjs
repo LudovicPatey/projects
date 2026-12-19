@@ -172,12 +172,13 @@ test('a route that develops a team strategy shows on both strategies, which the 
   assert.deepEqual(by(other).followed_by, []);
   assert.equal(by(mine).current_revision, 1, 'the team\'s strategy is not changed');
 
-  // The next answer drops the route (a lead session answers several times in its round): only the prover's strategy changes.
+  // The next answer leaves the route out (a lead session answers several times in its round): its open form goes, since this client
+  // sends no ids, its parked one stays on the board, and only the prover's strategy changes.
   const again = await app.call(key, 'POST', `/api/prover/rounds/${round.id}/lead`, { summary: 'Open.', guidance: 'Go.', lanes: [{ title: 'A', task: 'T.' }], routes: [route('Own', 'primary', null)] });
   assert.equal(again.status, 200, JSON.stringify(again.data));
   q = (await app.call(ann, 'GET', `/api/questions/${q3}`)).data;
-  assert.deepEqual(by(mine).followed_by, []); assert.equal(by(mine).current_revision, 1);
-  assert.deepEqual(by(ans.data.strategy_id).follows, []);
+  assert.deepEqual(by(mine).followed_by.map((f) => f.route), ['parked']); assert.equal(by(mine).current_revision, 1);
+  assert.deepEqual(by(ans.data.strategy_id).follows.map((f) => f.route), ['parked']);
   assert.deepEqual(by(ans.data.strategy_id).revisions.at(-1).follows.map((f) => f.id), [mine], 'the history keeps what an earlier version followed');
 });
 

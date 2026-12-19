@@ -261,3 +261,76 @@ export function runRows(rows, { phase = 'all', query = '' } = {}) {
     .sort(([a, i], [b, j]) => (runPhase(a) === runPhase(b) ? (runPhase(a) === 'ended' ? runTime(b) - runTime(a) : i - j) : runPhase(a) === 'now' ? -1 : 1))
     .map(([w]) => w);
 }
+
+/** The routes of a proof search: those it works on or may try, and the closed ones, each with why (RouteBoard.php decides it). */
+export function splitRoutes(routes) {
+  const closed = (r) => r.status === 'parked' || r.status === 'dead';
+  const name = (id) => (routes || []).find((r) => r.id === id)?.name;
+  return {
+    open: (routes || []).filter((r) => !closed(r)),
+    closed: (routes || []).filter(closed).map((r) => ({ ...r, facts: r.closed_by || [], takenOver: r.merged_into ? name(r.merged_into) || `route ${r.merged_into}` : null,
+      retry: !(r.status === 'dead' && (r.closed_by?.length || r.merged_into)) })),
+  };
+}
+
+/** Who tried a route: "led by A, worked on by B, C", or '' when it was not recorded. */
+export const routeModels = (r) => [r.leads?.length && `Led by ${r.leads.join(', ')}`, r.workers?.length && `worked on by ${r.workers.join(', ')}`].filter(Boolean).join('; ');
+
+/** What a route is called, its tone, and what that means for the search. Colors are those of its share in the bar. */
+export const ROUTE_STATE = {
+  primary: { label: 'Main route', tone: 'good', color: '#0d9488', hint: 'The search puts most of its work here.' },
+  secondary: { label: 'Second route', tone: 'info', color: '#4f46e5', hint: 'Worked on beside the main route.' },
+  untried: { label: 'Not tried yet', tone: 'neutral', color: '#98a2b3', hint: 'An idea that waits for a first attempt.' },
+  parked: { label: 'Set aside', tone: 'warn', color: '#d97706', hint: 'No checked fact rules it out: the search reviews it when another AI model takes over.' },
+  dead: { label: 'Dead', tone: 'bad', color: '#b42318', hint: 'A checked fact rules it out, or another route took it over.' },
+};
+export const ROUTE_PROGRESS = { substantial: 'Good progress', modest: 'Some progress', none: 'No progress' };
+
+/** A closed route is dead only when something rules it out. */
+export const closedState = (r) => (r.retry ? 'parked' : 'dead');
+
+/**
+ * The plan of a proof search as one structure: open routes, the main one first, each with the lanes that work on it; the closed ones;
+ * and the lanes of no open route. A lane that serves several routes has its task under the first only.
+ */
+export function planModel(plan) {
+  const g = plan?.guidance || {};
+  const lanes = (g.lanes || []).map((l, i) => ({ ...l, i, running: (plan.running || []).filter((r) => r.lane === i) }));
+  const { open, closed } = splitRoutes(g.routes);
+  const order = ['primary', 'secondary', 'untried'];
+  const rank = (r) => (order.indexOf(r.status) + 4) % 4;
+  const told = new Set();
+  const routes = [...open].sort((a, b) => rank(a) - rank(b)).map((r) => ({ ...r, lanes: [...new Set(r.lanes || [])].filter((i) => lanes[i]).map((i) => {
+    const first = !told.has(i); told.add(i);
+    return { ...lanes[i], first };
+  }) }));
+  const counts = {};
+  for (const s of [...routes.map((r) => r.status), ...closed.map(closedState)]) counts[s] = (counts[s] || 0) + 1;
+  return { routes, closed, counts, otherLanes: lanes.filter((l) => !told.has(l.i)).map((l) => ({ ...l, first: true })), working: lanes.reduce((n, l) => n + l.running.length, 0) };
+}
+
+/**
+ * A text of the plan in parts: { text }, { bold } or { fact, title }. The AI names facts by their number, which says nothing to a
+ * reader: a number that is a fact of the project becomes its link. Never inside a formula, and a number that may be a year only
+ * after the word "fact".
+ */
+export function planParts(text, facts = {}) {
+  const out = [];
+  const push = (k, v) => { if (k === 'text' && out.at(-1)?.text !== undefined) out.at(-1).text += v; else out.push({ [k]: v }); };
+  const FORMULA = /(\$\$[\s\S]+?\$\$|\$(?:\\.|[^$\\])+\$|\\\([\s\S]+?\\\)|\\\[[\s\S]+?\\\]|\*\*[^*\n]+\*\*)/;
+  String(text || '').split(FORMULA).forEach((part, k) => {
+    if (!part) return;
+    if (k % 2) { if (part.startsWith('**')) push('bold', part.slice(2, -2)); else push('text', part); return; }
+    let at = 0;
+    for (const m of part.matchAll(/(?<![\w.#/-])\d+(?![\w%/-]|\.\d)/g)) {
+      const n = +m[0];
+      const named = /\bfacts?\s+(?:\d+(?:\(\w+\))?(?:,\s*|\s+and\s+|,\s+and\s+))*$/i.test(part.slice(0, m.index));
+      if (!Object.hasOwn(facts, n) || (!named && (n < 100 || (n >= 1900 && n <= 2099)))) continue;
+      if (m.index > at) push('text', part.slice(at, m.index));
+      out.push({ fact: n, title: facts[n] });
+      at = m.index + m[0].length;
+    }
+    if (at < part.length) push('text', part.slice(at));
+  });
+  return out;
+}

@@ -8,6 +8,7 @@ import { STATUS } from '../factgraph.js';
 import { FACT_GROUPS, ORIGINS, factLinkCounts, factLinkRows, isFound } from '../question-facts.js';
 import { ANSWER_KIND, ANSWER_STATE, FACT_SUPPORT, PRIORITY, QUESTION_STATUS, RUN_PHASES, STRATEGY_ORIGINS, STRATEGY_STATUS, aiWorkRows, answerActions, buildTree, isAiStrategy, isClosed, progress, runCounts, runRows, sortStrategies, strategyCounts, strategyRows, unreadOf, validParents, visibleRows } from '../questions-model.js';
 import { RunProgress } from '../run-progress.js';
+import { PlanView } from '../plan-view.js';
 
 const LINK_ICONS = { fact: 'graph', document: 'files', bib: 'book' };
 const LINK_GROUPS = { fact: 'Facts', document: 'Files', bib: 'References' };
@@ -122,7 +123,7 @@ const ProofRuns = {
 };
 
 const ProjectProofSearches = {
-  components: { ProofRuns },
+  components: { ProofRuns, PlanView },
   props: { pid: Number },
   data() { return { result: null, error: false, strategyLimit: 5 }; },
   computed: {
@@ -152,23 +153,7 @@ const ProjectProofSearches = {
         <summary class="q-s-head"><icon name="route" :size="15"/><b>Native prover · Campaign #{{ c.id }}</b>
           <small :title="fullDate(c.guidance?.at || c.created_at)">{{ c.guidance ? 'Updated' : 'Started' }} {{ timeAgo(c.guidance?.at || c.created_at) }}</small><span class="q-chev" aria-hidden="true">›</span></summary>
         <div class="q-s-body">
-          <p class="muted small">Started by {{ c.created_by || 'a project member' }} · {{ c.rounds }} {{ c.rounds === 1 ? 'round' : 'rounds' }} · {{ c.facts }} {{ c.facts === 1 ? 'fact' : 'facts' }}</p>
-          <p v-if="c.goal" class="q-plan-text"><math-text :text="c.goal"/></p>
-          <template v-if="c.guidance">
-            <h3>State of the search</h3>
-            <p v-if="c.guidance.summary" class="q-plan-text"><math-text :text="c.guidance.summary"/></p>
-            <p v-if="c.guidance.elaboration" class="q-plan-text"><math-text :text="c.guidance.elaboration"/></p>
-            <template v-if="c.guidance.routes?.length"><h3>Routes</h3>
-              <ul><li v-for="(r, i) in c.guidance.routes" :key="i"><b><math-text :text="r.name"/></b> <span class="muted">({{ r.status }}, {{ r.progress }} progress)</span>
-                <div v-if="r.mechanism" class="q-plan-text"><math-text :text="r.mechanism"/></div>
-                <div v-if="r.frontier" class="q-plan-text">Next step · <math-text :text="r.frontier"/></div>
-                <div v-if="r.obstruction" class="q-plan-text">Obstruction · <math-text :text="r.obstruction"/></div>
-              </li></ul></template>
-            <template v-if="c.guidance.guidance"><h3>Guidance</h3><p class="q-plan-text"><math-text :text="c.guidance.guidance"/></p></template>
-            <template v-if="c.guidance.lanes?.length"><h3>Lanes</h3>
-              <ul><li v-for="(l, i) in c.guidance.lanes" :key="i"><b><math-text :text="l.title"/></b><div class="q-plan-text"><math-text :text="l.task"/></div></li></ul></template>
-          </template>
-          <p v-else class="muted small">The lead has yet to publish a plan.</p>
+          <plan-view :plan="c"/>
         </div>
       </details>
       <button v-if="campaigns.length > strategyLimit" class="btn xs" @click="strategyLimit += 10">Show more strategies</button>
@@ -177,7 +162,7 @@ const ProjectProofSearches = {
 };
 
 export const QuestionsView = {
-  components: { StateTag, LinkChips, QuestionFacts, ProofRuns, ProjectProofSearches },
+  components: { StateTag, LinkChips, QuestionFacts, ProofRuns, ProjectProofSearches, PlanView },
   props: { pid: Number, id: Number, query: Object },
   data() {
     return {
@@ -367,13 +352,14 @@ export const QuestionsView = {
               <button v-if="canDeleteStrategy" class="icon-btn" title="Delete this strategy" aria-label="Delete this strategy" @click="removeStrategy(s)"><icon name="trash" :size="16"/></button>
             </div>
             <div v-if="shownRevision" class="q-old"><span>Viewing version {{ shownRevision.revision_no }}: <b><math-text :text="shownRevision.title"/></b> ({{ sStatus[shownRevision.status]?.label }})</span><button class="link-btn" @click="viewedRevision = null">Back to current</button></div>
-            <p v-if="(shownRevision || s).follows?.length" class="q-follow"><icon name="route" :size="14"/><span>{{ shownRevision ? 'This version followed' : 'Follows' }} the team's {{ (shownRevision || s).follows.length === 1 ? 'strategy' : 'strategies' }}
+            <p v-if="(shownRevision || !s.plan) && (shownRevision || s).follows?.length" class="q-follow"><icon name="route" :size="14"/><span>{{ shownRevision ? 'This version followed' : 'Follows' }} the team's {{ (shownRevision || s).follows.length === 1 ? 'strategy' : 'strategies' }}
               <template v-for="(f, i) in (shownRevision || s).follows" :key="f.id">{{ i ? (i === (shownRevision || s).follows.length - 1 ? ' and ' : ', ') : '' }}“<a :href="strategyHref({id: f.id})"><math-text :text="f.title"/></a>”<template v-if="f.route"> ({{ routeLabel(f.route) }})</template></template>.
               The prover reads {{ (shownRevision || s).follows.length === 1 ? 'that strategy' : 'those strategies' }} and never changes them.</span></p>
             <p v-if="s.followed_by?.length && !shownRevision" class="q-follow"><icon name="bot" :size="14"/><span>Followed by
               <template v-for="(f, i) in s.followed_by" :key="f.id">{{ i ? (i === s.followed_by.length - 1 ? ' and ' : ', ') : '' }}“<a :href="strategyHref({id: f.id})"><math-text :text="f.title"/></a>” <span class="muted">({{ f.route ? routeLabel(f.route) + ', ' : '' }}updated {{ timeAgo(f.updated_at) }})</span></template>.
               Its progress is written there; this strategy stays as its authors wrote it.</span></p>
-            <rich-content v-if="(shownRevision || s).body_html" class="q-statement" :html="(shownRevision || s).body_html"/>
+            <plan-view v-if="s.plan && !shownRevision" :key="s.id" :plan="s.plan" :strategies="strategies"/>
+            <rich-content v-else-if="(shownRevision || s).body_html" class="q-statement" :html="(shownRevision || s).body_html"/>
             <p v-else class="muted small">This strategy has no description.</p>
             <link-chips :links="s.links" @remove="removeLink"/>
             <button class="link-btn" @click="openLink(s.id)"><icon name="link" :size="13"/> Link a fact, file or reference</button>

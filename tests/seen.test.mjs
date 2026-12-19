@@ -141,6 +141,11 @@ test('Mail says who opened the conversation after one\'s message; marking it unr
   assert.ok(d.seen[0].seen_at >= d.messages[0].created_at);
   await app.call(bob, 'PATCH', `/api/conversations/${c}/flags`, { unread: true });
   assert.deepEqual((await app.call(ann, 'GET', `/api/conversations/${c}`)).data.seen.map((x) => x.user_id), [bob.id], 'still seen');
-  await app.call(key, 'GET', `/api/conversations/${c}`);
-  assert.ok(!(await app.call(bob, 'GET', `/api/conversations/${c}`)).data.seen.some((x) => x.user_id === ann.id && x.seen_at > d.seen[0].seen_at), 'an AI client reading for Ann does not make it seen');
+  // Ann's own time before and after: compared with Bob's, this failed whenever a second passed between their two readings.
+  const annSeen = async () => (await app.call(bob, 'GET', `/api/conversations/${c}`)).data.seen.find((x) => x.user_id === ann.id)?.seen_at;
+  const before = await annSeen();
+  assert.ok(before, 'Ann opened it herself');
+  await new Promise((r) => setTimeout(r, 1100));
+  assert.equal((await app.call(key, 'GET', `/api/conversations/${c}`)).status, 200);
+  assert.equal(await annSeen(), before, 'an AI client reading for Ann does not make it seen');
 });

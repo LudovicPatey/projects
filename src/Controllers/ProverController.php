@@ -11,6 +11,7 @@ use App\HttpError;
 use App\Provenance;
 use App\Request;
 use App\Response;
+use App\RouteBoard;
 use App\Sanitizer;
 
 /**
@@ -23,17 +24,15 @@ final class ProverController
     public const NOTE_KINDS = ['conclusion', 'example', 'counterexample', 'proof_attempt', 'plan', 'dead_end', 'direction', 'obstacle', 'verification'];
     public const LEAD_EVERY = 1800;       // seconds between lead rounds, in the periodic mode
     public const LEAD_MODES = ['periodic', 'continuous'];
+    /** The change notes of the strategy versions a lead writes: such a version is shown as its plan. */
+    public const PLAN_NOTES = ['First state of the search', 'New state of the search'];
     private const ROUND_LIMIT = 4 * 3600; // a round still running after this is abandoned
     // A lead runs at most an hour (a session) and usually minutes: one whose client died blocked every lead for 4 hours, and the
     // guidance went stale meanwhile (16 December 2026).
     public const MAX_QUESTIONS = 20; // the questions one proof search works on
     private const LEAD_LIMIT = 90 * 60;
     private const MAX_LANES = 8;
-    private const MAX_ROUTES = 16;
     public const AUDIT_EVERY = 4 * 3600;  // the lead's macro audit, recorded as a checkpoint (after Pharos)
-    public const ROUTE_STATUSES = ['primary', 'secondary', 'parked', 'dead', 'untried'];
-    public const ROUTE_PROGRESS = ['substantial', 'modest', 'none', 'untested'];
-    public const ROUTE_ORIGINS = ['expert', 'team', 'literature', 'lead'];
 
     // ----- campaigns -----
 
@@ -80,12 +79,48 @@ final class ProverController
     /** The Questions overview shows the saved guidance of campaigns with no question. The caller checked membership. */
     public static function projectCampaigns(int $pid): array
     {
-        return array_map(function (array $c) {
-            $stats = self::roundStats((int)$c['id']);
-            return ['id' => (int)$c['id'], 'goal' => $c['goal_text'], 'guidance' => self::guidance($c) ?: null,
-                'created_by' => $c['owner'], 'created_at' => $c['created_at'], 'rounds' => (int)$stats['rounds'], 'facts' => (int)$stats['facts']];
-        }, Db::all('SELECT c.*, u.name AS owner FROM prover_campaigns c LEFT JOIN users u ON u.id = c.created_by
+        return array_map([self::class, 'plan'], Db::all('SELECT c.*, u.name AS owner FROM prover_campaigns c LEFT JOIN users u ON u.id = c.created_by
                     WHERE c.project_id = ? AND c.question_id IS NULL ORDER BY c.updated_at DESC, c.id DESC LIMIT 50', [$pid]));
+    }
+
+    /**
+     * The plan of a campaign as a page shows it (plan-view.js): the guidance with its routes and lanes, the latest audit, the lanes an
+     * AI works on now, and the facts its texts name by number.
+     */
+    private static function plan(array $c): array
+    {
+        $g = self::guidance($c) ?: null;
+        $cp = self::checkpoint((int)$c['id']);
+        unset($cp['routes']); // an older copy of the board beside it
+        $stats = self::roundStats((int)$c['id']);
+        $running = Db::all("SELECT lane, ai_model, client_name, started_at FROM prover_rounds WHERE campaign_id = ? AND kind = 'worker' AND status = 'running' AND started_at >= ? ORDER BY id",
+            [$c['id'], gmdate('Y-m-d H:i:s', time() - 4 * 3600)]);
+        return ['id' => (int)$c['id'], 'status' => $c['status'], 'goal' => $c['goal_text'], 'guidance' => $g, 'checkpoint' => $cp,
+            'created_by' => $c['owner'], 'created_at' => $c['created_at'], 'rounds' => (int)$stats['rounds'], 'facts' => (int)$stats['facts'],
+            'running' => array_map(fn($x) => ['client_name' => AiTaskController::clientLabel($x['client_name'])] + self::ints($x, ['lane']), $running),
+            'named_facts' => (object)self::namedFacts((int)$c['project_id'], [$g, $cp])];
+    }
+
+    /** The plans of the campaigns that write these strategies. @param list<int> $sids @return array<int, array> by strategy */
+    public static function strategyPlans(array $sids): array
+    {
+        if (!$sids) return [];
+        [$in, $args] = Db::in($sids);
+        $out = [];
+        foreach (Db::all("SELECT c.*, u.name AS owner FROM prover_campaigns c LEFT JOIN users u ON u.id = c.created_by WHERE c.strategy_id IN $in ORDER BY c.id", $args) as $c) {
+            if ($c['guidance_json']) $out[(int)$c['strategy_id']] = self::plan($c);
+        }
+        return $out;
+    }
+
+    /** The project's facts whose numbers appear in these texts, at most 500: id => title. */
+    private static function namedFacts(int $pid, array $texts): array
+    {
+        preg_match_all('/(?<![\d.])\d{1,9}(?![\d])/', (string)json_encode($texts, JSON_UNESCAPED_UNICODE), $m);
+        $ids = array_slice(array_values(array_unique(array_map('intval', $m[0]))), 0, 2000);
+        [$in, $args] = Db::in($ids);
+        $rows = Db::all("SELECT id, title FROM facts WHERE project_id = ? AND id IN $in ORDER BY id DESC LIMIT 500", [$pid, ...$args]);
+        return array_column($rows, 'title', 'id');
     }
 
     public static function show(Request $r): never
@@ -262,7 +297,6 @@ final class ProverController
     {
         $x = self::round($r->int('id'), true);
         if ($x['kind'] !== 'lead') throw new HttpError(409, 'This is not a lead round.');
-        $c = Db::one('SELECT * FROM prover_campaigns WHERE id = ?', [$x['campaign_id']]);
         $text = fn($k, $n) => mb_substr(trim(is_scalar($r->input($k)) ? (string)$r->input($k) : ''), 0, $n);
         $lanes = [];
         foreach (array_slice((array)$r->input('lanes', []), 0, self::MAX_LANES) as $l) {
@@ -271,17 +305,19 @@ final class ProverController
             if ($t !== '' && $task !== '') $lanes[] = ['title' => $t, 'task' => $task];
         }
         if (!$lanes) throw new HttpError(422, 'Give at least one lane, with a title and a task.');
-        $routes = self::routes($r->input('routes'), count($lanes));
-        // Without a new board, the lead keeps the one it had: a route is never forgotten because an answer left it out.
-        if ($routes === null) $routes = self::guidance($c)['routes'] ?? [];
-        $g = ['summary' => $text('summary', 2000), 'elaboration' => $text('elaboration', 20000), 'guidance' => $text('guidance', 20000), 'lanes' => $lanes, 'routes' => $routes, 'model' => $x['ai_model'], 'at' => Db::now()];
         $model = $x['ai_model'];
-        $sid = $c['strategy_id'] ? (int)$c['strategy_id'] : null;
+        $sid = null; $parked = [];
         $cp = $r->input('checkpoint');
         if (is_array($cp) && ($cp['write'] ?? false) === true && trim((string)($cp['verdict'] ?? '')) === '') throw new HttpError(422, 'A checkpoint needs its verdict.');
         // The whole answer is recorded in one step, after it was checked: a refused instruction once left the strategy and the
         // checkpoint written, and the client's retry wrote a second checkpoint (16 December 2026).
-        [$checkpoint, $applied, $stop] = Db::tx(function () use ($r, $x, $c, $g, $routes, $lanes, $model, $cp, &$sid) {
+        [$checkpoint, $applied, $stop] = Db::tx(function () use ($r, $x, $text, $lanes, $model, $cp, &$sid, &$parked) {
+        // Read under the row's lock: of two answers sent together, the second would otherwise write over the routes of the first.
+        $c = Db::one('SELECT * FROM prover_campaigns WHERE id = ?' . (Db::isSqlite() ? '' : ' FOR UPDATE'), [$x['campaign_id']]);
+        $sid = $c['strategy_id'] ? (int)$c['strategy_id'] : null;
+        // A route is never forgotten because an answer left it out, and none is dead without a fact that says so.
+        [$routes, $parked] = self::routes($x, self::guidance($c), $r->input('routes'), count($lanes), mb_substr(trim($r->str('worker_model')), 0, 120) ?: null);
+        $g = ['summary' => $text('summary', 2000), 'elaboration' => $text('elaboration', 20000), 'guidance' => $text('guidance', 20000), 'lanes' => $lanes, 'routes' => $routes, 'model' => $x['ai_model'], 'at' => Db::now()];
         if ($c['question_id']) {
             // A route that develops a team strategy names it: only a live strategy of the question, never the prover's own.
             $team = array_column(self::teamStrategies($c), 'title', 'id');
@@ -289,8 +325,16 @@ final class ProverController
             unset($route);
             $g['routes'] = $routes;
             $follows = QuestionController::follows(array_map(fn($x) => ['id' => $x['strategy'], 'route' => $x['status']], array_filter($routes, fn($x) => ($x['strategy'] ?? null) !== null)), (int)$c['question_id'], (int)$sid);
-            $board = $routes ? "\n\n**Routes**\n\n" . implode("\n", array_map(fn($x) => "- **{$x['name']}** ({$x['status']}, progress: {$x['progress']}" . (($x['strategy'] ?? null) !== null ? ", from the team's strategy “{$team[$x['strategy']]}”" : '') . "): {$x['mechanism']}"
-                . ($x['frontier'] !== '' ? " Frontier: {$x['frontier']}" : '') . ($x['obstruction'] !== '' ? " Obstruction: {$x['obstruction']}" : ''), $routes)) : '';
+            $line = function (array $x) use ($team): string {
+                $why = RouteBoard::why($x);
+                $head = "- **{$x['name']}** ({$x['status']}" . ($why !== '' ? ", $why" : '') . ", progress: {$x['progress']}"
+                    . (($x['strategy'] ?? null) !== null ? ", from the team's strategy “{$team[$x['strategy']]}”" : '') . ')';
+                // A route a fact settled needs no more than its reason: the board keeps every one of them.
+                if (RouteBoard::settled($x)) return $head . ($x['obstruction'] !== '' ? ": {$x['obstruction']}" : '');
+                return "$head: {$x['mechanism']}" . ($x['frontier'] !== '' ? " Frontier: {$x['frontier']}" : '') . ($x['obstruction'] !== '' ? " Obstruction: {$x['obstruction']}" : '')
+                    . ($why !== '' && $x['workers'] ? ' Worked on by ' . implode(', ', $x['workers']) . '.' : '');
+            };
+            $board = $routes ? "\n\n**Routes**\n\n" . implode("\n", array_map($line, $routes)) : '';
             $cpIn = $r->input('checkpoint');
             $audit = is_array($cpIn) && ($cpIn['write'] ?? false) === true && trim((string)($cpIn['verdict'] ?? '')) !== ''
                 ? "\n\n**Audit of " . gmdate('Y-m-d H:i') . ' UTC**' . "\n\n" . mb_substr(trim((string)$cpIn['verdict']), 0, 4000) : '';
@@ -303,12 +347,12 @@ final class ProverController
                 if (!$s) {
                     $sid = Db::insert('proof_strategies', ['project_id' => $c['project_id'], 'question_id' => $c['question_id'], 'title' => 'Proof search with the native prover', 'status' => 'active',
                         'current_revision' => 1, 'created_by' => Auth::id(), 'created_at' => $now, 'updated_at' => $now]);
-                    QuestionController::revision($sid, 1, 'Proof search with the native prover', 'active', $html, 'First state of the search', $model, $stamp, $follows);
+                    QuestionController::revision($sid, 1, 'Proof search with the native prover', 'active', $html, self::PLAN_NOTES[0], $model, $stamp, $follows);
                     Activity::touch((int)$c['project_id'], 'strategy', $sid, 'created');
                 } elseif (($cur = Db::one('SELECT body_html, follows_json FROM strategy_revisions WHERE strategy_id = ? AND revision_no = ?', [$sid, $s['current_revision']]))
                           && ((string)$cur['body_html'] !== $html || $cur['follows_json'] !== ($follows ? json_encode($follows) : null))) {
                     $no = (int)$s['current_revision'] + 1;
-                    QuestionController::revision($sid, $no, $s['title'], $s['status'], $html, 'New state of the search', $model, $stamp, $follows);
+                    QuestionController::revision($sid, $no, $s['title'], $s['status'], $html, self::PLAN_NOTES[1], $model, $stamp, $follows);
                     Db::update('proof_strategies', ['current_revision' => $no, 'updated_at' => $now], 'id = :id', ['id' => $sid]);
                     Activity::touch((int)$c['project_id'], 'strategy', $sid, 'updated');
                 }
@@ -329,7 +373,7 @@ final class ProverController
         Db::update('prover_campaigns', ['guidance_json' => json_encode($g, JSON_UNESCAPED_UNICODE), 'strategy_id' => $sid, 'status' => $stop ? 'paused' : $c['status'], 'lead_at' => Db::now(), 'updated_at' => Db::now()], 'id = :id', ['id' => $c['id']]);
         return [$checkpoint, $applied, $stop];
         });
-        Response::json(['ok' => true, 'strategy_id' => $sid, 'paused' => $stop, 'checkpoint_id' => $checkpoint, 'instructions_applied' => $applied]);
+        Response::json(['ok' => true, 'strategy_id' => $sid, 'paused' => $stop, 'checkpoint_id' => $checkpoint, 'instructions_applied' => $applied, 'routes_parked' => $parked]);
     }
 
     /**
@@ -610,25 +654,20 @@ final class ProverController
     }
 
     /**
-     * The route board, after Pharos: every route ever considered, dead ones included, each with what the next piece must deliver.
-     * Null when none was sent. @return list<array>|null
+     * The board after a lead's answer: RouteBoard says what may be dead and what stays. The models that worked on a route are those of
+     * the rounds its lanes had since the plan that gave them; a round that failed did nothing on it.
+     * @return array{0: list<array>, 1: list<string>}
      */
-    private static function routes(mixed $raw, int $lanes): ?array
+    private static function routes(array $x, array $was, mixed $raw, int $lanes, ?string $worker): array
     {
-        if (!is_array($raw)) return null;
-        $out = [];
-        $text = fn($x, $k, $n) => mb_substr(trim(is_scalar($x[$k] ?? null) ? (string)$x[$k] : ''), 0, $n);
-        foreach (array_slice($raw, 0, self::MAX_ROUTES) as $x) {
-            if (!is_array($x) || $text($x, 'name', 200) === '') continue;
-            $pick = fn($k, $list, $default) => in_array($x[$k] ?? null, $list, true) ? $x[$k] : $default;
-            $out[] = ['name' => $text($x, 'name', 200), 'mechanism' => $text($x, 'mechanism', 4000), 'origin' => $pick('origin', self::ROUTE_ORIGINS, 'lead'),
-                'status' => $pick('status', self::ROUTE_STATUSES, 'untried'), 'progress' => $pick('progress', self::ROUTE_PROGRESS, 'untested'),
-                'evidence' => $text($x, 'evidence', 4000), 'frontier' => $text($x, 'frontier', 4000), 'obstruction' => $text($x, 'obstruction', 4000), 'revisit' => $text($x, 'revisit', 2000),
-                'lanes' => array_values(array_unique(array_filter(array_map('intval', is_array($x['lanes'] ?? null) ? $x['lanes'] : []), fn($i) => $i >= 0 && $i < $lanes))),
-                // The team's strategy the route develops, if any: checked against the question in lead().
-                'strategy' => is_numeric($x['strategy'] ?? null) && (int)$x['strategy'] > 0 ? (int)$x['strategy'] : null];
+        $worked = [];
+        if ($was['routes'] ?? []) {
+            foreach (Db::all("SELECT DISTINCT lane, ai_model FROM prover_rounds WHERE campaign_id = ? AND kind = 'worker' AND status <> 'failed' AND started_at >= ? AND lane IS NOT NULL AND ai_model IS NOT NULL",
+                [$x['campaign_id'], (string)($was['at'] ?? '')]) as $w) $worked[(int)$w['lane']][] = (string)$w['ai_model'];
         }
-        return $out;
+        $closers = RouteBoard::closers($raw);
+        $usable = $closers ? array_intersect_key(FactController::usable(array_column(FactController::graph((int)$x['project_id'])['facts'], null, 'id')), array_flip($closers)) : [];
+        return RouteBoard::apply($was['routes'] ?? [], $raw, $lanes, $x['ai_model'], $worker, $worked, $usable);
     }
 
     /** The latest checkpoint of a campaign: readers take only the latest. */
@@ -697,7 +736,9 @@ final class ProverController
 
     private static function guidance(array $c): array
     {
-        return json_decode((string)$c['guidance_json'], true) ?: [];
+        $g = json_decode((string)$c['guidance_json'], true) ?: [];
+        if (isset($g['routes'])) $g['routes'] = RouteBoard::saved($g['routes']);
+        return $g;
     }
 
     private static function present(array $c): array

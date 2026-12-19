@@ -30,10 +30,23 @@ results, notation, consolidation, undo, provenance and revisions.
 and fact graph and redesigns the main agent. Its first improvements are adapted here (`PROVER_STRATEGY` in `client/oq.py`,
 `third_party/pharos/README.md`):
 
-- **Route board.** The lead's answer has `routes`: every route ever considered, dead ones included, with its mechanism, origin
+- **Route board.** The campaign keeps every route ever considered, dead ones included, each with an `id`, its mechanism, origin
   (expert, team, literature, lead), status (primary, secondary, parked, dead, untried), a progress grade (substantial, modest, none,
   untested) with its evidence, its frontier (the exact statement its next piece must deliver), obstruction, revisit condition and
-  lanes. It is kept with the guidance; an answer without `routes` keeps the board as it was.
+  lanes. The lead's answer has in `routes` those it adds or changes: one it leaves out stays as it is (`src/RouteBoard.php`; at most
+  80 routes, those a fact settles leaving first).
+- **What closes a route, and what reopens it** (client 1.26.43). A route is `dead` only when `closed_by` names a fact one may build on
+  that refutes or settles it, or `merged_into` the route that took it over; otherwise the platform parks it and tells the lead
+  (`routes_parked`). The platform records on each route the models that led it (`leads`), those whose rounds worked in its lanes
+  (`workers`) and the pairs of both that left it closed (`reviewed`). When a lead and workers of another pair take over, the client
+  lists in `routes_to_review` the closed routes no usable fact rules out, with the models that tried them: the lead reopens the
+  credible ones or sends back its own reason. A dead route whose facts are disputed or retracted since is listed again. The other
+  closed routes come shortened, and at most 12 are listed for review at a time. Answers sent together are applied one after the
+  other, under the campaign's lock. Before, a weaker model could close a route for good, with no trace of which model it was.
+- **On the website** (`public/assets/js/plan-view.js`, data from `ProverController::plan`), the same plan is shown on the question's
+  strategy and for a project-wide search: the state, the routes as cards with the lanes that work on them, the closed ones with their
+  reason, the guidance and the latest audit. The strategy's text stays its recorded version, read by AI clients, by search and in the
+  history; a version that a person revised is shown as text.
 - **The team's strategies.** The lead reads the strategies the members wrote on the question (`team_strategies`, with their
   ids). A route that develops one has origin `team` and its id in `strategy`. The campaign's strategy then `follows` it, with the
   route's status, and the team's strategy shows that the prover follows it. The prover never edits a team strategy. Searches by
@@ -44,7 +57,7 @@ and fact graph and redesigns the main agent. Its first improvements are adapted 
   question in its mechanism, with `strategy` null. Siblings and unrelated questions are left out.
 - **Rules of the lead**, from Pharos's main-agent skills: materially different routes; a probe before a standing allocation;
   progress judged by new understanding, a genuinely simpler remaining problem or a key lemma reduced, not by the number of facts;
-  a route abandoned only after a counterexample that resists repair or no movement on its central problem; lanes favour genuine
+  a route abandoned only when a usable fact refutes or settles it, and parked when nothing moves on its central problem; lanes favour genuine
   progress while keeping diversity, never spread evenly; after failures, the common stuck points before new routes.
 - **Checkpoints.** When `audit_due` (no checkpoint yet, or the latest older than 4 hours) or the picture changed, the lead writes a
   checkpoint: trigger, verdict, key theorems established (with fact ids) and expected, what is dangerous, what changed, and the

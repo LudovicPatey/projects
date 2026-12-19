@@ -636,6 +636,13 @@ final class QuestionController
             }
         }
         unset($s);
+        // A proof search writes its strategy as text; people read the plan it comes from, unless a person revised the text since.
+        if (!Auth::isAi()) {
+            $live = array_filter($strategies, fn($s) => ($s['revisions'][0]['ai_model'] ?? null) !== null && in_array($s['revisions'][0]['change_note'], ProverController::PLAN_NOTES, true));
+            $plans = ProverController::strategyPlans(array_values(array_column($live, 'id')));
+            foreach ($strategies as &$s) $s['plan'] = $plans[$s['id']] ?? null;
+            unset($s);
+        }
         $path = [];
         for ($p = $q['parent_id'], $guard = 0; $p && $guard < self::MAX_DEPTH + 1; $guard++) {
             $row = Db::one('SELECT id, parent_id, title FROM open_questions WHERE id = ?', [$p]);

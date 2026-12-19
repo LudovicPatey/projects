@@ -42,7 +42,7 @@ final class AiTaskController
     private const MAX_CONVERSATION_MESSAGES = 1000;
     private const MAX_CONVERSATION_CHARS = 600000;
     /** Raise it when a client release needs new server features: older platforms are then not offered that release. */
-    public const API_LEVEL = 4;
+    public const API_LEVEL = 5;
 
     /** Every kind of work: the client's own, and the platform's procedures. */
     public static function kinds(): array
