@@ -93,7 +93,7 @@ return { choices: () => runChoices(O[1]), apply: (id) => { applyChoice(id); retu
 
 // A run that waits for a usage limit says when it continues, that it does so by itself, and that nothing is lost.
 test('a run waiting for a reset says when it continues, by itself', () => {
-  const waitText = new Function('e', `${ui.match(/^const fmtMin=.*$/m)[0]}\n${ui.match(/^const waitText=.*$/m)[0]}\nreturn waitText;`)((x) => String(x));
+  const waitText = new Function('e', `${ui.match(/^const fmtMin=.*$/m)[0]}\n${ui.match(/^const limitPlace=.*$/m)[0]}\n${ui.match(/^const signinTool=.*$/m)[0]}\n${ui.match(/^const waitText=.*$/m)[0]}\nreturn waitText;`)((x) => String(x));
   const t = waitText({ wait_reason: 'Claude reports that its limit is reached.', retry_at: Date.now() / 1000 + 80 * 60, minutes: 120 });
   assert.match(t, /continues by itself, in about 1 h 2\d/);
   assert.match(t, /keep this app open/); assert.match(t, /Nothing found so far is lost/); assert.match(t, /does not count in the 2 h 00 of running time/);

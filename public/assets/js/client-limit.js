@@ -8,9 +8,10 @@ const PLACES = [
   ['accounts', /reached your cap of \$/],
   ['run', /\(stop set at \d+%\)/],
   ['paused', /^Paused by you|paused on this computer/],
+  ['signin', /^(?:Claude|ChatGPT)(?:'s login on this computer has expired| refused the login of this computer): sign in again/],
 ];
 
-/** "limits", "accounts", "run" or "paused" for a limit set in the client, or null for the AI's own limit (or an unknown reason). */
+/** "limits", "accounts", "run" or "paused" for a limit set in the client, "signin" for an expired login, or null for the AI's own limit (or an unknown reason). */
 export function limitPlace(reason) {
   const r = String(reason || '');
   return (PLACES.find(([, re]) => re.test(r)) || [null])[0];
@@ -22,6 +23,7 @@ export function limitPointer(reason) {
     limits: 'This is a limit set in the AI client: its owner can change it on the client\'s Limits page.',
     accounts: 'This is the monthly cap set in the AI client: its owner can raise it on the client\'s Accounts page.',
     run: 'This is the stop chosen for this run in the AI client: a new run can use a higher one.',
+    signin: 'Its owner signs in again in the AI client, and the work then continues by itself.',
     paused: 'Its owner paused it in the AI client, and can resume it there.',
   }[limitPlace(reason)] || '';
 }

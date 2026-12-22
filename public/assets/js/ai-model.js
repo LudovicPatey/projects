@@ -1,5 +1,5 @@
 // The AI work queue: labels and rules of the interface, without dependency, so that they can be unit tested.
-import { limitPointer } from './client-limit.js';
+import { limitPlace, limitPointer } from './client-limit.js';
 
 export const AI_KINDS = {
   extract: { label: 'Extract facts', short: 'Extraction', icon: 'files', hint: 'Read a file, the PDF of a reference or a conversation, and add the results it states, with exact quotations.', needs: 'document' },
@@ -264,6 +264,7 @@ export function clientStatus(c, now = Date.now()) {
       return { tone: 'warn', label: 'Partly on hold', text: `${held} on hold, ${other} keeps doing the reviews and checks`, since: null,
         hint: `${held} is on hold${until ? ' ' + until : ''} and resumes on its own. Meanwhile ${other} does the independent reviews and checks: the model shown is the one of its last task.${where ? ' ' + where : ''}` };
     }
+    if (limitPlace(h.reason) === 'signin') return { tone: 'warn', label: 'Signed out', text: 'Waits for its owner to sign in', since: null, hint: `The AI's login on this computer has expired. ${where}` };
     return { tone: 'warn', label: 'On hold', text: 'On hold', since: null, hint: `On hold${until ? ' ' + until : ''}. It resumes on its own.${where ? ' ' + where : ''}` };
   };
   if (c.working?.waiting) {

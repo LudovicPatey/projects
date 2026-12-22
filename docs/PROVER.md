@@ -111,7 +111,9 @@ and fact graph and redesigns the main agent. Its first improvements are adapted 
    member, disputed, retracted, or relying on such a fact), the agent and model that found it, what it was built on and what uses
    it. **Taken into account** lists what it had before it, finds a fact by its number, and opens an instruction asking the lead to
    read a fact it missed.
-8. Limits, working hours, paused projects and the run's own stops apply between rounds; a session has its own time limit.
+8. Limits, working hours, paused projects and the run's own stops apply between rounds; a session has its own time limit. An expired
+   login pauses the run, even with `on_limit: stop`, until its user signs in again: the round it cut is closed as `Stopped by an expired
+   login`, and `renew_signin_holds` looks at the tool's own login status every 15 seconds or more, without calling a model.
 9. A session that ends without one call to its tools read no fact, kept no note and submitted nothing. From client 1.26.42 it is
    started once more in the same round, told that its first action must be a tool call; before, the round failed at once (three
    of ChatGPT's rounds on 18 and 19 December 2026). If the second session calls none either, or the time ends without a call, the
@@ -200,9 +202,21 @@ platform's view of the run are the same:
 - On Windows, a Codex worker gets its problem in the prompt, since Codex's sandbox there could not read its folder.
 - Set the two models and their reasoning efforts on **Prove new facts**, under **Advanced**, before starting. Each model is chosen in a
   list of the models of the run's AI; **Other model…** takes an exact name (client 1.26.45). The main agent defaults to Claude Opus
-  or the strongest ChatGPT Sol the account offers. The sub-agents default to Claude Fable or the strongest Astra the account
-  offers, starting with GPT-6.3 Astra. Both default to High effort. A ChatGPT sign-in needs Codex CLI 0.177.1 or later for GPT-6.3 Astra.
+  or the strongest ChatGPT Sol the account offers. The sub-agents are adaptive by default (below). Both default to High effort. A ChatGPT sign-in needs Codex CLI 0.177.1 or later for GPT-6.3 Astra.
   The verifier still uses the **Independent review** setting, with Opus or Sol on Automatic.
+- **Adaptive sub-agents** (client 1.26.47, the default). Their usual model is Opus (or Sol); the stronger one, Fable (or the strongest
+  Astra the account offers), takes a round only when the search shows that its lane is hard. The client sends both when it claims a round
+  (`ai_model`, `strong_model`), and the platform decides (`ProverController::escalation`), from what happened and not from a guess:
+  `hard`, the lead marked the lane as the main obstacle (`lanes[].hard`); `stuck`, a round under this plan ended without `lane_done`. A
+  round stopped by a person or a usage limit, or one that failed, does not count as stuck. The stronger model takes at most 2 rounds of a
+  lane under one plan and at most 5 of any 10 worker rounds of the search in a row; the next lane starts with the usual model again. The
+  round records its `ai_model` and its reason (`escalation`), and its facts carry the model that wrote them. When the stronger model
+  reaches its own limit or is refused, the usual one takes every round until the hold ends (`strong_model_now`). A model chosen for the
+  sub-agents does every round. A saved choice of the strongest model from before 1.26.47, when it was the default, is read as the
+  default once (`saved_prover_models`). An older platform ignores `strong_model`: every round then runs on the usual model.
+- The lead reads who works for it (`workers`: `model`, `stronger_model`), so that it does not ask an AI to check its own proofs, whose
+  verdict cannot count. A periodic lead has one and a half times a worker's round to answer (45 minutes) and is told so (client
+  1.26.47): on 22 December 2026 round 368 was cut at 30 minutes while it wrote its plan, and the plan was lost.
 - **Conversation with the main agent** answers using its configured model and effort, the latest saved plan, worker notes and
   recent rounds. Each reply is a separate AI call that can describe the work. The research agents keep running independently.
   The first question creates a private Mail conversation for the person running the search. Questions survive a failed AI call,
@@ -219,7 +233,7 @@ platform's view of the run are the same:
   Formulas render locally using KaTeX and MathML. Copying a message preserves the original LaTeX and Markdown.
 - A client holding a task or a running round counts as online on the platform, whatever its last call: `AiTaskController::onlineSql`.
   A search started with `oq.py prove run` has no task in the queue: its client shows as working from its running rounds, for up to 90 minutes each.
-- The CLI accepts `--lead-model`, `--lead-effort`, `--model` (sub-agents) and `--worker-effort` with the same defaults.
+- The CLI accepts `--lead-model`, `--lead-effort`, `--model` (sub-agents, one model for every round) and `--worker-effort` with the same defaults.
 - Codex asks before every call of an MCP tool, and `codex exec` can ask nobody, so the prover's server is declared with
   `default_tools_approval_mode="approve"`. Without it, on 8 December 2026, nine ChatGPT rounds ended in 30 seconds each, every call
   refused; a round whose every tool call fails is now recorded as failed, with the reason. A Codex round's summary is its last

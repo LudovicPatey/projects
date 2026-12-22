@@ -58,7 +58,7 @@ import webbrowser
 import zipfile
 import zlib
 
-VERSION = "1.26.46"
+VERSION = "1.26.47"
 # The oldest desktop app this engine runs in. Raise it, with the app's version, only when the app itself must change (main.js,
 # engine.js, or a module the packaged build lacks): its users then get the full installer instead of an engine update.
 MIN_SHELL_VERSION = "1.26.0"
@@ -888,10 +888,18 @@ def prover_default_model(provider, wait=False, verifier=False):
 
 
 def prover_settings(provider, raw=None, wait=False):
-    """The two roles share the provider, with independent model and reasoning choices."""
+    """The two roles share the provider, with independent model and reasoning choices. With no model chosen for the sub-agents they are
+    adaptive: "model" is their usual one, and "strong_model" the strongest one, which takes the rounds that prove hard (the lead marked
+    the lane, or a round left it unfinished). A model chosen for them does every round, and strong_model is None."""
     raw = raw or {}
     settings = {}
-    for key, default in (("lead_model", prover_default_model(provider, wait, verifier=True)), ("model", prover_default_model(provider, wait))):
+    light, strong = prover_default_model(provider, wait, verifier=True), prover_default_model(provider, wait)
+    if str(raw.get("model") or "adaptive") == "adaptive":
+        raw = {**raw, "model": light, "strong_model": strong if strong != light else None}  # an account may offer one model only
+    for key, default in (("lead_model", light), ("model", light), ("strong_model", None)):
+        if key == "strong_model" and not raw.get(key):
+            settings[key] = None
+            continue
         model = str(raw.get(key) or default)
         if not MODEL_NAME.fullmatch(model) or not model_fits(provider, model):
             raise Stop("Choose a model from the proof search's AI provider.")
@@ -905,6 +913,68 @@ def prover_settings(provider, raw=None, wait=False):
 
 
 PROVER_EFFORTS = {"claude": ("low", "medium", "high", "xhigh", "max"), "codex": ("low", "medium", "high", "xhigh")}
+
+
+def saved_prover_models(provider):
+    """The models and efforts a member chose for proof searches. Until client 1.26.46 the strongest model was the sub-agents' default:
+    saved then, it is read once more as the default, now adaptive. Any other choice stays."""
+    c = dict((load_prefs().get("prover_models") or {}).get(provider) or {})
+    m = c.get("model")
+    if not c.pop("adaptive", False) and m and (m in PROVER_MODELS[provider] or model_family(provider, m) in PROVER_MODELS[provider]):
+        c["model"] = ""
+    return c
+
+
+def strong_model_now(opts):
+    """The stronger model of adaptive sub-agents, by its exact name, or None: they have none, or its own limit or a refusal holds it.
+    The usual model then takes every round, and the stronger one comes back by itself after the hold."""
+    alias = getattr(opts, "strong_model", None)
+    if not alias or model_hold(opts.provider, alias) or time.time() < getattr(opts, "strong_retry", 0):
+        return None
+    try:
+        opts.strong_used = getattr(opts, "strong_used", None) or resolve_prover_model(opts.provider, alias)
+    except LimitReached as e:
+        hold_limit(e, opts.provider)
+        opts.strong_retry = min(e.until or time.time() + 1800, time.time() + 3600)
+        return None
+    except (RuntimeError, OSError, ValueError) as e:
+        opts.strong_retry = time.time() + 3600
+        say(f"The stronger model, {alias}, could not be used ({str(e)[:200]}): {opts.model} takes every round, and it is tried again in an hour.")
+        return None
+    return None if model_hold(opts.provider, opts.strong_used) or opts.strong_used == opts.model_used else opts.strong_used
+
+
+def workers_name(opts):
+    """The models of the sub-agents, as a route left closed records who may have worked on it."""
+    light, strong = getattr(opts, "model_used", None), getattr(opts, "strong_used", None) or getattr(opts, "strong_model", None)
+    return f"{light}, then {strong}" if light and strong and strong != light else light
+
+
+def workers_brief(opts):
+    """Who works for a lead: one gave its workers their own proofs to check, whose verdict could not count (22 December 2026)."""
+    light, strong = getattr(opts, "model_used", None), getattr(opts, "strong_used", None) or getattr(opts, "strong_model", None)
+    return {"model": light, "stronger_model": strong if strong != light else None}
+
+
+def claim_round(api, campaign_id, opts, offer_lead):
+    strong = strong_model_now(opts)
+    return api.post(f"/api/prover/campaigns/{campaign_id}/rounds", {"engine": opts.provider, "ai_model": opts.model_used, "client_name": f"{platform.node() or 'computer'} (prover)",
+                                                                    "offer_lead": offer_lead, "lead_model": opts.lead_model_used, **({"strong_model": strong} if strong else {})})
+
+
+ESCALATED = {"hard": "the lead marked this lane as the main obstacle", "stuck": "an earlier round left this lane unfinished"}
+
+
+def round_opts(opts, round_):
+    """The options of one round. A round the platform gives to the stronger model runs on it, and its facts carry its name."""
+    if round_["kind"] == "lead" or not round_.get("escalation"):
+        return opts
+    return argparse.Namespace(**{**vars(opts), "model": round_["ai_model"], "model_used": round_["ai_model"]})
+
+
+def round_said(round_):
+    """What a step of the run adds about a round taken by the stronger model."""
+    return f" ({round_['ai_model']}, the stronger model: {ESCALATED.get(round_['escalation'], 'a hard lane')})" if round_.get("escalation") else ""
 
 
 def reasoning_args(provider, effort):
@@ -933,7 +1003,7 @@ def models_public():
     claude = danus_engine() == "claude"
     extra = [x for x in new_procedures() if x["runnable"]]
     provider = "claude" if claude else "codex"
-    prover = {"defaults": prover_settings(provider), "choices": (load_prefs().get("prover_models") or {}).get(provider, {}),
+    prover = {"defaults": prover_settings(provider), "choices": saved_prover_models(provider),
               "efforts": PROVER_EFFORTS[provider]}
     auto = {tool: {**MODEL_AUTO[tool], **{x["id"]: TIER_MODEL[tool].get(x["tier"]) for x in extra if TIER_MODEL[tool].get(x["tier"])}} for tool in MODEL_AUTO}
     # The model "Automatic" stands for with ChatGPT: the one set in Codex, or else the account's default. The page names it.
@@ -1985,6 +2055,8 @@ def run_ai_once(provider, prompt, schema, workdir, model, web, timeout, effort=N
         tail = codex_error(p.stdout, p.stderr) if provider == "codex" else (p.stderr or p.stdout or "").strip()[-400:]
         if api:
             api_failed(tail)
+        else:
+            check_signin_text(tail if provider == "codex" else f"{p.stderr or ''}\n{p.stdout or ''}"[-4000:], provider)
         check_limit_text(tail, provider)
         check_service_text(tail, provider, model)
         raise RuntimeError(f"{provider} stopped with an error: {tail or p.returncode}")
@@ -1997,6 +2069,8 @@ def run_ai_once(provider, prompt, schema, workdir, model, web, timeout, effort=N
         if outer.get("is_error"):
             if api:
                 api_failed(str(outer.get("result")))
+            else:
+                check_signin_text(str(outer.get("result"))[-4000:], provider)
             check_limit_text(str(outer.get("result")), provider)
             check_service_text(str(outer.get("result")), provider, model)
             raise RuntimeError(str(outer.get("result"))[:400])
@@ -2679,14 +2753,14 @@ def report_state(api, name, state, reason, until):
 def work_once(api, opts, name, stop=None):
     """Processes one task. Returns False when nothing may or can be done now."""
     allowed, reason, retry, limits = guard(opts.provider)
-    opts.hold = None if allowed else (reason, retry)
+    opts.hold = None if allowed else (reason, shown_retry(reason, retry))
     other = None if allowed else other_tool(opts.provider)
     if not allowed and not other:
         return False
     if other:
         # The main AI is at its limit: the other one keeps doing what it can do alone, independent reviews and checks.
         opts.__dict__.setdefault("tool_hold", {})[opts.provider] = retry or time.time() + 1800
-        opts.hold = (f"{reason} Meanwhile {TOOL_NAMES.get(other, other)} keeps doing the independent reviews and checks.", retry)
+        opts.hold = (f"{reason} Meanwhile {TOOL_NAMES.get(other, other)} keeps doing the independent reviews and checks.", shown_retry(reason, retry))
     kinds = [k for k in opts.kinds if k in KINDS and k in limits["kinds"] and (k != "lean" or lean_conf()) and (k != "latex" or tex_conf())]
     if getattr(opts, "manual_proving", False) and "derive" in kinds:
         kinds.remove("derive")
@@ -2764,7 +2838,7 @@ def work_once(api, opts, name, stop=None):
         Ledger().block(str(e), e.until, tool)
         opts.__dict__.setdefault("tool_hold", {})[tool] = e.until or time.time() + 1800
         # The other AI's limit leaves the main one at work: only the main AI's limit puts the client on hold.
-        opts.hold = (str(e), e.until) if tool == opts.provider else None
+        opts.hold = (str(e), shown_retry(e, e.until)) if tool == opts.provider else None
         say(f"          on hold: {e}")
         outcome, summary = "released", f"On hold: {e}"
         safe_release(api, url, task)
@@ -3125,6 +3199,15 @@ class Ledger:
             d["holds"][tool] = {"until": until, "reason": reason}
             self.write(d)
 
+    def signing_in(self, tool):
+        """Its user is signing in: a login its service refused, though the tool believes it valid, is tried again in two minutes."""
+        with self.lock:
+            d = self.read()
+            h = d["holds"].get(tool)
+            if h and signin_needed(h.get("reason")) and float(h["until"]) > time.time() + SIGNIN_HOLD:
+                h["until"] = time.time() + SIGNIN_HOLD
+                self.write(d)
+
     def clear(self, tool):
         with self.lock:
             d = self.read()
@@ -3250,6 +3333,62 @@ def codex_error(stdout, stderr):
         return found[-1][-400:]
     lines = [l for l in (stderr or "").splitlines() if l.strip() and not CODEX_LOG_LINE.match(l)]
     return ("\n".join(lines).strip() or (stderr or stdout or "").strip())[-400:]
+
+
+# An expired login is not a failure of the work: on 22 December 2026 a proof search ended with "this login reached its time limit and
+# cannot be renewed", and nothing told its user to sign in. Claude Code and Codex say it in these words; the AI is held until its user
+# signs in, and its work then goes on by itself (renew_signin_holds).
+SIGNIN_TEXT = re.compile(r"claude auth login|codex login|(?:run|use) /login|not logged in|login (?:has )?expired|cannot be renewed|"
+                         r"oauth (?:access )?token (?:has )?(?:expired|been revoked|revoked)|refresh token[^\n]{0,60}(?:expired|revoked|already used)|"
+                         r"sign(?:ing)? in again|\"api_error_status\":\s*401|\b401 unauthorized", re.I)
+# The reason of such a hold. The page and the platform read it too (limitPlace in UI_HTML and client-limit.js): keep the words together.
+SIGNIN_REASON = re.compile(r"^(Claude|ChatGPT)(?:'s login on this computer has expired| refused the login of this computer): sign in again on the Accounts page")
+SIGNIN_HOLD = 120  # renewed while the tool says it is signed out
+SIGNIN_REFUSED_HOLD = 600  # the tool believes it is signed in, but its service refused it: tried again after that
+
+
+def signin_needed(reason):
+    return bool(SIGNIN_REASON.match(str(reason or "")))
+
+
+def check_signin_text(text, tool):
+    """Stops the work like a limit when the AI's login expired. Not for calls paid through an API key: see api_failed."""
+    if tool not in TOOL_NAMES or not text or not SIGNIN_TEXT.search(text):
+        return
+    if tool_signed_in(tool):
+        raise LimitReached(f"{TOOL_NAMES[tool]} refused the login of this computer: sign in again on the Accounts page.", time.time() + SIGNIN_REFUSED_HOLD, tool)
+    raise LimitReached(f"{TOOL_NAMES[tool]}'s login on this computer has expired: sign in again on the Accounts page.", time.time() + SIGNIN_HOLD, tool)
+
+
+SIGNIN_CHECK = {"lock": threading.Lock(), "at": 0.0}
+
+
+def renew_signin_holds(every=float(os.environ.get("OQ_SIGNIN_EVERY") or 15)):
+    """Ends the hold of an AI whose user signed in again, and keeps it while the AI is still signed out. The hold is short, so that a
+    client that stops looking (closed, asleep) is never stuck on it: at worst one call is refused and holds the AI again."""
+    if not any(signin_needed(h.get("reason")) for h in Ledger().read()["holds"].values()):
+        return
+    if not SIGNIN_CHECK["lock"].acquire(blocking=False):
+        return
+    try:
+        if time.time() - SIGNIN_CHECK["at"] < every:
+            return
+        SIGNIN_CHECK["at"] = time.time()
+        for tool, h in Ledger().read()["holds"].items():
+            if not signin_needed(h.get("reason")) or "refused the login" in h["reason"]:
+                continue
+            if tool_signed_in(tool):
+                Ledger().clear(tool)
+                say(f"{TOOL_NAMES[tool]} is signed in again: its work goes on.")
+            else:
+                Ledger().block(h["reason"], time.time() + SIGNIN_HOLD, tool)
+    finally:
+        SIGNIN_CHECK["lock"].release()
+
+
+def shown_retry(reason, retry):
+    """When a hold ends, for its reader: nothing for a login, which waits for its user."""
+    return None if signin_needed(reason) else retry
 
 
 def check_service_text(text, tool=None, model=None):
@@ -3378,6 +3517,7 @@ def billing_problem(provider, limits):
 
 def guard(provider):
     limits = load_limits()
+    renew_signin_holds()
     problem = billing_problem(provider, limits)
     if problem:
         return False, problem, time.time() + 300, limits
@@ -3588,7 +3728,7 @@ class DanusRun:
         if provider == "claude" and not run["minutes"]:
             raise Stop("Claude does not report its usage to the client, so a proof search with Claude needs a time limit.")
         models = prover_settings(provider, raw, wait=True)
-        preferred = {key: raw.get(key) or ("high" if key.endswith("effort") else "") for key in models}
+        preferred = {**{key: raw.get(key) or ("high" if key.endswith("effort") else "") for key in models if key != "strong_model"}, "adaptive": True}
         run.update(engine=engine, prover="native", **models)
         problem = billing_problem(provider, load_limits())
         if problem:
@@ -3653,26 +3793,48 @@ class DanusRun:
                 round_seconds=max(1, min(round_minutes, s["minutes"] or round_minutes)) * minute, lead_seconds=60 * minute,
                 wait_poll=float(os.environ.get("OQ_PROVER_POLL") or 20), lead_beat=float(os.environ.get("OQ_PROVER_BEAT") or 900), verify_timeout=1800,
                 should_stop=ended, procs=procs, on_step=lambda text: self.step("text", text, "run"), on_fact=self.add_fact)
-            opts.model_used = resolve_prover_model(provider, opts.model)
-            opts.lead_model_used = resolve_prover_model(provider, opts.lead_model)
-            self.write(model=opts.model_used, lead_model=opts.lead_model_used)
+            while True:
+                # The first call to the AI can meet its limit or an expired login: the run waits here as it does between rounds.
+                try:
+                    opts.model_used = resolve_prover_model(provider, opts.model)
+                    opts.lead_model_used = resolve_prover_model(provider, opts.lead_model)
+                    break
+                except LimitReached as e:
+                    hold_limit(e, provider)
+                    why, until, _ = danus_block(self.read()) or (str(e), shown_retry(e, e.until), False)
+                    if self.read().get("on_limit") == "stop" and not signin_needed(why):
+                        raise Stop(why) from e
+                    self.step("text", f"Waiting: {why}", "run")
+                    self.write(status="waiting", wait_reason=why, retry_at=until)
+                    first = True
+                    while first or danus_block(self.read()):
+                        first = False
+                        self.pause(poll)
+                        if self.wants_stop():
+                            raise Stop("your request") from e
+                        if not self.keep_lease(api, self.read(), prover_progress(self.read())):
+                            raise Stop("The platform cancelled this proof search.") from e
+                    self.write(status="starting", wait_reason=None, retry_at=None)
+            strong_model_now(opts)  # its exact name, before the first lead reads who works
+            self.write(model=opts.model_used, lead_model=opts.lead_model_used, strong_model=getattr(opts, "strong_used", None) or opts.strong_model)
             if not self.keep_lease(api, self.read(), prover_progress({**self.read(), "status": "running"})):
                 raise Stop("The platform cancelled this proof search.")
             self.send_prompt(api, c, say)
-            say(f"Campaign {c['id']}: {opts.workers} agent(s) on {provider} ({opts.model}), verified on {verifier} ({opts.verifier_model or 'default model'}).")
+            say(f"Campaign {c['id']}: {opts.workers} agent(s) on {provider} ({workers_name(opts)}), verified on {verifier} ({opts.verifier_model or 'default model'}).")
 
             def worker(n):
                 while not ended():
                     block = danus_block(self.read())
                     if block:
                         self.agent(n, state="idle")
-                        if self.read().get("on_limit") == "stop":
+                        # "Stop at a limit" is about usage: an expired login only waits for its user.
+                        if self.read().get("on_limit") == "stop" and not signin_needed(block[0]):
                             state["stop"] = state["stop"] or block[0]
                             return
                         time.sleep(min(60, poll))
                         continue
                     try:
-                        got = api.post(f"/api/prover/campaigns/{c['id']}/rounds", {"engine": provider, "ai_model": opts.model_used, "client_name": f"{platform.node() or 'computer'} (prover)", "offer_lead": False, "lead_model": opts.lead_model_used})
+                        got = claim_round(api, c["id"], opts, False)
                     except ApiError as e:
                         # A failure of the network or the server is waited out: one transient 500 ended the whole proof search
                         # (16 December 2026). A refusal (4xx) still ends it.
@@ -3688,7 +3850,7 @@ class DanusRun:
                     role = "lead" if r["kind"] == "lead" else f"agent {n}"
                     what = "the lead's plan" if r["kind"] == "lead" else f"lane {r['lane'] + 1}" + (f": {r['lane_task']['title']}" if r.get("lane_task") else "")
                     self.agent(n, state="running", round=(self.read().get("agents") or {}).get(str(n), {}).get("round", 0) + 1, error=None)
-                    self.step("text", f"Round {r['id']}: {what}", role)
+                    self.step("text", f"Round {r['id']}: {what[:150]}{round_said(r)}", role)
                     began = time.time()
                     open_rounds[n] = r["id"]
                     try:
@@ -3698,14 +3860,15 @@ class DanusRun:
                         self.agent(n, state="idle")
                     except LimitReached as e:
                         hold_limit(e, provider)
+                        why = "by an expired login" if signin_needed(e) else "at a usage limit"
                         # Cut by the AI's limit, a round is not a failure: its facts and notes are kept. Rounds 29 and 30 of
                         # 8 December 2026 added three facts and were recorded as failed.
                         try:
                             api.post(f"/api/prover/rounds/{r['id']}/finish", {"seconds": round(time.time() - began),
-                                                                              "summary": f"Stopped at a usage limit ({str(e).rstrip('.')}); its facts and notes are kept."})
+                                                                              "summary": f"Stopped {why} ({str(e).rstrip('.')}); its facts and notes are kept."})
                         except ApiError:
                             pass
-                        self.step("text", f"Round {r['id']} stopped at a usage limit. Its facts and notes are kept.", role)
+                        self.step("text", f"Round {r['id']} stopped {why}. Its facts and notes are kept.", role)
                         self.agent(n, state="idle")
                     except Exception as e:  # noqa: BLE001 - a failed round is recorded, and the agent goes on
                         if procs.stopped or self.wants_stop() or (state["time_up"] and not self.read().get("finish_round", True)):
@@ -3942,6 +4105,8 @@ def verifier_block(verifier, provider):
     name = TOOL_NAMES.get(verifier, verifier)
     d = day_for(Ledger().read(), verifier)
     if d["blocked_until"] > time.time():
+        if signin_needed(d["blocked_reason"]):
+            return f"The verifier, {name}, needs you to sign in again on the Accounts page.", d["blocked_until"], False
         return f"The verifier, {name}, reports that its limit is reached.", d["blocked_until"], False
     # Its share of the subscription counts too: the session and weekly caps of the Limits page (not the daily caps, as for the agents).
     windows = UsageReader.read(verifier, max_age=60) if verifier == "codex" else None
@@ -3957,12 +4122,13 @@ def danus_block(run):
     # A proof search is started by hand with its own running time: the daily caps of background work (tasks, computing minutes,
     # tokens) do not cut it short. With the Balanced caps (120 minutes, 2 million tokens) two agents stopped within the hour.
     limits = {**load_limits(), "tasks_per_day": 0, "minutes_per_day": 0, "tokens_per_day": 0}
+    renew_signin_holds()
     now = time.time()
     claude = run.get("engine") == "claude"  # no percentage to read: the caps and Claude's own limit messages apply
     windows = None if claude else UsageReader.read("codex", max_age=20)
     allowed, reason, retry = evaluate_limits(limits, day_for(Ledger().read(), "claude" if claude else "codex"), windows, time.localtime().tm_hour)
     if not allowed:
-        return reason, retry, False
+        return reason, shown_retry(reason, retry), False
     if project_key(load_config().get("url") or "", run["project_id"]) in read_paused():
         return "This project is paused on this computer.", None, False
     if claude:
@@ -4066,7 +4232,13 @@ mathematics: reopen the credible ones, the most promising first, with a probe, a
 your own reason in "evidence". Those without an entry are listed again; when there are many, the next ones are listed once these are answered.
 Allocate the lanes: untried routes first; then favour the routes making genuine progress while keeping some diversity; reduce a route
 without progress, but not to nothing unless it is dead or parked; never spread the lanes evenly by default; and point stalled routes to what other
-routes found. When fewer than two credible routes are alive, or every plan failed, first write what the failures have in common, then
+routes found.
+Set "hard" to true on the lane whose decisive step is the main obstacle of the whole search, and on no more than one or two: when the
+workers have a stronger model ("workers" gives their models), it takes that lane. A lane that is long, routine or a first probe is not
+hard: the stronger model comes anyway to a lane that a round left unfinished.
+A verdict on a fact counts only from a model other than its author's: never give a lane that asks the workers to check facts their own
+model wrote, unless "workers" names another model that would do it; ask people instead, in "guidance".
+When fewer than two credible routes are alive, or every plan failed, first write what the failures have in common, then
 propose new routes that avoid it: never the same routes in new words.
 Checkpoint: when "audit_due" is true, or the picture changed materially (a route died, the central obstacle moved, the architecture of
 the proof changed, a target became a fact), write a checkpoint ("write": true) with "trigger", "verdict" (is the goal proved; if not,
@@ -4093,8 +4265,10 @@ control the whole search:
    marking every idea that is not, with closed routes, missing bridge lemmas and dangerous heuristics.
 3. Write "guidance": the next steps and the reasons, the alternatives and when to return to a parked route.
 4. Give 1 to {lanes} "lanes", each a distinct line of work with a concrete "task" that carries the context of its route, without
-   duplicating each other.
+   duplicating each other, and "hard".
 {strategy}
+Your answer must be complete within {minutes} minutes: one that comes later is lost, with all your work. Aim for half of that: read the
+notes and facts your decisions rest on, not all of them, and leave a proof to a lane rather than finding it yourself.
 Judge progress by the route to the theorem, not by the number of facts. Set "stop" to true only when the goal is a usable fact standing on
 usable facts, or when nothing credible is left; people then decide. Use web search for the literature when it helps; it is not a fact.
 {rules}"""
@@ -4148,7 +4322,7 @@ PROVER_SCHEMAS = {
     "verify": strict({"verdict": {"type": "string", "enum": ["correct", "wrong"]}, "report": {"type": "string"}, "repair_hints": {"type": "string"}}),
     "source": strict({"verdict": {"type": "string", "enum": ["confirmed", "secondhand", "differs", "not_found"]}, "explanation": {"type": "string"}}),
     "lead": strict({"summary": {"type": "string"}, "elaboration": {"type": "string"}, "guidance": {"type": "string"},
-                    "lanes": {"type": "array", "items": strict({"title": {"type": "string"}, "task": {"type": "string"}})},
+                    "lanes": {"type": "array", "items": strict({"title": {"type": "string"}, "task": {"type": "string"}, "hard": {"type": "boolean"}})},
                     "routes": {"type": "array", "items": strict(ROUTE_FIELDS)}, "checkpoint": strict(CHECKPOINT_FIELDS), "stop": {"type": "boolean"},
                     "instructions": {"type": "array", "items": strict({"id": {"type": "integer"}, "response": {"type": "string"}})}}),
 }
@@ -4181,7 +4355,7 @@ PROVER_TOOLS = [
      "inputSchema": {"type": "object", "properties": {}}},
     {"name": "set_guidance", "description": "Replaces the guidance of the campaign, which workers read: summary, elaboration, guidance, 1 to 8 lanes (each with a title and a task), the routes you add or change (routes; those you leave out stay as they are) and, when an audit is due or the picture changed, a checkpoint with write true. Set stop to true only when the goal is established or nothing credible is left.",
      "inputSchema": {"type": "object", "properties": {"summary": {"type": "string"}, "elaboration": {"type": "string"}, "guidance": {"type": "string"},
-                     "lanes": {"type": "array", "items": {"type": "object", "properties": {"title": {"type": "string"}, "task": {"type": "string"}}, "required": ["title", "task"]}},
+                     "lanes": {"type": "array", "items": {"type": "object", "properties": {"title": {"type": "string"}, "task": {"type": "string"}, "hard": {"type": "boolean"}}, "required": ["title", "task"]}},
                      "routes": {"type": "array", "items": {"type": "object", "properties": ROUTE_FIELDS, "required": ["name", "mechanism", "status", "progress", "frontier"]}},
                      "checkpoint": {"type": "object", "properties": CHECKPOINT_FIELDS, "required": ["write"]},
                      "instructions": {"type": "array", "description": "Your answer to each member instruction you took into account (state lists them): its id, and what you changed, or why you did not follow it. The member reads it in their conversation with you.",
@@ -4516,14 +4690,14 @@ class ProverToolbox:
         running = [{"lane": x.get("lane"), "client": x.get("client_name"), "model": x.get("ai_model"), "since": x.get("started_at")} for x in c.get("recent_rounds") or [] if x.get("status") == "running" and x.get("kind") == "worker"]
         recent = [{k: x.get(k) for k in ("kind", "lane", "status", "facts", "rejected", "notes", "summary_text")} for x in (c.get("recent_rounds") or [])[:20] if x.get("status") != "running"]
         plan, review = lead_board(c.get("guidance"), self.facts, self.opts)
-        return {"minutes_left": max(0, round((self.deadline - time.time()) / 60)), "guidance": plan, "routes_to_review": review, "status": c.get("status"),
+        return {"minutes_left": max(0, round((self.deadline - time.time()) / 60)), "workers": workers_brief(self.opts), "guidance": plan, "routes_to_review": review, "status": c.get("status"),
                 "member_instructions": waiting,
                 "checkpoint": without_routes(c.get("checkpoint")), "audit_due": c.get("audit_due", False),
                 "new_notes": notes, "new_facts": new_facts[:80], "usable_facts": sum(1 for f in self.facts.values() if f.get("usable")), "running": running, "recent_rounds": recent}
 
     def tool_set_guidance(self, summary, guidance, lanes, elaboration="", stop=False, routes=None, checkpoint=None, instructions=None):
         body = {"summary": summary, "elaboration": elaboration, "guidance": guidance, "lanes": lanes, "stop": bool(stop), "instructions": instructions or [],
-                "worker_model": getattr(self.opts, "model_used", None)}
+                "worker_model": workers_name(self.opts)}
         self.saw("cited", self.named(summary, elaboration, guidance, json.dumps(lanes, ensure_ascii=False)))
         if routes is not None:
             body["routes"] = routes
@@ -4882,7 +5056,7 @@ def lead_board(guidance, facts, opts):
     to the first ones."""
     if not (guidance or {}).get("routes"):
         return guidance, []
-    pair = f"{getattr(opts, 'lead_model_used', None) or '?'} + {getattr(opts, 'model_used', None) or '?'}"
+    pair = f"{getattr(opts, 'lead_model_used', None) or '?'} + {workers_name(opts) or '?'}"
     ids = {r.get("id") for r in guidance["routes"]}
     routes, review = [], []
     for r in guidance["routes"]:
@@ -5011,6 +5185,7 @@ def resolve_prover_model(provider, model):
 
 def prover_round(api, campaign, round_, opts):
     """One round: a worker session with the tools, or the lead's structured answer."""
+    opts = round_opts(opts, round_)
     with ai_folder("oq-prove-") as tmp:
         workdir = pathlib.Path(os.path.realpath(tmp))
         lead = round_["kind"] == "lead"
@@ -5032,21 +5207,24 @@ def prover_round(api, campaign, round_, opts):
                 for f in box.facts.values():
                     out.write(json.dumps({"id": f["id"], "title": f["title"], "status": f["status"], "usable": bool(f.get("usable")),
                                           "statement": f["statement"]}, ensure_ascii=False) + "\n")
+            # A lead was cut at 30 minutes while it wrote its plan, and all of it was lost (22 December 2026, round 368): it has half as
+            # much again as a worker's round, and is told how long it has.
+            lead_answer = opts.round_seconds * 1.5
             stats = api.get(f"/api/prover/campaigns/{campaign['id']}").get("recent_rounds") or []
             plan, review = lead_board(campaign.get("guidance"), box.facts, opts)
-            (workdir / "lead.json").write_text(json.dumps({"problem": prover_problem(campaign, box, None), "previous": plan, "routes_to_review": review,
+            (workdir / "lead.json").write_text(json.dumps({"problem": prover_problem(campaign, box, None), "previous": plan, "routes_to_review": review, "workers": workers_brief(opts),
                                                            "checkpoint": without_routes(campaign.get("checkpoint")), "audit_due": campaign.get("audit_due", False), "notes": box.notes[-300:],
                                                            "member_instructions": box.waiting_instructions(),
                                                            "closest_facts": [box.brief(f) for f in closest], "newest_usable_facts": usable,
                                                            "rounds": stats[:60], "team_strategies": campaign.get("team_strategies") or [],
                                                            "related_strategies": campaign.get("related_strategies") or []},
                                                           ensure_ascii=False, indent=1), encoding="utf-8")
-            prompt = f"{SAFETY}\n\n" + PROVER_LEAD.format(lanes=max(1, opts.workers * 2), rules=PROVER_RULES, strategy=PROVER_STRATEGY) + "\n\nRead lead.json in the current folder to begin."
-            answer, model, seconds = run_ai(opts.provider, prompt, PROVER_SCHEMAS["lead"], workdir, model, True, opts.round_seconds, **ai_options(effort, getattr(opts, "procs", None)))
+            prompt = f"{SAFETY}\n\n" + PROVER_LEAD.format(minutes=max(1, round(lead_answer / 60)), lanes=max(1, opts.workers * 2), rules=PROVER_RULES, strategy=PROVER_STRATEGY) + "\n\nRead lead.json in the current folder to begin."
+            answer, model, seconds = run_ai(opts.provider, prompt, PROVER_SCHEMAS["lead"], workdir, model, True, lead_answer, **ai_options(effort, getattr(opts, "procs", None)))
             box.saw("cited", box.named(answer.get("summary"), answer.get("elaboration"), answer.get("guidance"), json.dumps(answer.get("lanes") or [], ensure_ascii=False)))
             box.flush(force=True)
             api.post(f"/api/prover/rounds/{round_['id']}/lead", {**answer, "instructions": [i for i in answer.get("instructions") or [] if str(i.get("response") or "").strip()],
-                                                                "worker_model": getattr(opts, "model_used", None), "generation_seconds": seconds})
+                                                                "worker_model": workers_name(opts), "generation_seconds": seconds})
             return round(seconds), str(answer.get("summary") or "")[:500]
         if not lead and round_.get("lane") is not None and "recent_rounds" not in campaign:
             try:
@@ -5085,6 +5263,8 @@ def prover_round(api, campaign, round_, opts):
                         if paid:
                             api_failed((p.stderr or out or "")[-2000:])
                         why = codex_error(out, p.stderr) if opts.provider == "codex" else (p.stderr or out or "")[-2000:]
+                        if not paid:
+                            check_signin_text(why if opts.provider == "codex" else f"{p.stderr or ''}\n{out or ''}"[-4000:], opts.provider)
                         check_limit_text(why, opts.provider)
                         check_service_text(why, opts.provider, model)
                         raise RuntimeError(f"{opts.provider} stopped with an error: {why.strip()[-300:]}")
@@ -5239,8 +5419,7 @@ class ProverRun:
                 time.sleep(min(300, max(30, (retry or time.time() + 60) - time.time())))
                 continue
             try:
-                got = self.api.post(f"/api/prover/campaigns/{campaign_id}/rounds", {"engine": self.opts.provider, "ai_model": self.opts.model_used, "client_name": f"{platform.node() or 'computer'} (prover)",
-                                                                               "offer_lead": bool(self.opts.lead), "lead_model": self.opts.lead_model_used})
+                got = claim_round(self.api, campaign_id, self.opts, bool(self.opts.lead))
             except ApiError as e:
                 # A failure of the network or the server (status 0 or 5xx) is waited out: one transient 500 once ended the worker
                 # for the rest of the run (16 December 2026). A refusal (4xx) still stops it.
@@ -5255,7 +5434,7 @@ class ProverRun:
                 return
             r, c = got["round"], got["campaign"]
             what = ("lead session" if r.get("session") else "lead") if r["kind"] == "lead" else f"lane {r['lane'] + 1}" + (f": {r['lane_task']['title']}" if r.get("lane_task") else "")
-            say(f"{time.strftime('%H:%M:%S')}  Worker {n}: round {r['id']}, {what}")
+            say(f"{time.strftime('%H:%M:%S')}  Worker {n}: round {r['id']}, {what}{round_said(r)}")
             try:
                 seconds, said = prover_round(self.api, c, r, self.opts)
                 self.api.post(f"/api/prover/rounds/{r['id']}/finish", {"seconds": seconds, "summary": said})
@@ -5310,6 +5489,7 @@ def cmd_prove(a):
     vars(a).update(prover_settings(a.provider, vars(a), wait=True))
     a.model_used = resolve_prover_model(a.provider, a.model)
     a.lead_model_used = resolve_prover_model(a.provider, a.lead_model)
+    strong_model_now(a)
     others = [p for p in ("claude", "codex") if p != a.provider and shutil.which(p) and tool_signed_in(p)]
     # Another engine checks the work when there is one: its acceptance then counts as an independent check.
     a.verifier = a.verifier or (others[0] if others else a.provider)
@@ -5334,7 +5514,7 @@ def cmd_prove(a):
         pass
     run = ProverRun(api, a, c["id"])
     a.should_stop = run.stopping
-    say(f"Campaign {c['id']}: {a.workers} worker(s) on {a.provider} ({a.model or 'default model'}), verified on {a.verifier} ({a.verifier_model or 'default model'}). "
+    say(f"Campaign {c['id']}: {a.workers} worker(s) on {a.provider} ({workers_name(a)}), verified on {a.verifier} ({a.verifier_model or 'default model'}). "
         f"Stop with: python3 oq.py prove stop --campaign {c['id']}")
     threads = [threading.Thread(target=run.worker, args=(i + 1, c["id"]), daemon=True) for i in range(a.workers)]
     for i, t in enumerate(threads):
@@ -5593,6 +5773,7 @@ class Service:
 
         def read_tools():
             extend_path()
+            renew_signin_holds()
             tools = {n: {"installed": bool(shutil.which(n)), "signed_in": False} for n in ("claude", "codex")}
 
             def check(name):
@@ -5644,6 +5825,7 @@ class Service:
         projects = [{**p, "paused": project_key(cfg.get("url") or "", p["id"]) in paused} for p in projects]
         if allowed and projects and all(p["paused"] for p in projects):
             allowed, reason, retry = False, "All your projects are paused.", None
+        retry = shown_retry(reason, retry)
         procedures = [{**x, "on": procedure_on(limits, x["id"]), "default_on": x["id"] in PROCEDURES_ON} for x in new_procedures(cfg.get("url"))] if cfg.get("url") else []
         return {"refreshing": checking_tools or project_state is None or status is None, "checking_tools": checking_tools,
                 "loading_projects": project_state is None, "checking_usage": status is None,
@@ -5771,6 +5953,7 @@ def make_handler(service, token, port):
                 if name not in TOOL_LOGIN or not shutil.which(name):
                     raise Stop("Install this tool first.")
                 service.invalidate("tools", "usage-" + name)
+                Ledger().signing_in(name)
                 if name == "claude":
                     open_login_terminal(name)
                 else:
@@ -7069,7 +7252,7 @@ def parser():
     pv.add_argument("--minutes", type=int, default=120, help="running time of this computer, 0 for no limit")
     pv.add_argument("--round-minutes", type=int, default=30, help="maximum length of one worker session")
     pv.add_argument("--provider", choices=["claude", "codex"], help="the AI of the workers and the lead")
-    pv.add_argument("--model", help="model of the sub-agents")
+    pv.add_argument("--model", help="model of the sub-agents for every round (default: adaptive, a usual model and the strongest one for the lanes that prove hard)")
     pv.add_argument("--lead-model", help="model of the main agent")
     pv.add_argument("--lead-effort", default="high")
     pv.add_argument("--worker-effort", default="high")
@@ -7208,7 +7391,7 @@ details.adv[open] summary{margin-bottom:8px}
 .wmodel>small{color:var(--muted)}.wrow{padding-block:14px}.wrow:last-child{padding-bottom:2px}
 .seg{gap:4px;margin:8px 0 12px}.seg button{padding:8px 14px}.seg button:hover{border-color:var(--accent)}
 .proof-models{margin:8px 0;padding:16px 0 4px;border-block:1px solid var(--line)}
-.proof-models h3{margin:0 0 10px;font-size:15px}.run-form>h3{font-size:15px}
+.proof-models h3{margin:0 0 10px;font-size:15px}.proof-models .proof-adaptive{grid-column:1/-1;margin:-6px 0 6px}.run-form>h3{font-size:15px}
 .run-form .note,.run-form .hint{line-height:1.6}.run-form textarea{min-height:125px}
 .mode-pick{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin:0}
 .mode-pick .block{grid-column:1/-1;color:var(--muted)}.mode-pick .check{cursor:pointer}
@@ -7256,6 +7439,8 @@ main.chat-page{max-width:none;padding:0;background:var(--panel);height:100vh;hei
 .chat-identity{flex:1;min-width:0;padding-right:8px}
 .chat-identity h1{font-size:16px;line-height:1.4;font-weight:650;letter-spacing:-.02em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin:0 0 3px}
 #chat-status{font-size:12px;color:var(--muted);line-height:1.4}
+.row-acts{display:flex;flex-wrap:wrap;gap:8px;flex:none}
+.signin-hint{display:block;margin-top:4px;color:var(--warn)}
 .chat-state:before{content:'';display:inline-block;width:7px;height:7px;border-radius:100%;background:currentColor;vertical-align:1px;margin-right:6px}
 .chat-state.good{color:var(--good)}.chat-state.warn{color:var(--warn)}.chat-state.bad{color:var(--bad)}
 .chat-action,.chat-send{display:inline-flex;align-items:center;justify-content:center;gap:7px;flex-shrink:0;cursor:pointer;background:transparent;color:inherit;border:1px solid transparent;text-decoration:none;font:inherit;font-weight:550;font-size:13px;border-radius:10px;padding:8px 11px;transition:background .16s,border-color .16s}
@@ -7383,7 +7568,7 @@ const hero=()=>{if(!S.connected)return`<section class="panel hero hold"><span cl
  if(S.running&&S.stopping)return`<section class="panel hero hold" aria-live=polite><span class=dot></span><div><b>Stopping</b><span>The task under way finishes first, so that its work is not lost. The client takes no new task, and stops as soon as it is done.</span></div><button class=btn disabled title="Stop was pressed: the client stops after the task under way">Stopping…</button></section>`;
  if(S.running&&S.checking_usage)return`<section class="panel hero" role=status><span class=dot></span><div><b>Checking subscription usage…</b></div><button class=btn data-a=stop>Stop</button></section>`;
  if(S.running&&S.allowed){const c=S.current,pj=c&&(S.projects||[]).find(p=>p.id===c.project_id),mins=c?Math.max(1,Math.round((Date.now()/1000-c.started)/60)):0;return`<section class="panel hero on" aria-live=polite><span class=dot></span><div><b>Working for your projects</b><span>Using ${e(toolName(S.provider))}. ${c?'Your limits are checked before each task.':'Between tasks: it checks the queue every minute, within your limits.'}</span>${c?`<div class=now><small>Now</small><b title="${e(c.kind+(c.subject?': '+c.subject:''))}">${e(c.kind)}${c.subject?': '+e(c.subject):''}</b><span>${pj?e(pj.title)+' · ':''}for ${mins} min${c.model?' · '+e(c.model):''}</span></div>`:''}</div><button class=btn data-a=stop>Stop</button></section>`}
- if(S.running)return`<section class="panel hero hold"><span class=dot></span><div><b>On hold</b><span>${e(S.reason)}${S.retry_at?' Resumes around '+e(when(S.retry_at))+'.':''}</span></div>${limitLink(S.reason)}<button class=btn data-a=stop>Stop</button></section>`;
+ if(S.running)return`<section class="panel hero hold"><span class=dot></span><div><b>${signinTool(S.reason)?'On hold: sign in to '+toolName(signinTool(S.reason)):'On hold'}</b><span>${e(S.reason)}${signinTool(S.reason)?' Work resumes by itself afterwards.'+signinHint(signinTool(S.reason)):''}${S.retry_at?' Resumes around '+e(when(S.retry_at))+'.':''}</span></div>${limitLink(S.reason)}<button class=btn data-a=stop>Stop</button></section>`;
  return`<section class="panel hero"><span class=dot></span><div><b>Not running</b><span>Background tasks are stopped.</span></div><button class="btn primary" data-a=start ${S.provider?'':'disabled'}>Start</button></section>`};
 const toolName=t=>t==='claude'?'Claude':t==='codex'?'ChatGPT':'AI';
 // One figure of today: its value, what it is out of, a bar when there is a cap, and the cap the user set as a mark.
@@ -7406,10 +7591,10 @@ const fmtSec=x=>x>=3600?fmtMin(x/60):x>=60?Math.round(x/60)+' min':Math.max(1,x|
 const recent=()=>`<section class=panel><h2>Recent work</h2>${(S.recent||[]).map(x=>{const o=OUT[x.outcome]||[x.outcome,'muted'],p=(S.projects||[]).find(q=>q.id===x.project_id);return`<div class=row><div><b>${e(x.kind)}${x.subject?': '+e(x.subject):''}</b><small>${p?e(p.title)+' · ':''}${e(when(x.at))} · took ${fmtSec(x.seconds)}${x.model?' · '+e(x.model):''}</small>${x.summary?`<small class=clamp title="${e(x.summary)}">${e(x.summary)}</small>`:''}</div><span class="pill ${o[1]}" title="${x.outcome==='released'?'Given back to the queue for another computer or a later try':''}">${o[0]}</span></div>`}).join('')||'<div class=empty>Nothing yet since this app opened. Each finished task appears here, with its result.</div>'}</section>`;
 const projects=()=>`<section class=panel><h2>Your projects</h2>${S.loading_projects?'<div class=empty role=status>Loading projects…</div>':S.projects.map(p=>`<div class="row ${p.paused?'off':''}"><div><b>${e(p.title)}</b><small>${p.unavailable?'Could not read its work queue':p.paused?'Paused here: this computer takes none of its work':(p.waiting?p.waiting+' task'+(p.waiting>1?'s':'')+' waiting':'Nothing waiting')+(p.running?' · '+p.running+' under way':'')}${p.review?' · '+p.review+' reference'+(p.review>1?'s':'')+' to validate on the platform':''}</small></div><button class=toggle role=switch aria-checked=${!p.paused} title="${p.paused?'Let this computer take work from this project again':'This computer stops taking work from this project; computers of other members still do'}" aria-label="${e(p.title)}: ${p.paused?'paused':'active'}" data-pswitch=${p.id}>${p.paused?'Paused':'Active'}<i></i></button></div>`).join('')||'<div class=empty>You are in no project yet. Join one on the platform: it appears here.</div>'}</section>`;
 const onboard=()=>{const ai=['claude','codex'].some(n=>S.tools?.[n]?.signed_in),done=[ai,S.connected,S.running],next=done.indexOf(false);return`<section class="panel start"><h2>Get started</h2><p class=hint>Three short steps, with no command to type.</p><ol class=steps>${[['Sign in to Claude or ChatGPT','Your own subscription does the work, on this computer.'],['Connect to the platform','Paste the personal key from your profile page.'],['Choose your AI and start','Select a provider in Accounts. You can start or stop background work from Home.']].map(([l,d],i)=>`<li class="${done[i]?'ok':i===next?'next':''}"><i>${done[i]?'✓':i+1}</i><span><b>${l}</b><small>${d}</small></span></li>`).join('')}</ol><button class="btn primary" data-go=account>Open Accounts</button></section>`};
-const danusLine=()=>{const r=S.danus_run||{};if(!r.active)return'';const w=r.status==='waiting';return`<section class="panel row ${w?'':'on'}" style="align-items:center"><div><b>${w?(r.retry_at?`Proof search paused until ${e(when(r.retry_at))}`:'Proof search paused until the limit resets'):'Proof search running'}</b><small>${w?'It continues by itself after the reset. Keep this app open.':`${r.fact_count||0} new fact${r.fact_count===1?'':'s'} so far.`}</small></div><button class=btn data-go=danus>Open</button></section>`};
+const danusLine=()=>{const r=S.danus_run||{};if(!r.active)return'';const w=r.status==='waiting',st=w?signinTool(r.wait_reason):null;return`<section class="panel row ${w?'':'on'}" style="align-items:center"><div><b>${st?`Proof search paused: sign in to ${toolName(st)}`:w?(r.retry_at?`Proof search paused until ${e(when(r.retry_at))}`:'Proof search paused until the limit resets'):'Proof search running'}</b><small>${st?'It continues by itself once you have signed in.'+signinHint(st):w?'It continues by itself after the reset. Keep this app open.':`${r.fact_count||0} new fact${r.fact_count===1?'':'s'} so far.`}</small></div><div class=row-acts>${st&&!(S.running&&signinTool(S.reason)===st)?signinBtn(st):''}<button class=btn data-go=danus>Open</button></div></section>`};
 // Each AI signed in here has its own status: one at its subscription limit leaves the other one at work, as the main AI or as the
 // independent checker of the other one's work.
-const aiStatus=()=>{const H=(S.day&&S.day.holds)||{},on=['claude','codex'].filter(t=>S.tools?.[t]?.signed_in);if(on.length<2&&!on.some(t=>H[t]))return'';return`<section class="panel ai-status" aria-label="Status of each AI">${on.map(t=>{const h=H[t],n=t==='claude'?'Claude':'ChatGPT',main=t===S.provider;const k=t==='claude'&&S.claude_api?.active;return`<div class="row ${h&&!k?'hold':'on'}"><span class=dot></span><b>${n}</b><small>${main?'main AI':'checks the other one'}</small><span class=grow></span><span>${k?(h?`Subscription on hold until ${e(when(h.until))}: working with your API key`:'Working with your API key')+` (${money(S.claude_api.spent)}${S.claude_api.cap?' of '+money(S.claude_api.cap):''} this month)`:h?`On hold until ${e(when(h.until))}: ${e(h.reason)}`:'Available'}</span></div>`}).join('')}</section>`};
+const aiStatus=()=>{const H=(S.day&&S.day.holds)||{},on=['claude','codex'].filter(t=>S.tools?.[t]?.signed_in||H[t]&&S.tools?.[t]?.installed);if(on.length<2&&!on.some(t=>H[t]))return'';return`<section class="panel ai-status" aria-label="Status of each AI">${on.map(t=>{const h=H[t],n=t==='claude'?'Claude':'ChatGPT',main=t===S.provider;const k=t==='claude'&&S.claude_api?.active;return`<div class="row ${h&&!k?'hold':'on'}"><span class=dot></span><b>${n}</b><small>${main?'main AI':'checks the other one'}</small><span class=grow></span><span>${k?(h?(signinTool(h.reason)?'Subscription signed out':`Subscription on hold until ${e(when(h.until))}`)+`: working with your API key`:'Working with your API key')+` (${money(S.claude_api.spent)}${S.claude_api.cap?' of '+money(S.claude_api.cap):''} this month)`:h&&signinTool(h.reason)?'Signed out: sign in again to use it':h?`On hold until ${e(when(h.until))}: ${e(h.reason)}`:'Available'}</span>${h&&signinTool(h.reason)&&!(main&&signinTool(S.reason))?signinBtn(t,'Sign in','btn sm'):''}</div>`}).join('')}</section>`};
 const home=()=>`<h1>Home</h1><p class=sub>Background work, usage and active projects on this computer.</p>${updateBanner()}${danusLine()}${debugLine()}${S.checking_tools&&!S.provider?'<section class=panel role=status>Checking accounts…</section>':!S.connected||!S.provider?onboard():hero()+aiStatus()+usage()+`<div class=grid>${projects()}${recent()}</div>`+setupBox()}<details class=panel data-keep=log ${OPEN.has('log')?'open':''}><summary>Full activity log</summary><div class=log tabindex=0>${S.log.slice().reverse().map(x=>`<div><span>${e(x.at)}</span>${e(x.text)}</div>`).join('')||'<div class=empty>Nothing yet.</div>'}</div></details>`;
 // On every page but Home: where the client stands, in one line.
 const topbar=()=>{if(view==='home'||!S)return'';const c=S.current,[t,x]=!S.connected?['hold','Not connected']:S.running&&S.stopping?['hold','Stopping after the task under way']:S.running&&S.checking_usage?['','Checking usage…']:S.running&&S.allowed?['on',c?'Working: '+c.kind+(c.subject?': '+c.subject:''):'Working: between tasks']:S.running?['hold','On hold: '+S.reason]:['','Not running'];return`<div class="top ${t}" role=status><span class=dot></span><span title="${e(x)}">${e(t==='on'?'Working · '+toolName(S.provider):S.connected&&S.running&&S.stopping?'Stopping':t==='hold'&&S.connected?'On hold':x)}</span><button class=link data-go=home title="See background work and status on Home">Home</button></div>`};
@@ -7453,7 +7638,7 @@ const limits=()=>{const cur=preset(draft),codex=S.tools?.codex?.signed_in||S.pro
 <section class="panel schedule"><h2>Working hours</h2><label class=check>${sw('data-hall',!draft.hours,'All day')} <span><b>All day</b></span></label>${draft.hours?`<div class=hours><label class=f>From<select data-h=0>${hourOpts(h1)}</select></label><label class=f>Until<select data-h=1>${hourOpts(h2)}</select></label></div><p class=hint>Overnight works too, for example from 22:00 until 07:00.</p>`:''}</section></div>${saveBar()}`};
 const setupBox=()=>{const n=(draft||S.limits).kinds.length,l=preset(S.limits);return`<section class=panel><h2>This computer</h2><div class=row><div><b>Work</b><small>${n} kind${n===1?'':'s'} of work turned on</small></div><button class=btn data-go=work aria-label="Change work settings">Change</button></div><div class=row><div><b>Limits</b><small>${l==='custom'?'Custom':PRESETS[l][0]} · ${capText(S.limits.tasks_per_day)} tasks and ${S.limits.minutes_per_day?S.limits.minutes_per_day+' minutes':'no time cap'} a day${S.limits.hours?' · '+e(S.limits.hours.replace('-',':00 to '))+':00':''}</small></div><button class=btn data-go=limits aria-label="Change usage limits">Change</button></div></section>`};
 const toolError=(n,x)=>{const j=(x.installed?S.jobs['login-'+n]:S.jobs['install-'+n])||{};return j.running||!j.error?'':`<div class=err role=alert>${e(j.error)}</div>`};
-const account=()=>{const t=n=>{const x=S.tools[n],j=S.jobs['install-'+n]?.running,g=S.jobs['login-'+n]?.running;return`<div class=row><div><b>${toolName(n)}</b><small>${x.installed?(x.signed_in?'Installed and signed in':'Installed, sign-in needed'):'Not installed'}${x.via_app?' · from Claude for Mac':''}</small>${toolError(n,x)}</div>${!x.installed?`<button class=btn data-tool=install data-n=${n} ${j?'disabled':''}>${j?'Installing…':'Install'}</button>`:!x.signed_in?`<button class="btn primary" data-tool=login data-n=${n} ${g?'disabled':''}>${g?'Check your browser…':'Sign in'}</button>`:`<button class=btn data-use=${n} title="Use ${toolName(n)} for background work on this computer" ${S.provider===n?'disabled':''}>${S.provider===n?'In use':'Use '+toolName(n)}</button>`}</div>`};
+const account=()=>{const t=n=>{const x=S.tools[n],j=S.jobs['install-'+n]?.running,g=S.jobs['login-'+n]?.running;return`<div class=row><div><b>${toolName(n)}</b><small>${x.installed?(!x.signed_in?'Installed, sign-in needed':signinTool(S.day?.holds?.[n]?.reason)?'Its service refused this login: sign in again':'Installed and signed in'):'Not installed'}${x.via_app?' · from Claude for Mac':''}</small>${toolError(n,x)}${signinHint(n)}</div>${!x.installed?`<button class=btn data-tool=install data-n=${n} ${j?'disabled':''}>${j?'Installing…':'Install'}</button>`:!x.signed_in?`<button class="btn primary" data-tool=login data-n=${n} ${g?'disabled':''}>${g?'Check your browser…':'Sign in'}</button>`:`<div class=row-acts>${bill(n)==='api'?'':`<button class=btn data-tool=login data-n=${n} ${g?'disabled':''} title="Renews ${toolName(n)}’s login before it expires, for instance before a long proof search, or changes the account. Work under way goes on.">${g?'Check your browser…':'Sign in again'}</button>`}<button class=btn data-use=${n} title="Use ${toolName(n)} for background work on this computer" ${S.provider===n?'disabled':''}>${S.provider===n?'In use':'Use '+toolName(n)}</button></div>`}</div>`};
  return`<h1>Accounts</h1><p class=sub>Manage sign-in, billing and updates for this computer.</p><section class=panel><h2>1. Choose your AI</h2>${S.checking_tools?'<div class=empty role=status>Checking sign-in…</div>':t('claude')+t('codex')}</section><section class=panel><h2>2. Platform connection</h2>${S.connected?`<div class=row><div><b>Connected</b><small>${e(S.url)}</small></div><button class="btn danger" data-a=disconnect>Disconnect</button></div>`:`<label class=f>Platform address<input type=text id=url data-c=url value="${e(CF.url??(S.url||'https://projects.ludovicpatey.com'))}"></label><label class=f>Personal key<small>Create it on your profile page on the platform, then paste it here.</small><input type=password id=key data-c=key autocomplete=off placeholder="ouk_…" value="${e(CF.key||'')}"></label>${connectErr||S.error?`<div class=err id=cerr role=alert>${e(connectErr||S.error)}</div>`:''}<button class="btn primary" data-a=connect ${connecting?'disabled':''}>${connecting?'Connecting…':'Connect'}</button>`}</section><section class=panel><h2>3. Billing</h2><p class=hint>Choose how each provider charges for work on this computer.</p>${claudeBilling()}${(()=>{const v=bill('codex');return`<fieldset class=billing><legend>ChatGPT</legend><label class=check><input type=radio name=billing-codex data-billing="codex:subscription" ${v==='subscription'?'checked':''}> <span><b>My subscription only</b> (recommended). ChatGPT API keys on this computer are ignored.</span></label><label class=check><input type=radio name=billing-codex data-billing="codex:api" ${v==='api'?'checked':''}> <span><b>Allow a paid API key.</b> The provider charges each use of ChatGPT.</span></label></fieldset>`})()}<div class=note>If you turned on <b>usage credits</b> in your Claude settings, background work can spend them after your plan limit. Keep them off, or set a monthly cap.</div></section>${updatesPanel()}${debugPanel()}`};
 // Updates: the version, its check, and whether the engine updates itself. The installer of the app is never run by itself.
 const DEBUG_TEXT='Each AI process this computer runs (its prompt, its whole output, its exit code and time), each call to the platform, the log and each task\'s outcome are sent to the platform, with keys, tokens, e-mail addresses and account ids removed. The owners of a project read those of its tasks through an audit key, for 30 days; private conversations stay hidden. It uses disk space and bandwidth: turn it off once the problem is understood.';
@@ -7466,12 +7651,18 @@ const runLabels={starting:['Starting','warn'],running:['Running','good'],finishi
 // A run that waits for a usage limit to reset continues by itself: say when, that nothing is lost, and what the person need not do.
 // A hold that comes from a limit set here says where to change it: the AI's own limit only resets (8 December 2026). The same patterns
 // as public/assets/js/client-limit.js on the platform.
-const limitPlace=r=>{r=String(r||'');return/^Outside your working hours|^Daily (?:task|time|token) limit reached|usage is at \d+%, and your limit is \d+%/.test(r)?'limits':/reached your cap of \$/.test(r)?'accounts':/\(stop set at \d+%\)/.test(r)?'run':/^Paused by you|paused on this computer/.test(r)?'paused':null};
-const limitLink=r=>{const p=limitPlace(r);return p==='limits'?'<button class="btn sm" data-go=limits title="Opens the Limits page, where the daily caps, the working hours and the share of your subscription this computer may use are set.">Change the limit</button>':p==='accounts'?'<button class="btn sm" data-go=account title="Opens the Accounts page, where the monthly cap of your Claude API key is set.">Change the cap</button>':''};
-const waitText=r=>{const left=r.retry_at?Math.max(0,r.retry_at-Date.now()/1000):0;return`${e(r.wait_reason||'Your usage limit is reached.')} It continues by itself${r.retry_at?`, in about ${fmtMin(left/60)}`:' once the limit resets'}: keep this app open and this computer awake. Nothing found so far is lost, and the waiting time does not count in the ${r.minutes?fmtMin(r.minutes)+' of ':''}running time.`};
+const limitPlace=r=>{r=String(r||'');return/^Outside your working hours|^Daily (?:task|time|token) limit reached|usage is at \d+%, and your limit is \d+%/.test(r)?'limits':/reached your cap of \$/.test(r)?'accounts':/\(stop set at \d+%\)/.test(r)?'run':/^Paused by you|paused on this computer/.test(r)?'paused':/^(?:Claude|ChatGPT)(?:'s login on this computer has expired| refused the login of this computer): sign in again/.test(r)?'signin':null};
+// An expired login waits for its user: the button is beside every message that says so. Signing in changes nothing else.
+const signinTool=r=>limitPlace(r)==='signin'?(/^ChatGPT/.test(r)?'codex':'claude'):null,SIGNING={};
+const signinBtn=(t,label='',cls='btn primary')=>{const busy=S.jobs['login-'+t]?.running;return`<button class="${cls}" data-tool=login data-n=${t} ${busy?'disabled':''} title="Opens ${toolName(t)}’s own sign-in. Work under way, your projects and your settings are kept.">${busy?'Check your browser…':label||'Sign in to '+toolName(t)}</button>`};
+const signedOut=t=>!S.tools?.[t]?.signed_in||!!signinTool(S.day?.holds?.[t]?.reason);
+// The hint goes once the sign-in is seen. A login renewed early looks the same before and after: its hint only lasts two minutes.
+const signinHint=t=>{const x=SIGNING[t];if(!x)return'';if(Date.now()-x.at>(x.out?6e5:12e4)||x.out&&!signedOut(t)){delete SIGNING[t];return''}return`<small class=signin-hint role=status>${t==='claude'?'Finish in the terminal window that opened, then in your browser.':'Finish in your browser.'}${x.out?' This page notices within a minute.':''}</small>`};
+const limitLink=r=>{const p=limitPlace(r);return p==='limits'?'<button class="btn sm" data-go=limits title="Opens the Limits page, where the daily caps, the working hours and the share of your subscription this computer may use are set.">Change the limit</button>':p==='accounts'?'<button class="btn sm" data-go=account title="Opens the Accounts page, where the monthly cap of your Claude API key is set.">Change the cap</button>':p==='signin'?signinBtn(signinTool(r)):''};
+const waitText=r=>{const st=signinTool(r.wait_reason);if(st)return`${toolName(st)} is signed out on this computer. Sign in again, and the search goes on by itself within a minute: keep this app open. Nothing found so far is lost, and the waiting time does not count in the ${r.minutes?fmtMin(r.minutes)+' of ':''}running time.${signinHint(st)}`;const left=r.retry_at?Math.max(0,r.retry_at-Date.now()/1000):0;return`${e(r.wait_reason||'Your usage limit is reached.')} It continues by itself${r.retry_at?`, in about ${fmtMin(left/60)}`:' once the limit resets'}: keep this app open and this computer awake. Nothing found so far is lost, and the waiting time does not count in the ${r.minutes?fmtMin(r.minutes)+' of ':''}running time.`};
 // The run in one card: its state, what it produced, the conversation with its main agent, the meters while it runs, and the facts it used.
 const runStatus=r=>{if(!r.status||r.status==='idle')return'';const l=runLabels[r.status]||[r.status,''];const active=r.active,sec=r.active_seconds||0;
- const title=r.status==='waiting'?(r.retry_at?`Proof search paused until ${e(when(r.retry_at))}`:'Proof search paused until the limit resets'):`Proof search: ${e(l[0])}`;
+ const title=r.status==='waiting'?signinTool(r.wait_reason)?`Proof search paused: sign in to ${toolName(signinTool(r.wait_reason))}`:(r.retry_at?`Proof search paused until ${e(when(r.retry_at))}`:'Proof search paused until the limit resets'):`Proof search: ${e(l[0])}`;
  const why=r.status==='waiting'?waitText(r)+(limitPlace(r.wait_reason)==='run'?' This is the stop chosen for this run: a new run can use a higher one.':''):r.status==='finishing'?'The time is up: each agent finishes the round it is in, so that its work is not lost, then stops (at most 60 more minutes).':active?'Your limits are checked continuously.':r.stop_reason?(r.status==='failed'?'Stopped: '+e(r.stop_reason):'Stopped at '+e(r.stop_reason)+'.'):'';
  const ai=r.engine?(r.engine==='claude'?'Claude':'ChatGPT')+' agents':'';
  const nf=`${r.fact_count||0} new fact${r.fact_count===1?'':'s'}`,tally=[S.connected&&canChat(r)?`<button class=linkish data-fc-tab=produced title="Show the facts this run produced">${nf}</button>`:nf,active?'':`${fmtMin(sec/60)} of computing`,ai].filter(Boolean).join(' · ');
@@ -7496,9 +7687,10 @@ const proofDrafts={};
 const PO={};
 const proofSettings=()=>proofDrafts[proverTool(S.danus)]??={...(S.models?.prover?.choices||{})};
 const proofModels=()=>{const p=proverTool(S.danus),cfg=S.models?.prover;if(!cfg)return'';const saved=proofSettings();
- const list=(S.models.suggest[p]||[]).filter(o=>o.id!=='auto'),named=id=>{const o=list.find(x=>x.id===id);return o?shortOf(o):(S.models.names||{})[id]||id};
- const inputs=(title,m,k)=>{const val=saved[m]||'',other=!!PO[p+m];return`<div><h3>${title}</h3><label class=f>Model<select data-pm=${m} aria-label="Model for ${title}">${optsHtml([{id:'',label:'Default · '+named(cfg.defaults[m])},...list.map(o=>({id:o.id,label:o.short?o.label:short(o.label),group:o.group})),...(!val||other||list.some(o=>o.id===val)?[]:[{id:val,label:named(val)}]),{id:'__other',label:'Other model…'}],other?'__other':val)}</select></label>${other?`<label class=f>Exact model name<input type=text aria-label="Exact model name for ${title}" data-proof-setting=${m} value="${e(val)}" placeholder="${e(cfg.defaults[m])}" maxlength=120 required></label>`:''}<label class=f>Reasoning effort<select aria-label="Reasoning effort for ${title}" data-proof-setting=${k}>${optsHtml(cfg.efforts.map(x=>({id:x,label:({low:'Low',medium:'Medium',high:'High',xhigh:'Extra high',max:'Max'})[x]})),saved[k]||'high')}</select></label></div>`};
- return`<div class="grid proof-models">${inputs('Main agent', 'lead_model','lead_effort')}${inputs('Sub-agents','model','worker_effort')}</div>`};
+ const list=(S.models.suggest[p]||[]).filter(o=>o.id!=='auto'),named=id=>{const o=list.find(x=>x.id===id);return o?shortOf(o):(S.models.names||{})[id]||id},family=id=>named(id).split(',')[0];
+ const pair=cfg.defaults.strong_model?[family(cfg.defaults.model),family(cfg.defaults.strong_model)]:null;
+ const inputs=(title,m,k)=>{const val=saved[m]||'',other=!!PO[p+m];return`<div><h3>${title}</h3><label class=f>Model<select data-pm=${m} aria-label="Model for ${title}">${optsHtml([{id:'',label:m==='model'&&pair?'Default · Adaptive':'Default · '+named(cfg.defaults[m])},...list.map(o=>({id:o.id,label:o.short?o.label:short(o.label),group:o.group})),...(!val||other||list.some(o=>o.id===val)?[]:[{id:val,label:named(val)}]),{id:'__other',label:'Other model…'}],other?'__other':val)}</select></label>${other?`<label class=f>Exact model name<input type=text aria-label="Exact model name for ${title}" data-proof-setting=${m} value="${e(val)}" placeholder="${e(cfg.defaults[m])}" maxlength=120 required></label>`:''}<label class=f>Reasoning effort<select aria-label="Reasoning effort for ${title}" data-proof-setting=${k}>${optsHtml(cfg.efforts.map(x=>({id:x,label:({low:'Low',medium:'Medium',high:'High',xhigh:'Extra high',max:'Max'})[x]})),saved[k]||'high')}</select></label></div>`};
+ return`<div class="grid proof-models">${inputs('Main agent', 'lead_model','lead_effort')}${inputs('Sub-agents','model','worker_effort')}${pair?`<p class="hint proof-adaptive" aria-live=polite>${saved.model||PO[p+'model']?`The model you chose for the sub-agents does every round. <b>Default</b> is adaptive: ${e(pair[0])} for most rounds, ${e(pair[1])} for the hard ones.`:`<b>Adaptive sub-agents:</b> ${e(pair[0])} starts each task. ${e(pair[1])}, stronger and heavier on your plan, takes the tasks the main agent marks as the main obstacle and those a round left unfinished: at most half of the rounds. If ${e(pair[1])} reaches its own limit, ${e(pair[0])} does them all.`}</p>`:''}</div>`};
 const runForm=()=>{const l=S.limits;if(!R||!S.projects.some(p=>p.id===R.project_id&&!p.paused)){R={project_id:(S.projects.find(p=>!p.paused)||{}).id||0,goal:'',prompt:R?.prompt||'',minutes:120,stop_session:Math.min(40,l.max_session_percent),stop_weekly:Math.min(50,l.max_weekly_percent),on_limit:'resume',workers:l.danus_workers,finish_round:1,preset:'suggested',qs:[]};applyChoice('suggested')}R.qs=R.qs||[];
   // The questions of the project are loaded whenever they are missing: after a run starts (O is emptied), or after a load that failed.
   if(!O[R.project_id]&&!((OF[R.project_id]||0)>Date.now()))options();
@@ -7663,13 +7855,14 @@ function chatTurn(m,i){
   </article>`
 }
 const chatTitle=r=>S.projects?.find(p=>+p.id===+r.project_id)?.title||r.project_name||'Proof search';
-const chatStatus=r=>`<span class="chat-state ${runLabels[r.status]?.[1]||''}">${e(runLabels[r.status]?.[0]||r.status)}</span> <span class=chat-count>· ${+r.fact_count||0} new fact${+r.fact_count===1?'':'s'}</span>`;
+const chatStatus=r=>`<span class="chat-state ${runLabels[r.status]?.[1]||''}">${e(r.status==='waiting'&&signinTool(r.wait_reason)?'Waiting for you to sign in':runLabels[r.status]?.[0]||r.status)}</span> <span class=chat-count>· ${+r.fact_count||0} new fact${+r.fact_count===1?'':'s'}</span>`;
 const chatHeader=r=>{
   const cid=PC.data?.conversation_id;
   const mail=cid&&/^https?:\/\//i.test(S.url)?`${S.url.replace(/\/$/,'')}/#/p/${r.project_id}/conversations/${cid}`:'';
   return `<div class=chat-identity><h1 title="${e(chatTitle(r))}">${chatMarkdown(chatTitle(r),true)}</h1><div id=chat-status>${chatStatus(r)}</div></div>
     ${mail?`<a class=chat-action href="${e(mail)}" target="_blank" rel="noopener noreferrer" aria-label="Open in Mail" title="Open the entire conversation in Mail">${chatIcon('mail')}<span>Mail</span></a>`:''}
     <button class="chat-action chat-details" data-a=chat-details title="See run details, limits and settings" aria-label="Run details">${chatIcon('details')}<span>Run details</span></button>
+    ${r.status==='waiting'&&signinTool(r.wait_reason)?signinBtn(signinTool(r.wait_reason),'Sign in','btn sm primary'):''}
     ${r.active?`<button class="chat-action chat-stop" data-a=danusstop title="Stop this search and keep its results" aria-label="Stop now" ${r.status==='stopping'?'disabled':''}>${chatIcon('stop',17)}<span>Stop</span></button>`:''}`
 };
 const proverConversation=r=>{
@@ -7930,7 +8123,7 @@ document.addEventListener('click',ev=>{pressing=false;const b=ev.target.closest(
   view=next;history.replaceState(null,'','#'+view);msg='';draft={...S.limits};MD=null;MO={};BD=null;render();
   window.scrollTo(0,0);
   const title=document.querySelector('main h1');if(title){title.tabIndex=-1;title.focus({preventScroll:true})}
-  return}if(b.dataset.pswitch){const q=S.projects.find(p=>p.id===+b.dataset.pswitch);return call('/api/project/pause',{project_id:q.id,paused:!q.paused})}if(b.dataset.tool)return call('/api/tool/'+b.dataset.tool,{tool:b.dataset.n});if(b.dataset.use)return call('/api/limits',{}).then(()=>call('/api/start',{provider:b.dataset.use}));const x=b.dataset.a;if(x==='prover-send')return submitChat();if(x==='prover-retry')return requestLead({retry:true});if(x==='prover-reload'){PC.error='';return render()}if(x==='start')call('/api/start',{provider:S.provider});if(x==='stop'){S.stopping=true;render();call('/api/stop')}if(x==='disconnect'&&confirm('Disconnect this computer?'))call('/api/disconnect');if(x==='connect'&&!connecting){CF={url:document.getElementById('url').value,key:document.getElementById('key').value};connecting=true;connectErr='';render();call('/api/connect',CF).then(()=>{connecting=false;if(msg){connectErr=msg;msg=''}else{CF={};connectErr=''}render();document.getElementById('cerr')?.scrollIntoView({block:'center'})})}if(x==='save')saveAll();if(x==='discard'){draft={...S.limits};MD=null;MO={};render()}if(x==='updatecheck'){checking=true;render();call('/api/update/check').finally(()=>{checking=false;render()})}if(x==='updateapply'&&confirm('Install version '+S.update.latest+' now?\n\n'+updateEffect(S.update)+(S.update.mode==='engine'?' Your settings, accounts and projects are kept.':''))){updating=true;render();call('/api/update/apply').finally(()=>{if(msg){updating=false;render()}else setTimeout(()=>{updating=false;load()},6000)})}if(x==='updateauto')call('/api/update/auto',{on:!S.update.auto});if(x==='backupnow')call('/api/backup/run');if(x==='backupopen')call('/api/backup/open');if(x==='backupsave'){if(!document.querySelector('[data-b=keep]').reportValidity())return;document.activeElement?.blur();call('/api/backup/settings',BD).then(()=>{if(!msg){BD=null;render()}})}if(x==='debugtoggle'){const on=!S.debug?.on;if(on&&!confirm('Record everything for an audit?\n\n'+DEBUG_TEXT))return;call('/api/debug',{on})}if(x==='debugsend')call('/api/debug',{send:true});if(x==='apikeysave'){const i=document.getElementById('akey'),v=i?.value||'';if(i)i.value='';call('/api/claude-api-key',{key:v}).then(()=>{AKE=msg;msg='';if(!AKE)AKR=0;render();document.getElementById('akerr')?.scrollIntoView({block:'center'})})}if(x==='apikeyreplace'){AKR=1;AKE='';render()}if(x==='apikeycancel'){AKR=0;AKE='';render()}if(x==='apikeyremove'&&confirm('Remove the Claude API key from this computer? Claude then works only with your subscription, unless a key is set in this program\'s environment. Your choice of billing is kept.'))call('/api/claude-api-key',{remove:true});if(x==='apicapsave'){const c=document.getElementById('acap');call('/api/limits',{claude_api_cap_usd:c?+c.value:0}).then(()=>{if(!msg)draft={...S.limits}})}if(x==='danusstop'&&confirm('Stop the proof search now? Every AI working on it stops at once, even in the middle of a proof or a plan: what it had not saved yet is lost. The facts and notes so far are kept, and a new search on the same goal continues from them.'))call('/api/danus/stop');if(x==='match-limits'&&R){
+  return}if(b.dataset.pswitch){const q=S.projects.find(p=>p.id===+b.dataset.pswitch);return call('/api/project/pause',{project_id:q.id,paused:!q.paused})}if(b.dataset.tool){if(b.dataset.tool==='login')SIGNING[b.dataset.n]={at:Date.now(),out:signedOut(b.dataset.n)};return call('/api/tool/'+b.dataset.tool,{tool:b.dataset.n}).then(()=>{if(msg&&SIGNING[b.dataset.n]){delete SIGNING[b.dataset.n];render()}})}if(b.dataset.use)return call('/api/limits',{}).then(()=>call('/api/start',{provider:b.dataset.use}));const x=b.dataset.a;if(x==='prover-send')return submitChat();if(x==='prover-retry')return requestLead({retry:true});if(x==='prover-reload'){PC.error='';return render()}if(x==='start')call('/api/start',{provider:S.provider});if(x==='stop'){S.stopping=true;render();call('/api/stop')}if(x==='disconnect'&&confirm('Disconnect this computer?'))call('/api/disconnect');if(x==='connect'&&!connecting){CF={url:document.getElementById('url').value,key:document.getElementById('key').value};connecting=true;connectErr='';render();call('/api/connect',CF).then(()=>{connecting=false;if(msg){connectErr=msg;msg=''}else{CF={};connectErr=''}render();document.getElementById('cerr')?.scrollIntoView({block:'center'})})}if(x==='save')saveAll();if(x==='discard'){draft={...S.limits};MD=null;MO={};render()}if(x==='updatecheck'){checking=true;render();call('/api/update/check').finally(()=>{checking=false;render()})}if(x==='updateapply'&&confirm('Install version '+S.update.latest+' now?\n\n'+updateEffect(S.update)+(S.update.mode==='engine'?' Your settings, accounts and projects are kept.':''))){updating=true;render();call('/api/update/apply').finally(()=>{if(msg){updating=false;render()}else setTimeout(()=>{updating=false;load()},6000)})}if(x==='updateauto')call('/api/update/auto',{on:!S.update.auto});if(x==='backupnow')call('/api/backup/run');if(x==='backupopen')call('/api/backup/open');if(x==='backupsave'){if(!document.querySelector('[data-b=keep]').reportValidity())return;document.activeElement?.blur();call('/api/backup/settings',BD).then(()=>{if(!msg){BD=null;render()}})}if(x==='debugtoggle'){const on=!S.debug?.on;if(on&&!confirm('Record everything for an audit?\n\n'+DEBUG_TEXT))return;call('/api/debug',{on})}if(x==='debugsend')call('/api/debug',{send:true});if(x==='apikeysave'){const i=document.getElementById('akey'),v=i?.value||'';if(i)i.value='';call('/api/claude-api-key',{key:v}).then(()=>{AKE=msg;msg='';if(!AKE)AKR=0;render();document.getElementById('akerr')?.scrollIntoView({block:'center'})})}if(x==='apikeyreplace'){AKR=1;AKE='';render()}if(x==='apikeycancel'){AKR=0;AKE='';render()}if(x==='apikeyremove'&&confirm('Remove the Claude API key from this computer? Claude then works only with your subscription, unless a key is set in this program\'s environment. Your choice of billing is kept.'))call('/api/claude-api-key',{remove:true});if(x==='apicapsave'){const c=document.getElementById('acap');call('/api/limits',{claude_api_cap_usd:c?+c.value:0}).then(()=>{if(!msg)draft={...S.limits}})}if(x==='danusstop'&&confirm('Stop the proof search now? Every AI working on it stops at once, even in the middle of a proof or a plan: what it had not saved yet is lost. The facts and notes so far are kept, and a new search on the same goal continues from them.'))call('/api/danus/stop');if(x==='match-limits'&&R){
     matchRunLimits();render();
     const summary=document.getElementById('runsum');summary.tabIndex=-1;summary.focus({preventScroll:true});return
   }
@@ -7946,7 +8139,7 @@ document.addEventListener('change',ev=>{const t=ev.target,d=t.dataset||{};if(d.r
 async function saveAll(){
   const invalid=document.querySelector('[data-l]:invalid');
   if(invalid){const more=invalid.closest('details');if(more)more.open=true;invalid.reportValidity();return}
-  document.activeElement?.blur();const{paused,...rest}=draft;await call('/api/limits',rest);if(msg)return;if(MD&&Object.keys(MD).length){const p=modelTool();await call('/api/models',{provider:p,choices:{...(S.models.choices[p]||{}),...MD}});if(msg)return}draft={...S.limits};MD=null;MO={};render()}document.addEventListener('click',ev=>{if(ev.target.closest('button')?.dataset.a==='leansetup'&&confirm('Download Lean and Mathlib? This uses about '+(S.lean?.min_free_gb||10)+' GB of disk space.'))call('/api/lean/setup')});document.addEventListener('click',ev=>{const x=ev.target.closest('button')?.dataset.mp;if(x){if(x===modelTool())return;if(MD&&Object.keys(MD).length&&!confirm('Discard the model changes not saved yet?'))return;MP=x;MD=null;MO={};render()}});document.addEventListener('input',ev=>{const k=ev.target.dataset?.md;if(k)MD={...(MD||{}),[k]:ev.target.value}});document.addEventListener('change',ev=>{const pm=ev.target.dataset?.pm;if(pm){const val=ev.target.value,o=proverTool(S.danus)+pm;ev.target.blur();if(val==='__other'){PO[o]=1;proofSettings()[pm]=''}else{delete PO[o];proofSettings()[pm]=val}render();
+  document.activeElement?.blur();const{paused,...rest}=draft;await call('/api/limits',rest);if(msg)return;if(MD&&Object.keys(MD).length){const p=modelTool();await call('/api/models',{provider:p,choices:{...(S.models.choices[p]||{}),...MD}});if(msg)return}draft={...S.limits};MD=null;MO={};render()}document.addEventListener('click',ev=>{if(ev.target.closest('button')?.dataset.a==='leansetup'&&confirm('Download Lean and Mathlib? This uses about '+(S.lean?.min_free_gb||10)+' GB of disk space.'))call('/api/lean/setup')});document.addEventListener('click',ev=>{const x=ev.target.closest('button')?.dataset.mp;if(x){if(x===modelTool())return;if(MD&&Object.keys(MD).length&&!confirm('Discard the model changes not saved yet?'))return;MP=x;MD=null;MO={};render()}});document.addEventListener('input',ev=>{const k=ev.target.dataset?.md;if(k)MD={...(MD||{}),[k]:ev.target.value}});document.addEventListener('change',ev=>{const pm=ev.target.dataset?.pm;if(pm){const val=ev.target.value,o=proverTool(S.danus)+pm;document.activeElement?.blur();if(val==='__other'){PO[o]=1;proofSettings()[pm]=''}else{delete PO[o];proofSettings()[pm]=val}render();
   if(val==='__other')document.querySelector('input[data-proof-setting="'+pm+'"]')?.focus();else restoreControl(controlKey(ev.target));return}const ms=ev.target.dataset?.msel;if(ms){const val=ev.target.value;ev.target.blur();if(val==='__other'){MO={...MO,[ms]:1};MD={...(MD||{}),[ms]:''}}else MD={...(MD||{}),[ms]:val};render();
   if(val==='__other')document.querySelector('[data-md="'+CSS.escape(ms)+'"]')?.focus();else restoreControl(controlKey(ev.target));return}const pa=ev.target.dataset?.pai;if(pa){ev.target.blur();return call('/api/prover/choice',{engine:pa})}const b=ev.target.dataset?.billing;if(!b)return;ev.target.blur();const[bt,bv]=b.split(':'),bn=bt==='claude'?'Claude':'ChatGPT';if(bv==='api'&&!confirm(bt==='claude'?'Use only your Claude API key? Anthropic charges each use to the key, up to your monthly cap. Claude never uses your subscription: while the key cannot be used, it waits. ChatGPT keeps its own choice.':`Allow a paid ${bn} API key? The AI provider will charge each use of ${bn} to that key. The other AI keeps its own choice.`))return load();if(bv==='api_then'&&!confirm('Use your Claude API key first? Anthropic charges each use to the key, up to your monthly cap. While the key cannot be used, Claude works on your subscription.'))return load();if(bv==='hold'&&!confirm('Use your Claude API key while your subscription is on hold? Anthropic charges each use to the key, up to your monthly cap. Claude returns to the subscription at each reset.'))return load();call('/api/limits',{ai_billing:{[bt]:bv}}).then(()=>{if(!msg)draft={...S.limits}})});
 load();setInterval(()=>{if(!document.hidden)load(true)},3000);

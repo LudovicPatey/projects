@@ -26,10 +26,10 @@ const PlanLane = {
   },
   methods: {
     timeAgo,
-    who(l) { return l.running.map((r) => `${r.ai_model || 'An AI'}${r.client_name ? ' on ' + r.client_name : ''}, started ${timeAgo(r.started_at)}`).join('; '); },
+    who(l) { return l.running.map((r) => `${r.ai_model || 'An AI'}${r.escalation ? ', the stronger model of its search,' : ''}${r.client_name ? ' on ' + r.client_name : ''}, started ${timeAgo(r.started_at)}`).join('; '); },
   },
   template: `<li class="pv-lane"><icon :name="state.icon" :size="14"/><div>
-    <b><plan-text :text="lane.title" :facts="facts"/></b> <span class="pill" :class="state.tone" :title="state.hint">{{ state.label }}</span>
+    <b><plan-text :text="lane.title" :facts="facts"/></b> <span class="pill" :class="state.tone" :title="state.hint">{{ state.label }}</span> <span v-if="lane.hard && !lane.done" class="pill t-warn" title="The lead marked this task as the main obstacle of the search. AIs with a stronger model use it here first.">Main obstacle</span>
     <p v-if="lane.first"><plan-text :text="lane.task" :facts="facts"/></p><p v-else class="muted small">This task also serves a route above, where it is given in full.</p>
     <p v-if="lane.first && lane.done"><b>Outcome:</b> <plan-text :text="lane.done.report" :facts="facts"/></p></div></li>`,
 };

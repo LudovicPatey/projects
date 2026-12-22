@@ -1,7 +1,7 @@
 {
  "min_version": "1.0.0",
- "client_version": "1.26.46",
- "fingerprint": "ec7188934353c58cb197418f6ca6ffc7053083d58aec0f1e129f8ec606c62988",
+ "client_version": "1.26.47",
+ "fingerprint": "890ea00fc481df37a672c9d61dc7e0d0969dcea8939207b4969d9cf24fee1567",
  "routes": [
   "GET /api/ai/procedures AiTaskController::procedures",
   "GET /api/audit/traces AuditController::traces",
@@ -596,6 +596,9 @@
   "ProverController::NOTE_KINDS": "10f0c67f77f0f274e322b99a136b7f1fe67b7932313ad61e11cbe0a7bffa7481",
   "ProverController::PLAN_NOTES": "b86066713a18bd9eb6bda267c3b36c60f88823469206b8d476c5c0435ae9d9f6",
   "ProverController::ROUND_LIMIT": "a3de91f848b55e729058441ade2721f2f9070c1562fce0f6acfadf2595a41f16",
+  "ProverController::STRONG_LANE": "717a36c175fb2db5b541bd33079d423492119f4f33110c72b7fb49bdb442f39c",
+  "ProverController::STRONG_OF": "5e7a5a93bb9a3177f66de0739a4edaf49da8dcbf0ed1f8fffe944242b8d9bf7d",
+  "ProverController::STRONG_SHARE": "95ca57c5b746f3318c748c50c293a3610cc8b92bfdbda7aecfa40903f896ddb1",
   "ProverController::addCited": "01bf60fac1b2fbaa318c769bfe5e42f63bd2498d21ee417362bc64876985ceef",
   "ProverController::addFact": "72f61378481708f1569bd62017ea0d72123545a1e5f836a3686b4a4856bb3a82",
   "ProverController::addNote": "21459754e160a1a9bf7530e7e0b0f37b2f82940a592d2e3fb643791f594d37ae",
@@ -606,20 +609,21 @@
   "ProverController::chatRun": "5c6bfce52f931befd5c0f981309a3d5cbd0fd9e20105632f4fe08ff6e4b5b4a2",
   "ProverController::chatState": "e54288e39943c13e9a5f27783fe9844bf1c195303211a32ca0bce325a9ca5763",
   "ProverController::checkpoint": "196c86794fe74a2a1ca44ba2ae18d0457c1c3464f05ef102f76ae438acc37921",
-  "ProverController::claim": "b39809681c6ee5f06f80ae2aacacaabbb7bf3e42272b73a730fdf188d7b12935",
+  "ProverController::claim": "027267e10e3397b959f90db9a54b0b926d53120a9b1071d491991906fd454a53",
   "ProverController::consulted": "7b38e38b94bc87b19b90aac04823e23dd905565ad2c616cd095c05330c4973e3",
   "ProverController::consultedList": "1a3e1bea88d2d4de1d84874dfb1a575a4ffcfa3ca59af4fbd4a897c8b6edaa6f",
+  "ProverController::escalation": "757c7f9606cbf91e1e2d18cdd5fc8b850ddb8eb552c9b4cf4b8a244c487b68ea",
   "ProverController::finish": "2e766573f93d225c2d54ffdff9522b615534e297e4bb633b356934be53e7acbe",
   "ProverController::guidance": "f87f9e79e943b9910579c549ccaea3dc5074c6b75aff46e5851519dcd4bd3cbe",
   "ProverController::instructions": "fdf95edc6147e7fb6a27e7aa56def07dff54ace1b17438f84acb4ad98facbe44",
   "ProverController::ints": "c95cedb8f2c6cce2480c4cddcfd15cf49165dc0e7871f35e4b47949d398c57b5",
   "ProverController::laneDone": "1b3a6981619a087982b6d8810141421bab4ac2071e8320d35ad517c3176a85cd",
-  "ProverController::lead": "6381a7894f23a69437c8872d839f8ee56bdf90d84e3b2e773b6afe22bba93c9b",
+  "ProverController::lead": "320adc7fa8967fc34156f1a34d8f75099913d2df52fd32c268631d6da534b902",
   "ProverController::list": "18cf6aee0b859f4bd5ac095b55ff00a03b4555ffc9ca64cf3157b4ffe7ff0b26",
   "ProverController::namedFacts": "dd3f9f4a69021b74c53956599d6d8aa8ad137fcb271ecaf5fa78c3a11e70f953",
   "ProverController::note": "a5a29d9151e39aa3b9ae4d74ff4e5dc09e7c649510b73775ba72068e2bde7aa0",
   "ProverController::notes": "4a55b323fb3b195f5bebf08d1f0ee77718005636651fb54b4ea45154cdd1bc2b",
-  "ProverController::plan": "6d2b86bdfcc3b4b99558b3818966eb2050b0927993c185d5727e611dd7a61254",
+  "ProverController::plan": "47f7b399589684941b2b523d3445898780720bf72a794198d1d580e0c73c4a52",
   "ProverController::present": "a2bc887f87e92e9d99100a8901946a31c9077cac60d37cfebc6a5d9c1ba69818",
   "ProverController::questionsOf": "8712c7644baf0fee2d8758fb21394028dc4d48b211f90a96cf6d8a7bfb22a0ff",
   "ProverController::rejected": "2744eaea76d2a11c4a6053cf2f6802af5408129df4352218c816a962c6cb43c5",
@@ -627,7 +631,7 @@
   "ProverController::round": "9e1b08ee70076d93e6a1f03824aa253e2d440236c7aa82fbc763497d3c42dfc7",
   "ProverController::roundStats": "a6dd8bedb721a98ebbd70a9195d37e6cdda1e8b3f2b740d51baa7384728abb46",
   "ProverController::routes": "7d4f86e1c687cde2ba7160cfd1b486a5e3454e042c9a87192b7dc8cf73995d1a",
-  "ProverController::show": "6ca0f97ec81a020d5677f416d99bba391199350825b904bed5d1e74d090dad6f",
+  "ProverController::show": "3a3908a7080c27543c6713c41bcea9b5cd9214f5e8b77e39107555e6000063e3",
   "ProverController::start": "1ab9d596d1bace036d8e8c9daf84b13671362bcd34c7d9e9303f7997fdb83231",
   "ProverController::stats": "830971a963cefacd8cb62eb5227ac10e621086e2a6207bd85fb1632965075564",
   "ProverController::strategyPlans": "4705d83d1ddc53449aa59cdb1700f81f8a61ef88d0c9d3bb50f57e10d8b6e88e",
@@ -3432,6 +3436,23 @@
     "Auth::CLIENT_WRITES",
     "ProverController::claim",
     "+ProverController::laneDone"
+   ]
+  },
+  {
+   "date": "2026-12-22",
+   "decision": "compatible",
+   "client_version": "1.26.47",
+   "min_version": "1.0.0",
+   "note": "Adaptive sub-agents: a round claim may send strong_model, and its answer says which model runs the round and why (escalation); lanes may be marked hard. Older clients send neither and run as before.",
+   "changed": [
+    "ProverController::claim",
+    "ProverController::lead",
+    "ProverController::plan",
+    "ProverController::show",
+    "+ProverController::STRONG_LANE",
+    "+ProverController::STRONG_OF",
+    "+ProverController::STRONG_SHARE",
+    "+ProverController::escalation"
    ]
   }
  ]

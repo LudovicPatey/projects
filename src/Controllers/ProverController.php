@@ -31,6 +31,11 @@ final class ProverController
     // guidance went stale meanwhile (16 December 2026).
     public const MAX_QUESTIONS = 20; // the questions one proof search works on
     private const LEAD_LIMIT = 90 * 60;
+    // An adaptive worker (client 1.26.47) has a stronger model beside its usual one. It takes at most STRONG_LANE rounds of a lane under
+    // one plan, and at most STRONG_SHARE of any STRONG_OF worker rounds in a row: it uses far more of a member's plan.
+    private const STRONG_LANE = 2;
+    private const STRONG_SHARE = 5;
+    private const STRONG_OF = 10;
     private const MAX_LANES = 8;
     public const AUDIT_EVERY = 4 * 3600;  // the lead's macro audit, recorded as a checkpoint (after Pharos)
 
@@ -93,7 +98,7 @@ final class ProverController
         $cp = self::checkpoint((int)$c['id']);
         unset($cp['routes']); // an older copy of the board beside it
         $stats = self::roundStats((int)$c['id']);
-        $running = Db::all("SELECT lane, ai_model, client_name, started_at FROM prover_rounds WHERE campaign_id = ? AND kind = 'worker' AND status = 'running' AND started_at >= ? ORDER BY id",
+        $running = Db::all("SELECT lane, ai_model, escalation, client_name, started_at FROM prover_rounds WHERE campaign_id = ? AND kind = 'worker' AND status = 'running' AND started_at >= ? ORDER BY id",
             [$c['id'], gmdate('Y-m-d H:i:s', time() - 4 * 3600)]);
         return ['id' => (int)$c['id'], 'status' => $c['status'], 'goal' => $c['goal_text'], 'guidance' => $g, 'checkpoint' => $cp,
             'created_by' => $c['owner'], 'created_at' => $c['created_at'], 'rounds' => (int)$stats['rounds'], 'facts' => (int)$stats['facts'],
@@ -127,7 +132,7 @@ final class ProverController
     {
         $c = self::campaign($r->int('id'));
         Response::json(self::present($c) + ['recent_rounds' => array_map(fn($x) => ['client_name' => AiTaskController::clientLabel($x['client_name'])] + self::ints($x, ['id', 'lane', 'seconds', 'facts', 'rejected', 'notes']),
-            Db::all('SELECT id, kind, lane, engine, ai_model, client_name, status, started_at, finished_at, seconds, facts, rejected, notes, summary_text FROM prover_rounds WHERE campaign_id = ? ORDER BY id DESC LIMIT 200', [$c['id']]))]);
+            Db::all('SELECT id, kind, lane, engine, ai_model, escalation, client_name, status, started_at, finished_at, seconds, facts, rejected, notes, summary_text FROM prover_rounds WHERE campaign_id = ? ORDER BY id DESC LIMIT 200', [$c['id']]))]);
     }
 
     /** A member pauses, resumes or closes a campaign. A paused campaign gives no rounds. */
@@ -249,8 +254,9 @@ final class ProverController
         if (!in_array($engine, ['claude', 'codex'], true)) throw new HttpError(422, 'engine must be claude or codex.');
         $workerModel = Provenance::agentModel($r);
         $leadModel = $r->str('lead_model') !== '' ? Provenance::model($r->str('lead_model')) : $workerModel;
+        $strongModel = $r->str('strong_model') !== '' ? Provenance::model($r->str('strong_model')) : null;
         AiTaskController::seen(Auth::id(), $r->str('client_name'), $workerModel); // a search started from a terminal has no task that says its client is there
-        $round = Db::tx(function () use ($c, $engine, $workerModel, $leadModel, $r) {
+        $round = Db::tx(function () use ($c, $engine, $workerModel, $leadModel, $strongModel, $r) {
             $cid = (int)$c['id'];
             $now = Db::now();
             // One claim at a time per campaign: two clients asking at once each found no lead running and both became the lead,
@@ -278,16 +284,36 @@ final class ProverController
                 usort($order, fn($a, $b) => ($last[$a] ?? [0, 0]) <=> ($last[$b] ?? [0, 0]));
                 $lane = $order[0];
             }
-            $model = $kind === 'lead' ? $leadModel : $workerModel;
-            $id = Db::insert('prover_rounds', ['ai_user_id' => Provenance::stamp($model, null)['ai_user_id'], 'campaign_id' => $cid, 'kind' => $kind, 'lane' => $lane, 'engine' => $engine, 'ai_model' => $model,
+            $escalation = $kind === 'worker' && $strongModel !== null && $strongModel !== $workerModel ? self::escalation($cid, $plan, $lane) : null;
+            $model = $kind === 'lead' ? $leadModel : ($escalation ? $strongModel : $workerModel);
+            $id = Db::insert('prover_rounds', ['ai_user_id' => Provenance::stamp($model, null)['ai_user_id'], 'campaign_id' => $cid, 'kind' => $kind, 'lane' => $lane, 'engine' => $engine, 'ai_model' => $model, 'escalation' => $escalation,
                 'user_id' => Auth::id(), 'client_name' => mb_substr($r->str('client_name'), 0, 120) ?: null, 'status' => 'running', 'started_at' => $now]);
             if ($kind === 'lead') Db::update('prover_campaigns', ['lead_at' => $now], 'id = :id', ['id' => $cid]);
-            return ['id' => $id, 'kind' => $kind, 'lane' => $lane, 'session' => $kind === 'lead' && $session];
+            return ['id' => $id, 'kind' => $kind, 'lane' => $lane, 'session' => $kind === 'lead' && $session, 'ai_model' => $model, 'escalation' => $escalation];
         });
         $c = Db::one('SELECT * FROM prover_campaigns WHERE id = ?', [$c['id']]); // the plan the lane was chosen from, not the one read before the wait
         $g = self::guidance($c);
         $round['lane_task'] = $round['lane'] !== null ? ($g['lanes'][$round['lane']] ?? null) : null;
         Response::json(['round' => $round, 'campaign' => self::present($c)], 201);
+    }
+
+    /**
+     * Why the stronger model of an adaptive worker takes this round, or null for its usual model: "hard" when the lead marked the lane as
+     * the main obstacle, "stuck" when a round under this plan ended without finishing the lane. The signal is what happened in the
+     * rounds, never a guess at the difficulty. A round stopped by a person or a limit says nothing about the lane. Read under the
+     * campaign's lock, so that two claims together do not both take the last strong round.
+     */
+    private static function escalation(int $cid, array $plan, int $lane): ?string
+    {
+        $l = $plan['lanes'][$lane] ?? null;
+        if (!$l || !empty($l['done'])) return null;
+        $last = Db::all("SELECT escalation FROM prover_rounds WHERE campaign_id = ? AND kind = 'worker' ORDER BY id DESC LIMIT " . (self::STRONG_OF - 1), [$cid]);
+        if (count(array_filter(array_column($last, 'escalation'))) >= self::STRONG_SHARE) return null;
+        $here = Db::all("SELECT status, escalation, summary_text FROM prover_rounds WHERE campaign_id = ? AND kind = 'worker' AND lane = ? AND id > ?", [$cid, $lane, (int)($plan['round'] ?? 0)]);
+        if (count(array_filter(array_column($here, 'escalation'))) >= self::STRONG_LANE) return null;
+        if (!empty($l['hard'])) return 'hard';
+        foreach ($here as $x) if ($x['status'] === 'done' && !str_starts_with((string)$x['summary_text'], 'Stopped ')) return 'stuck';
+        return null;
     }
 
     public static function finish(Request $r): never
@@ -343,7 +369,7 @@ final class ProverController
         foreach (array_slice((array)$r->input('lanes', []), 0, self::MAX_LANES) as $l) {
             if (!is_array($l)) continue;
             $t = mb_substr(trim((string)($l['title'] ?? '')), 0, 200); $task = mb_substr(trim((string)($l['task'] ?? '')), 0, 4000);
-            if ($t !== '' && $task !== '') $lanes[] = ['title' => $t, 'task' => $task];
+            if ($t !== '' && $task !== '') $lanes[] = ['title' => $t, 'task' => $task] + (($l['hard'] ?? false) === true ? ['hard' => true] : []);
         }
         if (!$lanes) throw new HttpError(422, 'Give at least one lane, with a title and a task.');
         $model = $x['ai_model'];

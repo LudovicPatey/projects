@@ -986,6 +986,7 @@ CREATE TABLE IF NOT EXISTS prover_rounds (
   engine VARCHAR(12) NOT NULL,            -- claude, codex
   ai_model VARCHAR(120) NULL,
   ai_user_id INT UNSIGNED NULL,
+  escalation VARCHAR(8) NULL,             -- why the client's stronger model took it: hard, stuck
   user_id INT UNSIGNED NOT NULL,
   client_name VARCHAR(120) NULL,
   status VARCHAR(10) NOT NULL DEFAULT 'running', -- running, done, failed

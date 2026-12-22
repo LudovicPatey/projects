@@ -295,6 +295,7 @@ final class Db
         foreach (['auto_added TINYINT(1) NOT NULL DEFAULT 0', 'verified_by VARCHAR(20) NULL'] as $c) $migrations[] = "ALTER TABLE bib_suggestions ADD COLUMN $c";
         $migrations[] = "ALTER TABLE prover_campaigns ADD COLUMN lead_mode VARCHAR(12) NOT NULL DEFAULT 'periodic'";
         $migrations[] = 'ALTER TABLE prover_campaigns ADD COLUMN question_ids_json TEXT NULL'; // a proof search on several chosen questions
+        $migrations[] = 'ALTER TABLE prover_rounds ADD COLUMN escalation VARCHAR(8) NULL'; // why the stronger model of an adaptive worker took the round
         // MySQL cut kinds longer than 10 characters, such as "consolidate": room for procedure names, and the cut rows repaired.
         if (!self::isSqlite()) $migrations[] = 'ALTER TABLE ai_tasks MODIFY kind VARCHAR(40) NOT NULL';
         // A task's result holds an answer of up to 20,000 characters, which TEXT (64 KB) could not hold once escaped (16 December 2026).
