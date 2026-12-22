@@ -81,7 +81,10 @@ and fact graph and redesigns the main agent. Its first improvements are adapted 
 
 1. A member starts a campaign (`oq.py prove start`), on a question or on the whole project.
 2. A client that runs the prover asks for a round: the platform answers with a lead round when one is due
-   (none yet, or the last is older than 30 minutes), otherwise with a worker round on the lane worked least recently.
+   (none yet, the last is older than 30 minutes, or every lane of the plan is finished), otherwise with a worker round on the
+   unfinished lane worked least recently. A lane is finished when its worker says so (`lane_done`, `POST /api/prover/rounds/{id}/lane-done`):
+   the mark stays in the plan (`lanes[].done`: round, report, time) until the next one. A lead that failed is not due again before the
+   30 minutes; workers then get the finished lanes with their outcome, and work on the main problem.
    A lead stopped before its answer does not count, so the next round is a lead's again; one that failed does.
 3. Worker round: the client refreshes its copy of the project's facts, writes the problem, the guidance and the lane,
    and starts a session (at most `round_minutes`) with the tools below. When it ends, the round is recorded with its
@@ -162,6 +165,7 @@ and fact graph and redesigns the main agent. Its first improvements are adapted 
 | `note_add(kind, claim, evidence)` | Shares a finding |
 | `fact_submit(title, kind, statement, proof, depends_on, glossary)` | Refuses an empty proof; otherwise runs the verifier; accepted, the fact is created on the platform with its review |
 | `fact_verify(id)` | Runs the verifier on an existing fact that is not usable yet; its verdict becomes a review |
+| `lane_done(report)` | Says that the round's lane is finished, with the outcome of each part: the platform marks it on the plan the worker read and hands it out no more |
 | `cite_result(title, statement, reference, quote, new)` | Records a result of the literature as a cited result, and checks it against its source. When facts of the project already state something close (`close_statements`: 70% of its words), it returns them and records nothing, unless the worker calls again with `new: true` |
 
 The client holds the platform key. The tools run in a separate process launched by the AI tool, which reaches the client

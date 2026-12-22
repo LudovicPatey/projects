@@ -58,7 +58,7 @@ import webbrowser
 import zipfile
 import zlib
 
-VERSION = "1.26.45"
+VERSION = "1.26.46"
 # The oldest desktop app this engine runs in. Raise it, with the app's version, only when the app itself must change (main.js,
 # engine.js, or a module the packaged build lacks): its users then get the full installer instead of an engine update.
 MIN_SHELL_VERSION = "1.26.0"
@@ -3995,6 +3995,7 @@ PROVER_RULES = """Rules that always hold:
 PROVER_WORKER = """You are a worker of the project's prover: a mathematician solving a research problem round after round, alongside other
 workers and under a lead who steers you. Read PROBLEM.md in the current folder: the problem, the project's notation, the lead's guidance and
 your lane. Your lane is your part of the work this round; when it is done, work on the most useful open direction of the main problem.
+When PROBLEM.md gives earlier rounds on your lane, they followed this same plan: continue from where they stopped, and do not redo it.
 
 {rules}
 
@@ -4011,7 +4012,10 @@ How to work, adaptively:
 6. The lead may change the guidance and your lane while you work: call guidance_read after each fact_submit and at least every
    20 minutes, and switch to your new lane when it changed.
 7. Work until the time of the round ends, or the goal is a usable fact. A hard open problem is not a reason to stop.
-8. The round lasts {minutes} minutes and is then cut off: what is not in a note or a fact is lost. Every tool answer gives minutes_left.
+8. When your lane is finished, call lane_done with the outcome: every part of its task is settled (proved, refuted, or already in the
+   facts), or stopped by a precise obstruction that you noted and another round would only meet again. A lane that another round could
+   still move is not finished. A finished lane is not handed out again, and the lead plans anew when every lane is finished.
+9. The round lasts {minutes} minutes and is then cut off: what is not in a note or a fact is lost. Every tool answer gives minutes_left.
    note_add a finding as soon as it is solid, and when about 5 minutes are left, note_add where you stand (what holds, what failed,
    the next step) and fact_submit any finished result.
 End with one paragraph saying what you found and what remains."""
@@ -4081,7 +4085,9 @@ control the whole search:
 0. Members' instructions come first: change the guidance and the lanes accordingly, and answer each in "instructions" with its id and
    what you changed, or why you did not follow it. Leave "instructions" empty when there are none.
    facts.jsonl lists every fact of the project, one per line: search it (with grep, for several wordings and notations, such as
-   0''' and \\emptyset''') before you write that the project has no result of some kind.
+   0''' and \\emptyset''') before you write that the project has no result of some kind, and before you give a lane: a lane never asks
+   for what a fact or a note already settles. In "previous", a lane with "done" was reported finished, with its outcome: build on it,
+   and give it again only with a task that says what is still missing.
 1. Update the route board, graded as below: the routes that changed, the new ones, and those of "routes_to_review".
 2. Write "summary": the mathematical verdict in a few sentences. "elaboration": the state, citing fact ids for what is established and
    marking every idea that is not, with closed routes, missing bridge lemmas and dangerous heuristics.
@@ -4164,6 +4170,8 @@ PROVER_TOOLS = [
      "inputSchema": {"type": "object", "properties": {"id": {"type": "integer"}}, "required": ["id"]}},
     {"name": "guidance_read", "description": "The lead's current guidance and your lane: read it again after each submission and at least every 20 minutes.",
      "inputSchema": {"type": "object", "properties": {}}},
+    {"name": "lane_done", "description": "Say that your lane is finished: every part of its task is settled, or stopped by a precise obstruction another round would only meet again. It is then not handed out again. Give the outcome of each part, with the ids of the facts and notes. Not for a lane that another round could still move.",
+     "inputSchema": {"type": "object", "properties": {"report": {"type": "string", "description": "The outcome of each part of the lane's task, with fact and note ids, in at most 2000 characters."}}, "required": ["report"]}},
     {"name": "cite_result", "description": "Record a result of the literature: its complete statement and its reference (authors, title, year, arxiv or doi, cited_for). Search the facts first: the project may already state it. When facts close to it exist, they are returned instead, and nothing is recorded unless you call again with new set to true. It is checked against its source at once; you may cite it unless the source states something else.",
      "inputSchema": {"type": "object", "properties": {"title": {"type": "string"}, "statement": {"type": "string"},
                      "reference": {"type": "object", "properties": {"authors": {"type": "string"}, "title": {"type": "string"}, "year": {"type": "integer"}, "arxiv": {"type": "string"}, "doi": {"type": "string"}, "cited_for": {"type": "string"}}},
@@ -4185,7 +4193,7 @@ PROVER_TOOLS = [
 
 # What each role may call. The lead never creates facts; a worker does not steer.
 PROVER_ROLES = {
-    "worker": ("fact_search", "fact_read", "note_search", "note_add", "fact_submit", "fact_verify", "guidance_read", "cite_result"),
+    "worker": ("fact_search", "fact_read", "note_search", "note_add", "fact_submit", "fact_verify", "guidance_read", "lane_done", "cite_result"),
     "lead": ("state", "set_guidance", "wait", "fact_search", "fact_read", "note_search", "note_add"),
 }
 LEAD_NOTE_KINDS = ("plan", "direction", "obstacle", "dead_end")
@@ -4337,6 +4345,7 @@ class ProverToolbox:
         self.seen_facts, self.seen_notes = None, 0
         self.lock = threading.Lock()
         self.facts, self.notes, self.loaded, self.last_note = {}, [], 0, 0
+        self.plan = ((campaign or {}).get("guidance") or {}).get("round")  # the plan this AI last read: lane_done speaks of its lane
         self.instructions_seen = 0  # how many instructions waited when the lead last looked: wait() wakes up for a new one
         # The facts this round had before it, sent to the platform now and then (consulted()): members see what a run took into account.
         self.consulted, self.sent, self.flushed = {k: set() for k in ("given", "shown", "read", "cited")}, {k: set() for k in ("given", "shown", "read", "cited")}, 0
@@ -4473,9 +4482,26 @@ class ProverToolbox:
         lane = self.round.get("lane")
         lanes = g.get("lanes") or []
         mine = lanes[lane] if lane is not None and lane < len(lanes) else None
+        self.plan = g.get("round")
         waiting = [{"text": i["text"], "at": i["at"]} for i in c.get("instructions") or [] if i.get("status") == "waiting"]
         return {"summary": g.get("summary"), "guidance": g.get("guidance"), "your_lane": mine, "lanes": lanes, "updated_at": g.get("at"), "status": c.get("status"),
                 **({"member_instructions": waiting, "member_instructions_note": "The lead has not taken these into its guidance yet: follow them where they concern your lane."} if waiting else {})}
+
+    def tool_lane_done(self, report):
+        report = str(report or "").strip()
+        if not report:
+            return {"error": "Say what settles each part of the lane, with the ids of the facts and notes."}
+        try:
+            r = self.api.post(f"/api/prover/rounds/{self.round['id']}/lane-done", {"plan": self.plan, "report": report[:2000]})
+        except ApiError as e:
+            if e.status == 404:
+                return {"error": "This platform cannot record a finished lane yet: write the outcome with note_add, and go on."}
+            if e.status == 409:
+                return {"error": f"{e} Call guidance_read: your lane may have changed."}
+            raise
+        left = int(r.get("open_lanes") or 0)
+        return {"saved": True, "open_lanes": left, "next": "Go on with the most useful open direction of the main problem." if left else
+                "Every lane of this plan is finished. Put what you still hold in notes and facts, then end your answer: the lead plans the next work."}
 
     def tool_state(self):
         self.refresh(force=True)
@@ -4809,6 +4835,21 @@ def questions_text(api, campaign):
             "they are listed here. Share the work between them as they deserve.\n\n" + "\n\n".join(f"### Question {q}\n\n{t}" for q, t in parts))
 
 
+LANE_ROUNDS = 6  # the earlier rounds on a lane that its next worker is told of
+
+
+def lane_history(campaign, round_, rounds):
+    """What the rounds before this one did on its lane since the lead gave the plan. On 22 December 2026 three rounds of a search began
+    on work that an earlier round of the same plan had finished: nothing told them of it."""
+    plan, lane = (campaign.get("guidance") or {}).get("round"), (round_ or {}).get("lane")
+    if plan is None or lane is None:
+        return ""
+    before = [r for r in rounds or [] if r.get("kind") == "worker" and r.get("lane") == lane and plan < r["id"] < round_["id"] and r.get("status") == "done"]
+    said = "\n\n".join(f"Round {r['id']} ({r.get('ai_model') or 'an AI'}, {int(r.get('facts') or 0)} facts): {r.get('summary_text') or 'It left no summary: search the notes.'}"
+                       for r in sorted(before, key=lambda r: r["id"])[-LANE_ROUNDS:])
+    return f"## Earlier rounds on your lane, under this same plan\n\n{said}" if said else ""
+
+
 def prover_problem(campaign, toolbox, round_):
     g = campaign.get("guidance") or {}
     lane = (round_ or {}).get("lane_task")
@@ -4819,7 +4860,10 @@ def prover_problem(campaign, toolbox, round_):
              team_strategies_text(campaign.get("team_strategies"), campaign.get("related_strategies")) if getattr(toolbox, "role", "") == "lead" else "",
              instructions_text(campaign, getattr(toolbox, "role", "") == "lead"),
              closest_text(toolbox) if round_ is not None else "",
-             f"## Your lane: {lane['title']}\n\n{lane['task']}" if lane else "## Your lane\n\nFree: choose the most useful open direction."]
+             f"## Your lane: {lane['title']}\n\n{lane['task']}" if lane else "## Your lane\n\nFree: choose the most useful open direction.",
+             lane_history(campaign, round_, campaign.get("recent_rounds")) if lane else "",
+             # Only while a lead writes the next plan, or could not.
+             f"This lane was reported finished: {lane['done'].get('report')}\n\nDo not redo it: work on the most useful open direction of the main problem." if lane and lane.get("done") else ""]
     return "\n\n".join(x for x in parts if x)
 
 
@@ -5004,6 +5048,11 @@ def prover_round(api, campaign, round_, opts):
             api.post(f"/api/prover/rounds/{round_['id']}/lead", {**answer, "instructions": [i for i in answer.get("instructions") or [] if str(i.get("response") or "").strip()],
                                                                 "worker_model": getattr(opts, "model_used", None), "generation_seconds": seconds})
             return round(seconds), str(answer.get("summary") or "")[:500]
+        if not lead and round_.get("lane") is not None and "recent_rounds" not in campaign:
+            try:
+                campaign = {**campaign, "recent_rounds": api.get(f"/api/prover/campaigns/{campaign['id']}").get("recent_rounds") or []}
+            except (ApiError, OSError):
+                pass  # a help for the worker, not worth its round: the notes say the same
         (workdir / "PROBLEM.md").write_text(prover_problem(campaign, box, round_), encoding="utf-8")
         gate = ProverGateway(box)
         started = time.time()

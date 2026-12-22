@@ -17,13 +17,21 @@ const PlanText = {
 const PlanLane = {
   components: { PlanText },
   props: { lane: Object, facts: Object },
+  computed: {
+    state() {
+      if (this.lane.running.length) return { icon: 'bot', tone: 't-good', label: 'An AI is on it', hint: this.who(this.lane) };
+      if (this.lane.done) return { icon: 'check-circle', tone: 't-info', label: 'Finished', hint: 'The AI that worked on it reported it finished. The lead takes this into account in its next plan.' };
+      return { icon: 'clock', tone: 't-neutral', label: 'Waiting for an AI', hint: 'No AI works on this task now. One takes it at its next round.' };
+    },
+  },
   methods: {
     timeAgo,
     who(l) { return l.running.map((r) => `${r.ai_model || 'An AI'}${r.client_name ? ' on ' + r.client_name : ''}, started ${timeAgo(r.started_at)}`).join('; '); },
   },
-  template: `<li class="pv-lane"><icon :name="lane.running.length ? 'bot' : 'clock'" :size="14"/><div>
-    <b><plan-text :text="lane.title" :facts="facts"/></b> <span class="pill" :class="lane.running.length ? 't-good' : 't-neutral'" :title="lane.running.length ? who(lane) : 'No AI works on this task now. One takes it at its next round.'">{{ lane.running.length ? 'An AI is on it' : 'Waiting for an AI' }}</span>
-    <p v-if="lane.first"><plan-text :text="lane.task" :facts="facts"/></p><p v-else class="muted small">This task also serves a route above, where it is given in full.</p></div></li>`,
+  template: `<li class="pv-lane"><icon :name="state.icon" :size="14"/><div>
+    <b><plan-text :text="lane.title" :facts="facts"/></b> <span class="pill" :class="state.tone" :title="state.hint">{{ state.label }}</span>
+    <p v-if="lane.first"><plan-text :text="lane.task" :facts="facts"/></p><p v-else class="muted small">This task also serves a route above, where it is given in full.</p>
+    <p v-if="lane.first && lane.done"><b>Outcome:</b> <plan-text :text="lane.done.report" :facts="facts"/></p></div></li>`,
 };
 
 const PlanRoute = {

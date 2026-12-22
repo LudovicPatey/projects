@@ -1,7 +1,7 @@
 {
  "min_version": "1.0.0",
- "client_version": "1.26.45",
- "fingerprint": "52e4d4135156a9a74dcdac4d92973a86dfa5554a6e321585cc9e11ddc43feb7b",
+ "client_version": "1.26.46",
+ "fingerprint": "ec7188934353c58cb197418f6ca6ffc7053083d58aec0f1e129f8ec606c62988",
  "routes": [
   "GET /api/ai/procedures AiTaskController::procedures",
   "GET /api/audit/traces AuditController::traces",
@@ -57,6 +57,7 @@
   "POST /api/prover/rounds/{id}/consulted ProverController::consulted",
   "POST /api/prover/rounds/{id}/facts ProverController::addFact",
   "POST /api/prover/rounds/{id}/finish ProverController::finish",
+  "POST /api/prover/rounds/{id}/lane-done ProverController::laneDone",
   "POST /api/prover/rounds/{id}/lead ProverController::lead",
   "POST /api/prover/rounds/{id}/notes ProverController::addNote",
   "POST /api/prover/rounds/{id}/rejected ProverController::rejected",
@@ -66,7 +67,7 @@
   "POST /api/questions/{id}/strategies QuestionController::createStrategy"
  ],
  "items": {
-  "@routes": "7d8a88c3ad84b4754219480140ed09ea5f497cc8b263e3136be015840ea87437",
+  "@routes": "d6c707972cfa41912fbd6f9974cd2475dfe88f7eb7dfb361b73bda2201144aa4",
   "Access::bib": "4ce6afff0a846fdc0218a83afde9ed7a838ce6c7d4310c33367035391d188fa5",
   "Access::commentTarget": "15c0fd168d9186cccd3bc4ccc6ee2acb32110f1a820a8104c1e788a0eb8b54aa",
   "Access::conversation": "758b6d31f2ec2e9813341fed1209935eb74ee9dd0e602e1e23166b28bd0af1c0",
@@ -194,7 +195,7 @@
   "AuditController::key": "723f2e3961a0892717475010bd9fa451cd55d688f46702516fc66cbd822eb0a9",
   "AuditController::traces": "f31f1010d8e7ed976d549d1f936ab32cc1d8ae114f33e36f6c6279e4edec5ce2",
   "Auth::CLIENT_NO_READ": "8db4213104a184fda95e9f4df267a7dacb14bad54b5e65396f8299691419c0b0",
-  "Auth::CLIENT_WRITES": "ba712cb4e2668816fb89c2cb70a8bb6cece12171cb31323132cf6ce4c5448c86",
+  "Auth::CLIENT_WRITES": "663083e1bac26852aad717c2bc6374e49f2ce001b5f57dd84a921e4c1728d299",
   "Auth::aiUserId": "8ccc17db5d9e61b71f04fbc1e4ddcb61403400857412b1df1adabba8150d1acc",
   "Auth::audit": "12719c04ebf136997f72ac16b663eca70cdb424f170ec5010f736e25551fce38",
   "Auth::bearer": "8e5808595e8fdb035321e31eb4c5f2d8453f2c72727802fb1b43614871bb25f0",
@@ -605,13 +606,14 @@
   "ProverController::chatRun": "5c6bfce52f931befd5c0f981309a3d5cbd0fd9e20105632f4fe08ff6e4b5b4a2",
   "ProverController::chatState": "e54288e39943c13e9a5f27783fe9844bf1c195303211a32ca0bce325a9ca5763",
   "ProverController::checkpoint": "196c86794fe74a2a1ca44ba2ae18d0457c1c3464f05ef102f76ae438acc37921",
-  "ProverController::claim": "9da66ca816258eb8a08ceefc6a8d1d94621557255ecd50a1ba81c8340674c1b4",
+  "ProverController::claim": "b39809681c6ee5f06f80ae2aacacaabbb7bf3e42272b73a730fdf188d7b12935",
   "ProverController::consulted": "7b38e38b94bc87b19b90aac04823e23dd905565ad2c616cd095c05330c4973e3",
   "ProverController::consultedList": "1a3e1bea88d2d4de1d84874dfb1a575a4ffcfa3ca59af4fbd4a897c8b6edaa6f",
   "ProverController::finish": "2e766573f93d225c2d54ffdff9522b615534e297e4bb633b356934be53e7acbe",
   "ProverController::guidance": "f87f9e79e943b9910579c549ccaea3dc5074c6b75aff46e5851519dcd4bd3cbe",
   "ProverController::instructions": "fdf95edc6147e7fb6a27e7aa56def07dff54ace1b17438f84acb4ad98facbe44",
   "ProverController::ints": "c95cedb8f2c6cce2480c4cddcfd15cf49165dc0e7871f35e4b47949d398c57b5",
+  "ProverController::laneDone": "1b3a6981619a087982b6d8810141421bab4ac2071e8320d35ad517c3176a85cd",
   "ProverController::lead": "6381a7894f23a69437c8872d839f8ee56bdf90d84e3b2e773b6afe22bba93c9b",
   "ProverController::list": "18cf6aee0b859f4bd5ac095b55ff00a03b4555ffc9ca64cf3157b4ffe7ff0b26",
   "ProverController::namedFacts": "dd3f9f4a69021b74c53956599d6d8aa8ad137fcb271ecaf5fa78c3a11e70f953",
@@ -3417,6 +3419,19 @@
     "+AiTaskController::ROUND_ONLINE_SECONDS",
     "+AiTaskController::clientKey",
     "+AiTaskController::onlineSql"
+   ]
+  },
+  {
+   "date": "2026-12-22",
+   "decision": "compatible",
+   "client_version": "1.26.46",
+   "min_version": "1.0.0",
+   "note": "New: POST /api/prover/rounds/{id}/lane-done, for the lane_done tool of client 1.26.46. Older clients never call it and go on as before; the new client explains a 404 to the AI. Lanes may carry done, which older clients pass on to the AI unread.",
+   "changed": [
+    "@routes",
+    "Auth::CLIENT_WRITES",
+    "ProverController::claim",
+    "+ProverController::laneDone"
    ]
   }
  ]

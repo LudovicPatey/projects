@@ -255,19 +255,26 @@ final class ProverController
             $now = Db::now();
             // One claim at a time per campaign: two clients asking at once each found no lead running and both became the lead,
             // then overwrote each other's guidance (16 December 2026). The campaign's row is locked until this claim is recorded.
-            $leadAt = Db::value('SELECT lead_at FROM prover_campaigns WHERE id = ?' . (Db::isSqlite() ? '' : ' FOR UPDATE'), [$cid]);
+            $row = Db::one('SELECT lead_at, guidance_json FROM prover_campaigns WHERE id = ?' . (Db::isSqlite() ? '' : ' FOR UPDATE'), [$cid]);
+            $leadAt = $row['lead_at'];
+            $plan = self::guidance($row);
             Db::run("UPDATE prover_rounds SET status = 'failed', finished_at = ?, summary_text = 'Abandoned: the client stopped answering.' WHERE campaign_id = ? AND status = 'running' AND (started_at < ? OR kind = 'lead' AND started_at < ?)",
                 [$now, $cid, date('Y-m-d H:i:s', time() - self::ROUND_LIMIT), date('Y-m-d H:i:s', time() - self::LEAD_LIMIT)]);
             $leadRunning = Db::value("SELECT 1 FROM prover_rounds WHERE campaign_id = ? AND kind = 'lead' AND status = 'running'", [$cid]);
             $due = !$leadAt || strtotime((string)$leadAt) < time() - self::LEAD_EVERY;
-            $lanes = count(self::guidance($c)['lanes'] ?? []) ?: 1;
+            // A lane its worker reported finished is not handed out again: with a plan every 30 minutes and rounds of ten, the third and
+            // fourth rounds of a plan were given work the first two had done (22 December 2026, rounds 335, 347 and 352). When every lane is
+            // finished a lead is due at once, unless one already tried since this plan: a lead that always fails must not keep the workers.
+            $all = array_keys($plan['lanes'] ?? []) ?: [0];
+            $open = array_values(array_filter($all, fn($i) => empty($plan['lanes'][$i]['done'])));
+            if (!$open && !Db::value("SELECT 1 FROM prover_rounds WHERE campaign_id = ? AND kind = 'lead' AND id > ?", [$cid, (int)($plan['round'] ?? 0)])) $due = true;
             $session = $c['lead_mode'] === 'continuous' && $r->input('offer_lead') === true;
             if (!$leadRunning && ($session || $due)) { $kind = 'lead'; $lane = null; }
             else {
                 $kind = 'worker';
                 $last = [];
                 foreach (Db::all("SELECT lane, MAX(id) AS last, SUM(status = 'running') AS busy FROM prover_rounds WHERE campaign_id = ? AND kind = 'worker' GROUP BY lane", [$cid]) as $x) $last[(int)$x['lane']] = [(int)$x['busy'], (int)$x['last']];
-                $order = range(0, $lanes - 1);
+                $order = $open ?: $all;
                 usort($order, fn($a, $b) => ($last[$a] ?? [0, 0]) <=> ($last[$b] ?? [0, 0]));
                 $lane = $order[0];
             }
@@ -277,6 +284,7 @@ final class ProverController
             if ($kind === 'lead') Db::update('prover_campaigns', ['lead_at' => $now], 'id = :id', ['id' => $cid]);
             return ['id' => $id, 'kind' => $kind, 'lane' => $lane, 'session' => $kind === 'lead' && $session];
         });
+        $c = Db::one('SELECT * FROM prover_campaigns WHERE id = ?', [$c['id']]); // the plan the lane was chosen from, not the one read before the wait
         $g = self::guidance($c);
         $round['lane_task'] = $round['lane'] !== null ? ($g['lanes'][$round['lane']] ?? null) : null;
         Response::json(['round' => $round, 'campaign' => self::present($c)], 201);
@@ -300,6 +308,29 @@ final class ProverController
         // A round that added facts: the whole database is read again, with the questions they may settle.
         if (Db::value("SELECT 1 FROM facts WHERE project_id = ? AND external_id LIKE ? AND deleted_at IS NULL", [$x['project_id'], "prover-r{$x['id']}-%"])) AiTaskController::queueConsolidation((int)$x['project_id']);
         Response::json(['ok' => true]);
+    }
+
+    /**
+     * A worker says that its lane is finished: settled, or stopped by an obstruction that another round would only meet again. The mark is on
+     * the lane of the plan the worker read (`plan`, the round of the lead that wrote it), so it never falls on a newer plan's lane.
+     */
+    public static function laneDone(Request $r): never
+    {
+        $x = self::round($r->int('id'), true);
+        if ($x['kind'] !== 'worker' || $x['lane'] === null) throw new HttpError(409, 'Only a worker finishes its lane.');
+        $report = mb_substr(trim($r->str('report')), 0, 2000);
+        if ($report === '') throw new HttpError(422, 'Say what settles the lane, with the ids of the facts and notes.');
+        $left = Db::tx(function () use ($r, $x, $report) {
+            $g = self::guidance(Db::one('SELECT guidance_json FROM prover_campaigns WHERE id = ?' . (Db::isSqlite() ? '' : ' FOR UPDATE'), [$x['campaign_id']]));
+            $i = (int)$x['lane'];
+            if ((int)$r->input('plan') !== (int)($g['round'] ?? 0) || !isset($g['lanes'][$i])) throw new HttpError(409, 'The lead changed the plan meanwhile: read the guidance again.');
+            if (empty($g['lanes'][$i]['done'])) {
+                $g['lanes'][$i]['done'] = ['round' => (int)$x['id'], 'report' => $report, 'at' => Db::now()];
+                Db::update('prover_campaigns', ['guidance_json' => json_encode($g, JSON_UNESCAPED_UNICODE), 'updated_at' => Db::now()], 'id = :id', ['id' => $x['campaign_id']]);
+            }
+            return count(array_filter($g['lanes'], fn($l) => empty($l['done'])));
+        });
+        Response::json(['ok' => true, 'open_lanes' => $left]);
     }
 
     /** The lead's answer: its summary and guidance become the campaign's, and a revision of its strategy on the question. */
