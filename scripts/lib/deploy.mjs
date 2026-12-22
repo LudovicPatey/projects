@@ -181,6 +181,39 @@ export function sftpBatch(files, { dir = 'projects' }) {
   return lines.join('\n') + '\n';
 }
 
+const LARGE = 20e6;
+
+/**
+ * Uploads by sftp in sessions the host may cut. Consecutive small files share a session; a large one (an installer) has its own and goes
+ * to "<name>.part", which replaces the live file only once complete: a cut upload never leaves half an installer online. After a cut, the
+ * large file goes on where it stopped; the last attempt starts it over, for a part that cannot be continued. A refused password is not
+ * tried again. `run(batch)` runs one session and returns {status, stderr}; `done(files)` is called as soon as files are online.
+ */
+export async function uploadSftp(files, { dir = 'projects', attempts = 8, wait = 10000, run, done = () => {}, log = () => {} }) {
+  const groups = [];
+  for (const f of files) {
+    if (f.size < LARGE && groups.at(-1)?.[0].size < LARGE) groups.at(-1).push(f); else groups.push([f]);
+  }
+  for (const g of groups) {
+    const [f] = g; const large = f.size >= LARGE;
+    for (let n = 1; ; n++) {
+      let batch = sftpBatch(g, { dir });
+      if (large) {
+        const to = remotePath(dir, f.remote);
+        const verb = n > 1 && n < attempts ? 'reput' : 'put';
+        batch = allDirs([to]).map((d) => `-mkdir ${q(d)}\n`).join('') + `${verb} ${q(path.resolve(f.local))} ${q(`${to}.part`)}\nrename ${q(`${to}.part`)} ${q(to)}\n`;
+      }
+      const r = await run(batch);
+      if (r.status === 0) break;
+      const refused = /permission denied|host key verification/i.test(r.stderr || '');
+      if (refused || n >= attempts) throw new Error(`sftp failed (exit ${r.status}) on ${f.remote}${refused ? ': access refused' : ` after ${n} attempt${n > 1 ? 's' : ''}`}`);
+      log(`! The connection was cut during ${f.remote}: attempt ${n + 1} of ${attempts}.`);
+      await new Promise((ok) => setTimeout(ok, wait));
+    }
+    done(g);
+  }
+}
+
 /** curl configuration, read from stdin so that the password is not on the command line. */
 export function curlConfig(files, { host, user, password, dir = 'projects', tls = true }) {
   const lines = [`user = ${q(`${user}:${password}`)}`, 'ftp-create-dirs', 'fail', 'silent', 'show-error'];

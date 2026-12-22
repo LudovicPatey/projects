@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { changedFiles, curlConfig, deployFiles, fetchInstallers, installerFiles, sftpBatch, updatedManifest, uploadRank } from '../scripts/lib/deploy.mjs';
+import { changedFiles, curlConfig, deployFiles, fetchInstallers, installerFiles, sftpBatch, updatedManifest, uploadRank, uploadSftp } from '../scripts/lib/deploy.mjs';
 
 const files = deployFiles('.');
 const remotes = files.map((f) => f.remote);
@@ -50,6 +50,30 @@ test('the sftp batch creates parents and never deletes', () => {
   assert.ok(lines.some((l) => l.startsWith('put ') && l.endsWith('"projects/public/assets/js/x.js"')));
   assert.ok(lines.includes('chmod 600 "projects/config/config.php"'));
   assert.ok(!/^(rm|rmdir|rename)\b/m.test(batch));
+});
+
+// The host cut the session during an installer: the whole deployment had to be sent again, straight over the live file, and a second cut
+// left the site offering 29 MB of a 133 MB installer (22 December 2026).
+test('an upload the host cuts goes on where it stopped, and an installer replaces the live one only when complete', async () => {
+  const small = (r) => ({ local: r, remote: r, size: 10, hash: r }); const big = { local: 'a.dmg', remote: 'public/downloads/a.dmg', size: 133e6, hash: 'h' };
+  const play = async (results, attempts) => {
+    const sent = []; const online = []; let error = null;
+    try { await uploadSftp([small('src/a.php'), small('src/b.php'), big, small('a.sha256')], { attempts, wait: 0, done: (g) => online.push(...g.map((f) => f.remote)),
+      run: (b) => { sent.push(b.split('\n').filter((l) => l && !l.startsWith('-mkdir')).map((l) => l.split(' ')[0]).join()); return results.shift() ?? { status: 0 }; } }); } catch (e) { error = e.message; }
+    return { sent, online, error };
+  };
+  const cut = { status: null, stderr: 'Connection reset by peer' };
+  const ok = { status: 0 };
+  let r = await play([ok, cut, cut], 8);
+  assert.deepEqual(r.sent, ['put,put', 'put,rename', 'reput,rename', 'reput,rename', 'put']);
+  assert.deepEqual(r.online, ['src/a.php', 'src/b.php', 'public/downloads/a.dmg', 'a.sha256']); assert.equal(r.error, null);
+  r = await play([ok, cut, cut, cut], 3);
+  assert.deepEqual(r.sent, ['put,put', 'put,rename', 'reput,rename', 'put,rename'], 'the last attempt starts the file over');
+  assert.deepEqual(r.online, ['src/a.php', 'src/b.php'], 'what is online is recorded, not the rest'); assert.match(r.error, /a\.dmg after 3 attempts/);
+  r = await play([{ status: 255, stderr: 'user@host: Permission denied (publickey,password).' }], 8);
+  assert.equal(r.sent.length, 1, 'a wrong password is sent once'); assert.match(r.error, /access refused/);
+  let batch = ''; await uploadSftp([big], { dir: 'projects', run: (b) => { batch = b; return ok; } });
+  assert.match(batch, /put ".*a\.dmg" "projects\/public\/downloads\/a\.dmg\.part"\nrename "projects\/public\/downloads\/a\.dmg\.part" "projects\/public\/downloads\/a\.dmg"\n$/);
 });
 
 test('installers are sent only on request, with their checksum and version, and never when stale', () => {

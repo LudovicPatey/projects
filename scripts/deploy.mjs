@@ -21,7 +21,7 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { changedFiles, curlConfig, deployFiles, fetchInstallers, installerFiles, sftpBatch, updatedManifest } from './lib/deploy.mjs';
+import { changedFiles, curlConfig, deployFiles, fetchInstallers, installerFiles, updatedManifest, uploadSftp } from './lib/deploy.mjs';
 import { compareProtocol, currentProtocol, readRecord, serverMinimum, unreviewedMessage } from './lib/protocol.mjs';
 import { netrcEntry, readNetrc, sshPassword } from './lib/netrc.mjs';
 
@@ -95,7 +95,7 @@ if (flags.has('--config')) extra.push(checkedConfig('cache/config.prod.php'));
 const target = `${opt.protocol}://${opt.user ?? '?'}@${opt.host ?? '?'}/${opt.dir}`;
 const manifestFile = 'cache/deploy-manifest.json';
 const manifests = fs.existsSync(manifestFile) ? JSON.parse(fs.readFileSync(manifestFile, 'utf8')) : {};
-const manifest = flags.has('--all') ? {} : (manifests[target] ?? {});
+let manifest = flags.has('--all') ? {} : (manifests[target] ?? {});
 const todo = [...changedFiles(files, manifest), ...extra];
 const mb = (list) => (list.reduce((s, f) => s + f.size, 0) / 1e6).toFixed(1);
 
@@ -118,19 +118,20 @@ if (opt.protocol === 'ftp') {
   const r = spawnSync('curl', ['-K', '-'], { input: curlConfig(todo, { ...opt, password }) + 'fail-early\n', stdio: ['pipe', 'inherit', 'inherit'] });
   if (r.status !== 0) fail(`curl failed (exit ${r.status}).${opt.tls ? ' If the server does not support TLS (OVH does not), use --protocol sftp rather than --no-tls, which sends the password in clear.' : ''}`);
 } else {
-  // batch commands on stdin (`-b -`): sftp stops at the first failed upload, so that the
-  // manifest only records what is online; BatchMode=no lets ssh ask the password, from ~/.netrc through
+  // batch commands on stdin (`-b -`): sftp stops at the first failed upload, and the manifest records
+  // each file once it is online, so that a deployment run again sends only the rest; BatchMode=no lets ssh ask the password, from ~/.netrc through
   // netrc-askpass.mjs when it has one (a single try: a wrong password is not sent three times)
-  const r = spawnSync('sftp', ['-o', 'BatchMode=no', '-o', 'ConnectTimeout=20', ...ssh.args, '-b', '-', `${opt.user}@${opt.host}`], {
-    input: sftpBatch(todo, opt),
-    stdio: ['pipe', 'inherit', 'inherit'],
-    env: ssh.env,
-  });
-  if (r.status !== 0) fail(`sftp failed (exit ${r.status}); the manifest is unchanged, so the next deployment uploads these files again.${netrc ? ' Check the password of ~/.netrc.' : ''}`);
+  const run = (input) => {
+    const r = spawnSync('sftp', ['-o', 'BatchMode=no', '-o', 'ConnectTimeout=20', '-o', 'ServerAliveInterval=15', ...ssh.args, '-b', '-', `${opt.user}@${opt.host}`], {
+      input, stdio: ['pipe', 'inherit', 'pipe'], encoding: 'utf8', env: ssh.env });
+    process.stderr.write(r.stderr || '');
+    return r;
+  };
+  // Without a stored password, each attempt would ask for it again: one only.
+  try { await uploadSftp(todo, { dir: opt.dir, attempts: netrc ? 8 : 1, run, done: record, log: (m) => console.warn(m) }); }
+  catch (e) { fail(`${e.message}. The files already online are recorded: the next deployment uploads the rest.`); }
 }
-manifests[target] = updatedManifest(manifest, todo);
-fs.mkdirSync('cache', { recursive: true });
-fs.writeFileSync(manifestFile, JSON.stringify(manifests, null, 1) + '\n');
+if (opt.protocol === 'ftp') record(todo);
 console.log(`✓ ${todo.length} files uploaded.`);
 
 // ---- check the live site ---------------------------------------------------------
@@ -147,6 +148,13 @@ try {
 function fail(message) {
   console.error(message);
   process.exit(1);
+}
+
+function record(uploaded) {
+  manifest = updatedManifest(manifest, uploaded);
+  manifests[target] = manifest;
+  fs.mkdirSync('cache', { recursive: true });
+  fs.writeFileSync(manifestFile, JSON.stringify(manifests, null, 1) + '\n');
 }
 
 /** The production configuration must be complete, and can never enable the dev login. */

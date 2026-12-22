@@ -32,6 +32,8 @@ Browser tabs opened before a deployment learn it from `GET /api/app-version` (a 
 
 Desktop apps from 1.26.0 update their engine from the release's `oq.py` (or the platform's `api/client/oq.py` with its `script_sha256`) without being reinstalled, and only apps older than `MIN_SHELL_VERSION` in `client/oq.py` are offered the installer. So the `oq.py` asset of the release is what most users install: never publish a release whose `oq.py` differs from the tagged one. When `main.js`, `engine.js` or the packaged build must change for users, raise `MIN_SHELL_VERSION` to that version.
 
+The host may cut a long upload. An installer is sent under a temporary name (`.part`), continued after a cut (8 attempts), and replaces the live one only once complete; each file is recorded as soon as it is online, so a deployment run again sends only the rest.
+
 After deploying installers, run the **Check the live installers** workflow on GitHub (Actions, Run workflow; it also runs every day). It downloads each installer from the platform as a member would, checks it against the size and checksum the platform announces, and on Windows installs it silently and runs the installed engine. The **Client installers** workflow also installs the Windows build it makes before attaching it to the release.
 
 Nothing is ever deleted on the server, so files removed from the repository stay there, unused. A failed upload stops the transfer and
