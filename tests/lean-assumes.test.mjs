@@ -92,7 +92,7 @@ opts = types.SimpleNamespace(provider="claude", model=None, timeout=10)
 answer = {"code": "theorem t (h_5 : False) : True := trivial", "decl_name": "t", "summary": "", "notes": "", "assumes": [{"fact_id": 5, "hypothesis": "h_5"}]}
 def scenario(hyps):
     seq = list(hyps); Api.calls = []; seen = []
-    def run(tool, prompt, schema, workdir, model, web, timeout):
+    def run(tool, prompt, schema, workdir, model, web, timeout, effort=None):
         if "relation" in schema["properties"]:
             seen.append(json.loads((workdir / "comparison.json").read_text())["assumed"])
             return {"relation": "same", "explanation": "why", "hypotheses": [{"fact_id": 5, "relation": seq.pop(0), "explanation": "h"}]}, model, 1

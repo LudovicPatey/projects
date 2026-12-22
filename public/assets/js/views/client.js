@@ -24,9 +24,53 @@ export const ArchitectureDiagram = {
   </figure>`,
 };
 
+const VERSIONS_SHOWN = 12;
+
+/** What a version brought: its features, then its bug fixes. */
+export const ClientChanges = {
+  props: { v: { type: Object, required: true } },
+  computed: { groups() { return [['New', 't-good', this.v.new], ['Fixed', 't-info', this.v.fixed]].filter((g) => g[2].length); } },
+  methods: { parts: (text) => text.split('**').map((t, i) => ({ t, bold: i % 2 === 1 })) },
+  template: `<div class="ver-groups"><div v-for="[label, tone, lines] in groups" :key="label" class="ver-group"><span class="pill" :class="tone">{{ label }}</span>
+    <ul><li v-for="x in lines" :key="x"><template v-for="(p, i) in parts(x)" :key="i"><b v-if="p.bold">{{ p.t }}</b><template v-else>{{ p.t }}</template></template></li></ul></div></div>`,
+};
+
+/** Every version of the client, the newest first (#/client/versions). */
+export const ClientVersionsView = {
+  components: { ClientChanges },
+  data() { return { all: null, filter: null, failed: false, query: '', kind: 'all', shown: VERSIONS_SHOWN }; },
+  computed: {
+    list() { return this.all ? this.filter(this.all, { query: this.query, kind: this.kind }) : []; },
+    visible() { return this.list.slice(0, this.shown); },
+  },
+  watch: { query() { this.shown = VERSIONS_SHOWN; }, kind() { this.shown = VERSIONS_SHOWN; } },
+  mounted() { store.project = null; this.load(); },
+  methods: {
+    async load() {
+      this.failed = false;
+      try { const m = await import('../client-changelog.js'); this.filter = m.filterVersions; this.all = m.CLIENT_VERSIONS; } catch { this.failed = true; }
+    },
+    day: (d) => new Date(d + 'T12:00:00Z').toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' }),
+  },
+  template: `<div class="page wide client-page versions-page">
+    <header class="page-title"><span class="sh-icon"><icon name="download" :size="22"/></span><div><h1>Versions of the AI client</h1><p>What each version added and fixed. The desktop app updates itself; its Accounts page shows the version you have.</p></div><a class="btn" href="#/client">Get the AI client</a></header>
+    <div v-if="failed" class="panel empty">The list could not be loaded. <button class="btn xs" @click="load">Retry</button></div>
+    <section v-else-if="all" class="panel">
+      <div class="ver-tools"><input v-model="query" type="search" placeholder="Search the changes" aria-label="Search the changes">
+        <div class="seg" role="group" aria-label="Show"><button v-for="[k, l] in [['all', 'All'], ['new', 'New features'], ['fixed', 'Bug fixes']]" :key="k" type="button" :class="{on: kind === k}" :aria-pressed="kind === k" @click="kind = k">{{ l }}</button></div></div>
+      <article v-for="v in visible" :key="v.version" class="ver">
+        <div class="ver-id"><h2>{{ v.version }}</h2><small>{{ day(v.date) }}</small><span v-if="v.version === all[0].version" class="pill t-neutral">Latest</span></div>
+        <div class="ver-body"><h3 v-if="v.title">{{ v.title }}</h3><client-changes :v="v"/></div>
+      </article>
+      <div v-if="!list.length" class="empty">No change matches. <button class="btn xs" @click="query = ''; kind = 'all'">Show every version</button></div>
+      <button v-if="list.length > shown" type="button" class="btn ver-more" @click="shown += 24">Show earlier versions ({{ list.length - shown }})</button>
+    </section>
+  </div>`,
+};
+
 export const ClientView = {
-  components: { ArchitectureDiagram },
-  data() { return { info: null, copied: false, failed: false, releasesUrl: RELEASES_URL, sourceUrl: SOURCE_URL }; },
+  components: { ArchitectureDiagram, ClientChanges },
+  data() { return { latest: null, info: null, copied: false, failed: false, releasesUrl: RELEASES_URL, sourceUrl: SOURCE_URL }; },
   computed: {
     site() { return (location.origin + location.pathname).replace(/\/$/, ''); },
     system() { return store.clientSystem || detectSystem({ userAgent: navigator.userAgent, platform: navigator.userAgentData?.platform || navigator.platform || '', touchPoints: navigator.maxTouchPoints || 0 }); },
@@ -36,6 +80,7 @@ export const ClientView = {
   },
   async mounted() {
     store.project = null;
+    import('../client-changelog.js').then((m) => { this.latest = m.CLIENT_VERSIONS[0]; }, () => { /* the page does without it */ });
     try {
       const ua = navigator.userAgentData;
       if (ua?.getHighEntropyValues && ua.platform === 'macOS') {
@@ -92,6 +137,7 @@ export const ClientView = {
         <a class="d-row" href="#/help?a=ai-setup-chatgpt"><icon name="help" :size="14"/><span class="d-title">Guide for ChatGPT</span><span class="chev">›</span></a>
       </section>
     </div>
+    <section v-if="latest" class="panel ver-latest"><header><h2>New in version {{ latest.version }}</h2><a class="btn sm" href="#/client/versions">All versions</a></header><client-changes :v="latest"/></section>
     <section class="panel"><h2>How the computing is shared</h2><architecture-diagram/></section>
   </div>`,
 };

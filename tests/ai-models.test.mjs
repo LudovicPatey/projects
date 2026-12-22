@@ -118,11 +118,11 @@ test('the progress display handles an empty bibliography', () => {
 test('the client resolves its choices, refuses bad names, and forgets old aliases', () => {
   const env = { HOME: tmp, OQ_CONFIG_DIR: path.join(tmp, 'config') };
   python(env, `
-# Extraction and references default to Opus (asked on 11 December 2026), questions to Sonnet.
-assert oq.chosen_model("claude", "extract") == "opus" and oq.chosen_model("claude", "bib") == "opus" and oq.chosen_model("claude", "ask") == "sonnet"
+# Extraction and references default to Opus (asked on 11 December 2026), and questions too (22 December 2026).
+assert oq.chosen_model("claude", "extract") == "opus" and oq.chosen_model("claude", "bib") == "opus" and oq.chosen_model("claude", "ask") == "opus"
 assert oq.chosen_model("claude", "derive") == "opus" and oq.chosen_model("codex", "extract") is None
 oq.save_models("claude", {"extract": "claude-opus-5-5", "ask": "auto"})
-assert oq.chosen_model("claude", "extract") == "claude-opus-5-5" and oq.chosen_model("claude", "ask") == "sonnet"
+assert oq.chosen_model("claude", "extract") == "claude-opus-5-5" and oq.chosen_model("claude", "ask") == "opus"
 for bad in ("--dangerous", "a b", "x" * 90):
     try:
         oq.save_models("claude", {"extract": bad}); raise SystemExit("accepted " + bad)
@@ -133,7 +133,7 @@ for provider, bad in (("codex", "haiku"), ("codex", "claude-opus-5-5"), ("claude
         oq.save_models(provider, {"extract": bad}); raise SystemExit("accepted " + bad)
     except oq.Stop:
         pass
-oq.remember_alias("sonnet", "claude-sonnet-5-5")
+oq.remember_alias("sonnet", "claude-sonnet-5-5", sure=True)
 assert oq.known_model("claude", "sonnet") == "claude-sonnet-5-5"
 known = oq.load_prefs()["model_aliases"]; known["sonnet"]["at"] = 1; oq.save_prefs(model_aliases=known)
 assert oq.known_model("claude", "sonnet") == "sonnet"

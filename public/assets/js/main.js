@@ -12,7 +12,7 @@ import { ChatDock } from './chat.js';
 import { TourGuide } from './tour.js';
 import { FeedbackDialog, FeedbackView, openFeedback } from './views/feedback.js';
 import { RefPreview } from './refs-client.js';
-import { ArchitectureDiagram, ClientCard, ClientView } from './views/client.js';
+import { ArchitectureDiagram, ClientCard, ClientVersionsView, ClientView } from './views/client.js';
 import { SectionActivity, SectionHome } from './dashboard.js';
 import { VIEW_HELP } from './help/views.js';
 import { ProjectsView, OverviewView, MembersView, ProfileView, NotificationsDrawer } from './views/misc.js';
@@ -167,6 +167,7 @@ const App = {
       <projects-view v-if="route.name === 'projects'"/>
       <profile-view v-else-if="route.name === 'profile'"/>
       <help-view v-else-if="route.name === 'help'" :pid="null" :query="route.query"/>
+      <client-versions-view v-else-if="route.name === 'client' && route.view === 'versions'"/>
       <client-view v-else-if="route.name === 'client'"/>
       <feedback-view v-else-if="route.name === 'feedback'" :id="route.id"/>
       <template v-else-if="route.name === 'project'">
@@ -240,6 +241,7 @@ app.component('pdf-viewer', PdfViewer);
 app.component('file-drop', FileDrop);
 app.component('comments-panel', CommentsPanel);
 app.component('client-view', ClientView);
+app.component('client-versions-view', ClientVersionsView);
 app.component('client-card', ClientCard);
 app.component('architecture-diagram', ArchitectureDiagram);
 app.component('landing-page', LandingPage);

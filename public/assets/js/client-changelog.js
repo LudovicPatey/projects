@@ -1,0 +1,208 @@
+// What each version of the AI client brought: shown on the site at #/client/versions. The newest comes first; `new` lists features and
+// improvements, `fixed` lists bugs, each in one sentence a member understands. A version is released only with its entry here
+// (tests/client-changelog.test.mjs compares the first one with VERSION in client/oq.py).
+export const CLIENT_VERSIONS = [
+  { version: '1.26.51', date: '2026-12-22', title: 'Settings you can compare with the defaults', new: [
+    'Each setting that differs from its default is marked, with the default beside it, on Work, Limits and in a new proof search. **Reset to defaults** puts them all back.',
+    'A setting left at its default follows the default of each new version. The ones earlier versions had saved are moved once.',
+    'Choose how long the model reasons on each kind of work. With Claude, it is high for repairs of proofs, corrected statements and Lean, and medium for the rest.',
+    '@AI questions are answered by Opus instead of Sonnet by default.',
+    'The site lists what each version of the client changed.',
+  ], fixed: [
+    'After Claude Code moved one run from Opus 5.6 to Opus 5.5, as its safety check does at times on mathematics, every task and new proof search stayed on Opus 5.5 for up to a day. The move now concerns that run alone, and Recent work says so.',
+  ] },
+  { version: '1.26.50', date: '2026-12-22', title: 'Bugs found by a review of the code', new: [], fixed: [
+    'A proof search finishing its rounds no longer counted as in progress: it could not be stopped, a second one could start, and an update could interrupt it.',
+    'A search was not taken up again after a quick restart of the app, and two clicks could start two searches.',
+    'A network failure could lose the plan of the main agent. It is now sent again.',
+    'Instructions sent while the main agent was working could be missed.',
+    'A usage limit whose reset time had just passed could hold the work until the next day.',
+  ] },
+  { version: '1.26.49', date: '2026-12-22', title: 'Opus 5.6 and Sonnet 5.6', new: [
+    'Opus 5.6 and Sonnet 5.6. They need Claude Code 2.1.354: Accounts offers its update.',
+    'No default is a fixed version any more: ChatGPT’s Sol, Astra, Terra and Luna follow the newest version your account offers.',
+  ], fixed: [
+    'After an update of Claude Code, a proof search could stay on the previous model.',
+    'An exact model typed for one proof search became the default of the next ones.',
+  ] },
+  { version: '1.26.48', date: '2026-12-22', title: 'Subscription only means subscription only', new: [], fixed: [
+    'When the Claude subscription login expired, Claude Code could go on with a paid Console login saved on the computer. Unless you allow the API, that login is no longer used, and the work waits for you to sign in.',
+  ] },
+  { version: '1.26.47', date: '2026-12-22', title: 'Adaptive sub-agents', new: [
+    'The sub-agents of a proof search adapt: the usual model starts each task, and the stronger one takes the hard ones, for at most half of the rounds.',
+    'A **Sign in** button on Home, in the proof search and on Accounts when a login has expired, and **Sign in again** to renew one early.',
+  ], fixed: [
+    'An expired Claude or ChatGPT login made work fail. The work now pauses and goes on by itself after the sign-in.',
+  ] },
+  { version: '1.26.46', date: '2026-12-22', title: 'No task proved twice', new: [
+    'The plan of a proof search shows the outcome of each finished task, and a new plan is made as soon as all are finished.',
+  ], fixed: ['A task of the plan that was finished could be given to another agent, which did it again.'] },
+  { version: '1.26.45', date: '2026-12-22', new: [], fixed: [
+    'The lists of models of a proof search offered only the saved model.',
+    'A client at work on a long task, or on a search started from a terminal, was shown as offline on the site.',
+  ] },
+  { version: '1.26.44', date: '2026-12-19', new: [], fixed: [
+    '**Stop now** left some AIs of a proof search working, and the next search could wait up to 90 minutes for its main agent. It now ends them all.',
+  ] },
+  { version: '1.26.43', date: '2026-12-19', title: 'Every route of a proof search is kept', new: [
+    'A route is closed for good only when a proved fact rules it out; otherwise it is set aside, and reviewed when another model takes over.',
+    'The strategy a proof search writes on a question is shown as a structured plan.',
+  ], fixed: ['Routes left out of an answer of the main agent disappeared from the plan.'] },
+  { version: '1.26.42', date: '2026-12-19', new: [], fixed: [
+    'A round in which ChatGPT stopped without using any tool failed at once. It is started once more.',
+  ] },
+  { version: '1.26.41', date: '2026-12-17', new: [
+    'The facts of a proof search come in pages of 25.',
+    'The questions to choose from are loaded as soon as the app opens.',
+  ], fixed: ['The search field of the facts, and a missing daily cap on Home, were badly laid out.'] },
+  { version: '1.26.40', date: '2026-12-17', new: [
+    'The form of a new proof search is clearer: project and goal side by side, a wide question tree, optional instructions on their own line.',
+  ], fixed: ['Buttons were cut in the middle of a word in small windows, and fields stood too close together.'] },
+  { version: '1.26.39', date: '2026-12-16', title: 'Choose the questions of a proof search', new: [
+    'Check the questions to work on in a tree. Each is a goal by itself: its sub-questions count only if you check them too.',
+  ], fixed: [] },
+  { version: '1.26.38', date: '2026-12-16', new: [
+    'A proof search reads only the facts that changed: a large project used to take 105 MB at each reading.',
+    'The unused files of the former proof engine, Danus, are deleted from the computer.',
+  ], fixed: [] },
+  { version: '1.26.37', date: '2026-12-16', title: 'Reliability', new: [
+    'Each proof search can be stopped on its own from the command line.',
+    'The agents of one computer share one reading of the project.',
+  ], fixed: [
+    'A failed automatic update said nothing. It is shown on the Updates panel.',
+    'A task too large for the AI is refused at once with its size, before any AI time is spent.',
+  ] },
+  { version: '1.26.36', date: '2026-12-16', title: 'Reliability', new: [], fixed: [
+    'Two parts of the client writing at once could lose your preferences or limits.',
+    'A network failure could stop the work or an agent, and lose a finished result. Results are now sent again.',
+  ] },
+  { version: '1.26.35', date: '2026-12-16', new: ['Agents know how much time their round has left, and save their work before it ends.'], fixed: [
+    'A proof search could crash when it was stopped.',
+    'The file that keeps the state of a search grew to 85 MB.',
+  ] },
+  { version: '1.26.34', date: '2026-12-15', new: [
+    'Agents search the facts better: Chinese text, Greek letters and plurals are read, and the results list the facts they build on.',
+  ], fixed: [] },
+  { version: '1.26.33', date: '2026-12-15', new: [
+    'Each round starts with the facts the current plan relies on.',
+    'The former proof engine, Danus, is removed: the platform’s own prover does all the proof searches.',
+  ], fixed: [] },
+  { version: '1.26.32', date: '2026-12-15', new: [], fixed: [
+    'Some rounds worked without their tools: nothing they did was kept, and they were counted as done.',
+    'Background tasks no longer load the connectors of your claude.ai account.',
+  ] },
+  { version: '1.26.31', date: '2026-12-15', new: [], fixed: [
+    'Instructions given when starting a search on a goal already under way reached no agent.',
+    'The facts closest to the question could be missing from what an agent starts with.',
+  ] },
+  { version: '1.26.30', date: '2026-12-15', title: 'Steer a proof search', new: [
+    'Send instructions to the main agent during a search. It applies or declines each one, and answers.',
+    'See the facts a search produced and those it took into account.',
+    'A search is shown as one card, with its state, conversation and facts.',
+  ], fixed: ['On a large project, the main agent saw only the 400 newest facts.'] },
+  { version: '1.26.29', date: '2026-12-15', new: [
+    'Facts are rewritten in the project notation by a lighter model, and a strong model checks each rewrite. Each task gets only the notation it needs.',
+  ], fixed: [] },
+  { version: '1.26.28', date: '2026-12-14', new: ['The app starts faster.'], fixed: [] },
+  { version: '1.26.27', date: '2026-12-14', new: [
+    'Formulas are displayed in the conversation with a proof search, also without a connection.',
+    'The limits that apply to a search are shown in its form.',
+  ], fixed: ['The page lost the keyboard focus and unsent drafts when it refreshed.'] },
+  { version: '1.26.26', date: '2026-12-13', new: [
+    'Choose the model and the effort of the main agent and of the sub-agents separately.',
+    'Your conversation with the main agent is saved in Mail.',
+  ], fixed: [] },
+  { version: '1.26.24', date: '2026-12-11', new: [], fixed: ['When the AI did not read a task whose source is large, the task failed. It is asked again with the task in its prompt.'] },
+  { version: '1.26.23', date: '2026-12-11', new: [], fixed: ['Tasks with a lot of data made prompts too large for the AI.'] },
+  { version: '1.26.22', date: '2026-12-10', new: ['Opus is the default for extracting facts and finding references.'], fixed: [] },
+  { version: '1.26.21', date: '2026-12-10', new: [], fixed: ['The limit of one Claude model, such as Fable, stopped all of Claude. Only that model waits now, until the date Claude gives.'] },
+  { version: '1.26.20', date: '2026-12-10', new: [
+    'Claude models are named with the version they run now.',
+    'A warning when a proof search is set to a weaker model.',
+  ], fixed: ['A model Claude Code does not know made tasks fail. The task is given back, and the app asks for another model.'] },
+  { version: '1.26.19', date: '2026-12-09', new: ['The main agent reads the strategies of the related questions, so as not to try the same route twice.'], fixed: [
+    'A proof search could cite again, as a new fact, a result the project already had.',
+  ] },
+  { version: '1.26.18', date: '2026-12-08', new: [
+    'Proofs are checked by Opus or Sol by default.',
+    'When the other company’s AI cannot check a proof, your main AI checks it in a fresh session. An independent review is still asked for.',
+  ], fixed: ['A round cut by a usage limit was recorded as failed. Its facts are kept, and it is recorded as stopped.'] },
+  { version: '1.26.17', date: '2026-12-08', new: [
+    'Proof searches use the strongest model by default.',
+    'The longest task can have no limit.',
+  ], fixed: [
+    'With ChatGPT, the agents could not use the prover’s tools and found nothing.',
+    'The daily caps of background tasks stopped proof searches.',
+  ] },
+  { version: '1.26.16', date: '2026-12-08', title: 'Prove new facts with nothing to install', new: [
+    'Prove new facts runs the platform’s own prover on Mac, Windows and Linux, with no extra installation.',
+  ], fixed: [] },
+  { version: '1.26.15', date: '2026-12-08', new: [], fixed: ['Setting up proofs failed on a Windows computer in a language other than English.'] },
+  { version: '1.26.14', date: '2026-12-08', new: ['ChatGPT installs on Windows without npm.'], fixed: ['Debug recordings contained the e-mail address of the AI account. It is removed, also from earlier recordings.'] },
+  { version: '1.26.13', date: '2026-12-08', new: [], fixed: ['A model your account cannot use, or a failed start of ChatGPT, made tasks fail. The task is given back and the client waits.'] },
+  { version: '1.26.12', date: '2026-12-08', new: ['The client looks for a new version when it starts, then every 6 hours.'], fixed: ['On Windows, ChatGPT could not read its task files.'] },
+  { version: '1.26.11', date: '2026-12-07', new: ['A client that waits for a limit says so on the site, with the reason.'], fixed: [
+    'A task the AI had not been able to read ended as done, with no result.',
+    'Claude API keys starting with sk-ant-usr were refused.',
+  ] },
+  { version: '1.26.10', date: '2026-12-04', new: ['Claude’s billing is two questions: what it uses first, and what it does when that cannot be used.'], fixed: ['With **API key only**, Claude could still use the subscription.'] },
+  { version: '1.26.9', date: '2026-12-04', new: [], fixed: ['A refused Claude API key looked saved. The reason is now under its field.'] },
+  { version: '1.26.8', date: '2026-12-04', new: ['The site shows where a proof search stands while it runs.'], fixed: ['Without a saved API key, a search ended at Claude’s 5-hour limit instead of waiting.'] },
+  { version: '1.26.7', date: '2026-12-04', new: [], fixed: ['The strategy of a proof search was not shared before its first fact.'] },
+  { version: '1.26.6', date: '2026-12-04', new: ['A proof search says which of the team’s strategies it follows.'], fixed: [] },
+  { version: '1.26.5', date: '2026-12-03', new: [], fixed: ['An engine update that failed to start was installed again and again.'] },
+  { version: '1.26.4', date: '2026-12-03', new: ['Debug recording, off by default: records what the client does, for an audit of a problem.'], fixed: ['An AI stopped at its time limit could go on working in the background.'] },
+  { version: '1.26.3', date: '2026-12-03', new: ['Claude can use an API key, for all its work or only while the subscription is on hold, under a monthly cap in dollars.'], fixed: [] },
+  { version: '1.26.2', date: '2026-12-03', new: ['Proof searches with Claude on Windows and Linux too.'], fixed: ['The backup of a large project failed.'] },
+  { version: '1.26.1', date: '2026-12-03', title: 'The app updates itself', new: [
+    'The desktop app updates its engine without being reinstalled, by default between two tasks.',
+  ], fixed: ['A usage limit ended a proof search set to wait for the reset.'] },
+  { version: '1.25.9', date: '2026-12-02', new: [], fixed: [
+    'A proof search could run with the model of an earlier one instead of the one you chose.',
+    'A search whose agents had all failed was shown as running for an hour.',
+  ] },
+  { version: '1.25.8', date: '2026-12-02', new: ['Claude and ChatGPT each have their own hold: one at its limit leaves the other at work.'], fixed: [
+    'The goals of a new proof search could stay empty.',
+    'A slow download of the installer was cut.',
+  ] },
+  { version: '1.25.7', date: '2026-12-02', new: ['The strategy of a proof search shows what later refuted it.'], fixed: [] },
+  { version: '1.25.6', date: '2026-12-02', new: [], fixed: ['A proof search dropped unchanged facts that another client had rewritten in the project notation.'] },
+  { version: '1.25.5', date: '2026-12-02', new: [], fixed: ['The strategy of a proof search showed an old state.'] },
+  { version: '1.25.4', date: '2026-12-02', new: [], fixed: ['A change of the project notation made a proof search drop facts.'] },
+  { version: '1.25.3', date: '2026-12-02', new: ['A proof search sends its facts as it finds them, not at the end of a round.'], fixed: ['Agents proved again facts that only a link or an explanation had changed.'] },
+  { version: '1.25.2', date: '2026-12-01', new: [], fixed: ['Proof searches with Claude could submit no fact.'] },
+  { version: '1.25.1', date: '2026-12-01', new: ['Ready-made settings for a proof search: Suggested, Short try, Long run and Team.', 'A paused search says when it continues.'], fixed: ['Claude’s 5-hour limit made a proof search fail instead of wait.'] },
+  { version: '1.25.0', date: '2026-12-01', new: ['When its time is up, a proof search lets each agent finish its round.'], fixed: ['Valid Lean proofs that use the axiom of choice were refused.'] },
+  { version: '1.24.0', date: '2026-12-01', title: 'A redesigned app', new: ['Home says what the client is doing, with today’s use against your limits, your projects and the recent work.', 'Light and dark appearance.'], fixed: [] },
+  { version: '1.23.4', date: '2026-11-28', new: ['Billing is chosen for each AI.'], fixed: [] },
+  { version: '1.23.3', date: '2026-11-28', new: ['The instructions given to the AI suit any field of mathematics.'], fixed: [] },
+  { version: '1.23.2', date: '2026-11-28', new: ['Repairs of proofs read the paper the fact comes from.'], fixed: ['The sketch of a proof was extracted as a proof.'] },
+  { version: '1.23.1', date: '2026-11-28', new: ['The client tells the platform when it goes on hold, resumes or meets an error.'], fixed: [] },
+  { version: '1.23.0', date: '2026-11-28', new: ['The main agent of a proof search keeps every route considered, and takes stock every 4 hours.'], fixed: [] },
+  { version: '1.22.11', date: '2026-11-28', new: ['LaTeX documents of checked proofs, compiled on your computer.', 'Lean proofs may assume the facts they depend on.'], fixed: [] },
+  { version: '1.22.10', date: '2026-11-27', new: [], fixed: ['A rate limit or an overloaded service made tasks fail for good. The client now waits.', 'The model recorded for an answer could be Claude Code’s helper model.'] },
+  { version: '1.22.9', date: '2026-11-27', new: ['While your main AI is at its limit, the other one goes on with the independent reviews.'], fixed: ['**Stop** gave no sign until the task under way had ended.'] },
+  { version: '1.22.8', date: '2026-11-27', new: [], fixed: ['On Windows, setting up proofs did not ask for the permission it needs, nor say what stopped it.'] },
+  { version: '1.22.7', date: '2026-11-27', new: ['New facts define every technical term they use, and list every fact their proof names.'], fixed: [] },
+  { version: '1.22.6', date: '2026-11-27', new: [], fixed: ['Some new facts lost their links to the facts they depend on.'] },
+  { version: '1.22.5', date: '2026-11-27', new: [], fixed: ['Claude refused some proof searches because of the wording of their instructions.'] },
+  { version: '1.22.4', date: '2026-11-27', new: ['@AI in a comment is an instruction about what the comment is on: a correction, a repair, a search for references and more.'], fixed: [] },
+  { version: '1.22.3', date: '2026-11-27', new: ['The AI corrects wrong statements, and reads again the facts that relied on them.'], fixed: [] },
+  { version: '1.22.2', date: '2026-11-27', new: ['The Work page has one tab for each AI, with its own models.'], fixed: ['The Advanced section of Limits closed by itself.'] },
+  { version: '1.22.1', date: '2026-11-27', new: [], fixed: ['The Mac app could stay open with no window.'] },
+  { version: '1.22.0', date: '2026-11-27', new: ['When a review finds a gap, an AI of another company repairs the proof, and the reviewer’s side checks the repair.'], fixed: ['Reviewers judged proofs without the definitions of their terms.'] },
+  { version: '1.21.0', date: '2026-11-27', new: ['With Claude and ChatGPT both signed in, each checks the proofs the other wrote.'], fixed: [] },
+  { version: '1.20.0', date: '2026-11-26', new: ['A second AI checks the facts rewritten in the project notation, and reads again the uncertain proposals of the consolidation.'], fixed: [] },
+  { version: '1.19.0', date: '2026-11-25', new: ['Installers for Mac (Apple Silicon and Intel), Windows and Linux.'], fixed: [] },
+];
+
+/** The versions that match a search and a kind ("all", "new" or "fixed"), each with only the lines that match. */
+export function filterVersions(list, { query = '', kind = 'all' } = {}) {
+  const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const has = (text) => words.every((w) => text.toLowerCase().includes(w));
+  return list.map((v) => {
+    const whole = !words.length || has(`${v.version} ${v.title || ''}`);
+    const lines = (kindOf, items) => (kind === 'all' || kind === kindOf ? items.filter((x) => whole || has(x)) : []);
+    return { ...v, new: lines('new', v.new), fixed: lines('fixed', v.fixed) };
+  }).filter((v) => v.new.length || v.fixed.length);
+}

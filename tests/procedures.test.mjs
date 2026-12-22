@@ -134,7 +134,7 @@ print(json.dumps(api.posts[-1]))
   assert.deepEqual(JSON.parse(out[0]), [['summarize', true], ['shell_thing', false]], 'a capability the client lacks is not runnable');
   assert.equal(out[1], '{"summarize": true} True False True', 'a new procedure is off until its user turns it on, or allows new ones');
   assert.equal(out[2], 'sonnet opus', 'a fast procedure runs on a fast model by default');
-  assert.deepEqual(JSON.parse(out[3]), { answered: true, summary: 'applied' });
+  assert.deepEqual(JSON.parse(out[3]), { answered: true, ai_model: 'claude-sonnet-5-5', summary: 'applied' });
   const [where, body] = JSON.parse(out[4]);
   assert.equal(where, '/api/ai/tasks/7/answer'); assert.deepEqual(body.answer, { summary: 'ok', verdict: 'yes' }); assert.equal(body.ai_model, 'claude-sonnet-5-5'); assert.equal(body.lease, 'L');
   const failed = JSON.parse(out[5]); const failPost = JSON.parse(out[6]);

@@ -58,7 +58,7 @@ test('ChatGPT choices saved when the menus had fixed versions only follow their 
 test('an exact version typed for one proof search is not the default of the next ones', () => {
   const saved = { prover_models: { claude: { lead_model: 'claude-opus-5-5', model: 'claude-sonnet-5-5', adaptive: true }, codex: { lead_model: 'gpt-6-sol', model: '', adaptive: true } } };
   const r = python('offer("gpt-6.3-sol")\nprint(json.dumps([oq.saved_prover_models("claude"), oq.saved_prover_models("codex"), oq.prover_settings("codex", {"lead_model": "sol"}, True)["lead_model"], oq.prover_settings("claude", {"lead_model": "claude-opus-5-5"}, True)["lead_model"]]))', saved);
-  assert.deepEqual(r, [{ lead_model: 'opus', model: 'sonnet' }, { lead_model: 'sol', model: '' }, 'gpt-6.3-sol', 'claude-opus-5-5'], 'the search itself keeps what was typed');
+  assert.deepEqual(r, [{ model: 'sonnet' }, {}, 'gpt-6.3-sol', 'claude-opus-5-5'], 'the search itself keeps what was typed; its family, when it is the default one, is no choice');
 });
 
 test('while the list of models cannot be read, the last one seen is used; with none ever seen, a search says so and starts nothing', () => {

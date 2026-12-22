@@ -58,7 +58,7 @@ import webbrowser
 import zipfile
 import zlib
 
-VERSION = "1.26.50"
+VERSION = "1.26.51"
 # The oldest desktop app this engine runs in. Raise it, with the app's version, only when the app itself must change (main.js,
 # engine.js, or a module the packaged build lacks): its users then get the full installer instead of an engine update.
 MIN_SHELL_VERSION = "1.26.0"
@@ -622,7 +622,12 @@ def codex_default_model():
 # No default is a fixed version (asked on 22 December 2026): each names a family, and runs its newest version. Claude Code resolves its
 # own aliases; the client resolves ChatGPT's families (Sol, Astra, Terra, Luna) among the models the account offers (codex_newest).
 # Extraction and references on Opus (asked on 11 December 2026): they decide what enters the project's facts and bibliography.
-MODEL_AUTO = {"claude": {"extract": "opus", "ask": "sonnet", "bib": "opus", "derive": "opus", "review": "opus", "lean": "opus", "notation": "opus", "consolidate": "opus"}, "codex": {}}
+MODEL_AUTO = {"claude": {"extract": "opus", "ask": "opus", "bib": "opus", "derive": "opus", "review": "opus", "lean": "opus", "notation": "opus", "consolidate": "opus"}, "codex": {}}
+# How long Claude reasons on each kind of work (asked on 22 December 2026): longer where it writes a proof, a corrected statement or Lean,
+# medium for the rest. ChatGPT keeps the effort set in Codex. Proof searches have their own, in prover_settings.
+EFFORT_AUTO = {"claude": {"proof_repair": "high", "statement_fix": "high", "lean": "high"}}
+# The defaults of client 1.26.50 that changed since: a choice saved then with that value was the default, and follows the new one.
+MODEL_WAS = {"claude": {"ask": "sonnet"}}
 MODEL_ALIASES = ("fable", "opus", "sonnet", "haiku")
 MODEL_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,79}")
 ALIAS_MEMORY_SECONDS = 86400
@@ -699,7 +704,7 @@ def claude_version_name(model_id):
 
 def claude_newest(alias):
     """The version an alias runs now: the one it last resolved to, or else the newest known."""
-    seen = (load_prefs().get("model_aliases") or {}).get(alias) or {}
+    seen = alias_seen(alias)
     used, supported = str(seen.get("id") or ""), claude_supported(alias)
     if not used.startswith("claude-"):
         return supported
@@ -781,14 +786,40 @@ def following(provider, model):
     return family if family and codex_newest(family) else model
 
 
+def default_choice(provider, kind):
+    """The default model of a kind of work, when a choice equal to it is the same setting. Not so for the project notation, whose choice
+    also rewrites the facts, nor for ChatGPT, whose Automatic is what Codex is set to and never decides for the verifier."""
+    if kind == "notation" or provider != "claude":
+        return None
+    return MODEL_AUTO["claude"].get(kind) or TIER_MODEL["claude"].get(next((x["tier"] for x in cached_procedures() if x["id"] == kind), None))
+
+
 def saved_models(provider):
-    """The models chosen on the Work page. Until client 1.26.48 its ChatGPT menus offered fixed versions only: a choice made there
-    follows its family now. A version typed since, under "Other model", stays."""
+    """The models chosen on the Work page that differ from the default: a choice equal to it is the default, and follows it when a new
+    client changes it. Until client 1.26.48 its ChatGPT menus offered fixed versions only: a choice made there follows its family now.
+    A version typed since, under "Other model", stays."""
     prefs = load_prefs()
     chosen = (prefs.get("models") or {}).get(provider) or {}
     if provider == "codex" and not prefs.get("codex_choices_follow"):
-        return {k: following(provider, v) for k, v in chosen.items()}
-    return dict(chosen)
+        chosen = {k: following(provider, v) for k, v in chosen.items()}
+    was = {} if prefs.get("defaults_follow") else MODEL_WAS.get(provider, {})
+    return {k: v for k, v in chosen.items() if v != default_choice(provider, k) and v != was.get(k)}
+
+
+def default_effort(provider, kind):
+    """None: the effort set in the AI tool."""
+    return EFFORT_AUTO[provider].get(kind, "medium") if provider in EFFORT_AUTO else None
+
+
+def saved_efforts(provider):
+    chosen = (load_prefs().get("efforts") or {}).get(provider) or {}
+    return {k: v for k, v in chosen.items() if v in PROVER_EFFORTS[provider] and v != default_effort(provider, k)}
+
+
+def work_effort(provider, kind):
+    """The effort of a kind of work, as the options of run_ai: {"effort": "high"}, or {} to leave it to the tool."""
+    effort = saved_efforts(provider).get(kind) or default_effort(provider, kind)
+    return {"effort": effort} if effort else {}
 
 
 def codex_choices():
@@ -923,17 +954,31 @@ def procedure_label(kind):
     return KIND_NAMES.get(kind) or next((x["label"] for x in cached_procedures() if x["id"] == kind), kind)
 
 
-def remember_alias(alias, used):
-    if alias in MODEL_ALIASES and str(used).startswith("claude-"):
-        known = load_prefs().get("model_aliases") or {}
-        save_prefs(model_aliases={**known, alias: {"id": used, "at": int(time.time()), "tool": dotted(claude_code_version())}})
+def alias_seen(alias):
+    """The version an alias last ran. A version older than the one this Claude Code gives the alias counts only when a request nothing
+    can redirect said so ("sure"): Claude Code moves a run its safety check flags, at times on mathematics, from Opus 5.6 to Opus 5.5,
+    and until 22 December 2026 that made "opus" mean Opus 5.5 for a day, for every task and for a whole proof search."""
+    seen = (load_prefs().get("model_aliases") or {}).get(alias) or {}
+    if not seen:
+        return {}
+    older = seen.get("tool") == dotted(claude_code_version()) and model_number(seen.get("id")) < model_number(claude_supported(alias))
+    return {} if older and not seen.get("sure") else seen
+
+
+def remember_alias(alias, used, sure=False):
+    if alias not in MODEL_ALIASES or model_family("claude", used) != alias:
+        return
+    if not sure and model_number(used) < model_number(claude_supported(alias)):
+        return  # maybe a redirected run: see alias_seen
+    entry = {"id": used, "at": int(time.time()), "tool": dotted(claude_code_version()), **({"sure": True} if sure else {})}
+    update_json(data_dir() / "prefs.json", lambda d: {**(d if isinstance(d, dict) else {}), "model_aliases": {**((d or {}).get("model_aliases") or {}), alias: entry}})
 
 
 def known_model(provider, model):
     """The exact name when it is recent. A stale one could hide a new release from the platform's ordering."""
     if not model:
         return codex_default_model() if provider == "codex" else None
-    seen = (load_prefs().get("model_aliases") or {}).get(model) or {}
+    seen = alias_seen(model)
     # Seen with another Claude Code, it may be the version before: a proof search was then held on it for its whole run.
     fresh = seen.get("id") and time.time() - seen.get("at", 0) < ALIAS_MEMORY_SECONDS and seen.get("tool") == dotted(claude_code_version())
     return seen["id"] if fresh else model
@@ -949,10 +994,11 @@ def model_fits(provider, model):
     return claude if provider == "claude" else not claude
 
 
-def save_models(provider, choices):
+def save_models(provider, choices, efforts=None):
+    """Keeps only the choices that differ from the defaults, so that the others follow the defaults of each new client."""
     if provider not in MODEL_AUTO:
         raise Stop("Unknown AI tool.")
-    clean = {}
+    clean, levels = {}, {}
     for kind, value in (choices or {}).items():
         value = str(value or "").strip()
         if not (kind in KINDS or PROCEDURE_ID.fullmatch(str(kind))) or (value and value != "auto" and not MODEL_NAME.fullmatch(value)):
@@ -960,9 +1006,44 @@ def save_models(provider, choices):
         if value and value != "auto":
             if not model_fits(provider, value):
                 raise Stop(f"{value} is not a model of {'Claude' if provider == 'claude' else 'ChatGPT'}.")
-            clean[kind] = value
-    all_models = load_prefs().get("models") or {}
-    save_prefs(models={**all_models, provider: clean}, **({"codex_choices_follow": True} if provider == "codex" else {}))
+            if value != default_choice(provider, kind):
+                clean[kind] = value
+    for kind, value in (efforts or {}).items():
+        value = str(value or "").strip()
+        if not (kind in KINDS or PROCEDURE_ID.fullmatch(str(kind))) or (value and value != "auto" and value not in PROVER_EFFORTS[provider]):
+            raise Stop(f"Unknown reasoning effort: {value[:40]}. Choose one of: {', '.join(PROVER_EFFORTS[provider])}.")
+        if value and value != "auto" and value != default_effort(provider, kind):
+            levels[kind] = value
+    keep_defaults()  # the other AI's choices are read by the old rule before the mark says that the new one applies
+    def change(d):
+        d = d if isinstance(d, dict) else {}
+        out = {**d, "models": {**(d.get("models") or {}), provider: clean}, **({"codex_choices_follow": True} if provider == "codex" else {})}
+        return out if efforts is None else {**out, "efforts": {**(d.get("efforts") or {}), provider: levels}}
+    update_json(data_dir() / "prefs.json", change)
+
+
+def keep_defaults():
+    """Once on each computer (client 1.26.51): the settings saved whole by earlier clients keep only what their user changed. A setting
+    left at its default then follows the default of each new client; before, saving one setting froze them all."""
+    if load_prefs().get("defaults_follow"):
+        return
+    models, prover = saved_models("claude"), {p: saved_prover_models(p) for p in PROVER_MODELS}
+    def change(d):
+        d = d if isinstance(d, dict) else {}
+        if d.get("defaults_follow"):  # another process has just done it
+            return d
+        out = {**d, "defaults_follow": VERSION}
+        if (d.get("models") or {}).get("claude"):
+            out["models"] = {**d["models"], "claude": models}
+        if d.get("prover_models"):
+            out["prover_models"] = {p: {**prover[p], "adaptive": True} for p in d["prover_models"] if p in prover}
+        return out
+    update_json(data_dir() / "prefs.json", change)
+    try:
+        clean_limits(json.loads((data_dir() / "limits.json").read_text(encoding="utf-8")))
+    except (OSError, ValueError, TypeError, Stop):
+        return  # none yet, or one that cannot be read: it is left as it is
+    save_limits({})
 
 
 CODEX_MODELS = {"at": 0, "rows": [], "busy": False}
@@ -1061,13 +1142,14 @@ def prover_settings(provider, raw=None, wait=False):
                 raise Stop("ChatGPT did not say which models your account offers. Check its sign-in on the Accounts page and your connection, then start again.")
         settings[key] = model
     for key in ("lead_effort", "worker_effort"):
-        effort = str(raw.get(key) or "high")
+        effort = str(raw.get(key) or PROVER_EFFORT)
         if effort not in PROVER_EFFORTS[provider]:
             raise Stop("Choose a supported reasoning effort for each proof-search role.")
         settings[key] = effort
     return settings
 
 
+PROVER_EFFORT = "high"  # of both roles of a proof search
 PROVER_EFFORTS = {"claude": ("low", "medium", "high", "xhigh", "max"), "codex": ("low", "medium", "high", "xhigh")}
 
 
@@ -1080,7 +1162,9 @@ def saved_prover_models(provider):
             c[key] = following(provider, c[key])
     if not c.pop("adaptive", False) and (codex_family(c.get("model")) or c.get("model")) in PROVER_MODELS[provider]:
         c["model"] = ""
-    return c
+    if c.get("lead_model") == (following(provider, prover_default_model(provider, verifier=True)) if c.get("lead_model") else None):
+        c["lead_model"] = ""
+    return {k: v for k, v in c.items() if v and not (k.endswith("effort") and v == PROVER_EFFORT)}
 
 
 def strong_model_now(opts):
@@ -1169,7 +1253,8 @@ def models_public():
     prover["defaults"] = {k: following(provider, v) if k.endswith("model") else v for k, v in prover["defaults"].items()}
     prefs = {tool: saved_models(tool) for tool in MODEL_AUTO}
     fixed = lambda v: claude_fixed_name(v) or codex_fixed_name(v)
-    return {"choices": prefs, "prover": prover, "auto": auto, "codex_auto": codex_auto, "rewrite_auto": rewrite_auto, "procedures": [{"id": x["id"], "label": x["label"]} for x in extra], "suggest": {"claude": claude_choices(),
+    kinds = [*KINDS, *(x["id"] for x in extra)]
+    return {"choices": prefs, "efforts": {t: {"choices": saved_efforts(t), "auto": {k: default_effort(t, k) for k in kinds}, "levels": PROVER_EFFORTS[t]} for t in MODEL_AUTO}, "prover": prover, "auto": auto, "codex_auto": codex_auto, "rewrite_auto": rewrite_auto, "procedures": [{"id": x["id"], "label": x["label"]} for x in extra], "suggest": {"claude": claude_choices(),
                         "codex": codex_choices()},
             "names": {v: fixed(v) for v in {x for c in (*prefs.values(), prover["choices"]) for x in (c or {}).values()} if fixed(v)}}
 
@@ -1331,7 +1416,7 @@ def process_notation(api, task, opts, workdir):
     """Proposes notation entries for the project, or writes one fact again in the agreed notation."""
     rephrase = task.get("source_type") == "fact"
     wanted = opts.model or (rewrite_model(opts.provider) if rephrase else chosen_model(opts.provider, "notation"))
-    answer, model, seconds = run_ai(opts.provider, build_prompt(task), SCHEMAS["notation_rephrase" if rephrase else "notation_propose"], workdir, wanted, False, opts.timeout)
+    answer, model, seconds = run_ai(opts.provider, build_prompt(task), SCHEMAS["notation_rephrase" if rephrase else "notation_propose"], workdir, wanted, False, opts.timeout, **work_effort(opts.provider, "notation"))
     remember_alias(wanted, model)
     answer = scrub(answer, api.key)
     result = {"lease": task["lease"], "ai_model": model, "generation_seconds": seconds}
@@ -1362,7 +1447,7 @@ def process_notation(api, task, opts, workdir):
 def process_consolidate(api, task, opts, workdir):
     """Reads the whole facts database and proposes merges, dependencies, kinds, open questions and subject tags, for people to accept."""
     wanted = opts.model or chosen_model(opts.provider, "consolidate")
-    answer, model, seconds = run_ai(opts.provider, build_prompt(task), SCHEMAS["consolidate"], workdir, wanted, False, opts.timeout)
+    answer, model, seconds = run_ai(opts.provider, build_prompt(task), SCHEMAS["consolidate"], workdir, wanted, False, opts.timeout, **work_effort(opts.provider, "consolidate"))
     remember_alias(wanted, model)
     answer = scrub(answer, api.key)
     items = []
@@ -1416,11 +1501,11 @@ def process_procedure(api, task, opts):
             if not allowed:
                 raise ToolBusy(tool, reason, retry or time.time() + 1800)
         prompt = f"{SAFETY}\n\n{instructions}\n\nRead task.json in the current folder to begin."
-        answer, model, seconds = run_ai(tool, prompt, schema, workdir, wanted, "web_search" in caps, opts.timeout)
+        answer, model, seconds = run_ai(tool, prompt, schema, workdir, wanted, "web_search" in caps, opts.timeout, **work_effort(tool, task["kind"]))
         remember_alias(wanted, model)
     answer = scrub(answer, api.key)
     done = api.post_result(f"/api/ai/tasks/{task['id']}/answer", {"lease": task["lease"], "ai_model": model, "generation_seconds": seconds, "answer": answer})
-    return {"answered": True, "summary": str(done.get("summary_text") or "Done.")}
+    return {"answered": True, "ai_model": model, "summary": str(done.get("summary_text") or "Done.")}
 
 
 def process_review(api, task, opts, workdir):
@@ -1430,7 +1515,7 @@ def process_review(api, task, opts, workdir):
     allowed, reason, retry, _ = guard(tool)
     if not allowed:
         raise ToolBusy(tool, reason, retry or time.time() + 1800)
-    answer, model, seconds = run_ai(tool, build_prompt(task), SCHEMAS["review"], workdir, wanted, False, opts.timeout)  # relative to its dependencies
+    answer, model, seconds = run_ai(tool, build_prompt(task), SCHEMAS["review"], workdir, wanted, False, opts.timeout, **work_effort(tool, "review"))  # relative to its dependencies
     remember_alias(wanted, model)
     answer = scrub(answer, api.key)
     verdict, text = answer.get("verdict"), str(answer.get("explanation") or "").strip()
@@ -1557,7 +1642,7 @@ def lean_match(task, code, decl, author, opts, workdir, assumed=()):
         tool = tool_of(candidate)
         if candidate == author or not guard(tool)[0]:
             continue
-        answer, used, seconds = run_ai(tool, prompt, SCHEMAS["lean_match"], workdir, candidate, False, opts.timeout)
+        answer, used, seconds = run_ai(tool, prompt, SCHEMAS["lean_match"], workdir, candidate, False, opts.timeout, **work_effort(tool, "review"))
         remember_alias(candidate, used)
         if str(used).lower() == str(author).lower():
             continue
@@ -1589,7 +1674,7 @@ def process_lean(api, task, opts, workdir):
     prompt, spent, model, last = build_prompt(task), 0, None, ""
     for attempt in range(3):
         extra = f"\n\nYour previous attempt failed with:\n{last[-5000:]}\nFix it and return the whole file." if last else ""
-        answer, model, seconds = run_ai(tool, prompt + extra, SCHEMAS["lean"], workdir, wanted, False, opts.timeout)
+        answer, model, seconds = run_ai(tool, prompt + extra, SCHEMAS["lean"], workdir, wanted, False, opts.timeout, **work_effort(tool, "lean"))
         remember_alias(wanted, model)
         spent += seconds
         answer = scrub(answer, api.key)
@@ -2252,6 +2337,9 @@ def run_ai_once(provider, prompt, schema, workdir, model, web, timeout, effort=N
         usage = list((outer.get("modelUsage") or {}).keys())
         # What actually ran: a requested alias such as "sonnet" must not be recorded as the model.
         used = model_that_ran(model, outer.get("modelUsage") or {}) or used
+        LAST_RUN.redirect = redirected(model, outer.get("modelUsage") or {})
+        if LAST_RUN.redirect:
+            say(f"          {LAST_RUN.redirect}")
     else:
         if not out_path.exists():
             raise RuntimeError("Codex did not write an answer.")
@@ -2260,16 +2348,33 @@ def run_ai_once(provider, prompt, schema, workdir, model, web, timeout, effort=N
     return answer, used or f"{provider} (default model)", seconds
 
 
+LAST_RUN = threading.local()  # what the run that just ended on this thread did: {"redirect": text or None}
+
+
 def model_that_ran(requested, usage):
-    """The model Claude Code ran for a request: the requested one when it appears in its usage, as an alias ("sonnet" in
-    claude-sonnet-5-5) or a full id. Claude Code also runs a small model of its own (Haiku, to read web pages), which can write
-    more tokens than the model doing the work: taken by its tokens alone, it was recorded as the author, and as what "sonnet" means."""
+    """The model that did the work of a request: the requested one, as an alias ("sonnet" in claude-sonnet-5-5) or a full id, or the one
+    Claude Code moved the run to. Claude Code also runs a small model of its own (Haiku, to read web pages), which can write more
+    tokens than the model doing the work: taken by its tokens alone, it was recorded as the author, and as what "sonnet" means."""
     if not usage:
         return None
-    want = str(requested or "").lower()
-    match = [k for k in usage if want and (k.lower() == want or (want in MODEL_ALIASES and f"-{want}-" in f"-{k.lower()}-"))]
-    pool = match or list(usage)
+    match = models_asked(requested, usage)
+    pool = [k for k in usage if k in match or "haiku" not in k.lower()] if match else list(usage)
     return max(pool, key=lambda k: (usage[k] or {}).get("outputTokens", 0))
+
+
+def models_asked(requested, usage):
+    want = str(requested or "").lower()
+    return [k for k in usage if want and (k.lower() == want or (want in MODEL_ALIASES and f"-{want}-" in f"-{k.lower()}-"))]
+
+
+def redirected(requested, usage):
+    """What to say when Claude Code moved a run to another model, or None. Its safety check flags some requests, at times on mathematics,
+    and it then ends the run on an earlier model, without a word."""
+    match, used = models_asked(requested, usage), model_that_ran(requested, usage)
+    first = max(match, key=model_number, default=None)
+    if not first or not used or used == first:
+        return None
+    return f"Claude Code moved this run from {claude_version_name(first)} to {claude_version_name(used)}, after its safety check flagged it."
 
 
 def count_tokens(provider, stdout):
@@ -2747,7 +2852,7 @@ def process(api, task, opts):
         public = {k: task.get(k) for k in ("id", "kind", "source_type", "source_id", "prompt_text")}
         write_task_file(workdir / "task.json", {"task": public, **task["context"]})
         wanted = opts.model or chosen_model(opts.provider, kind)
-        answer, model, seconds = run_ai(opts.provider, build_prompt(task), SCHEMAS[kind], workdir, wanted, kind == "bib", opts.timeout)
+        answer, model, seconds = run_ai(opts.provider, build_prompt(task), SCHEMAS[kind], workdir, wanted, kind == "bib", opts.timeout, **work_effort(opts.provider, kind))
         remember_alias(wanted, model)
     answer = scrub(answer, api.key)
     result = {"lease": task["lease"], "ai_model": model, "generation_seconds": seconds}
@@ -2980,7 +3085,7 @@ def work_once(api, opts, name, stop=None):
     NOW.clear()
     NOW.update({"id": task["id"], "kind": procedure_label(task["kind"]), "subject": task.get("subject") or (task.get("context") or {}).get("subject") or "",
                 "project_id": task.get("project_id"), "model": task.get("ai_model") or "", "started": time.time()})
-    outcome, summary = "failed", ""
+    outcome, summary, LAST_RUN.redirect = "failed", "", None
     trace("task", event="start", task={k: v for k, v in task.items() if k != "lease"}, provider=opts.provider, model=opts.model,
           hold=opts.hold, limits=limits)
     beat = Heartbeat(api, task)
@@ -2989,6 +3094,7 @@ def work_once(api, opts, name, stop=None):
     per_task = argparse.Namespace(**{**vars(opts), "timeout": min(opts.timeout, limits["task_minutes"] * 60) if limits["task_minutes"] else opts.timeout})
     try:
         result = process(api, task, per_task)
+        NOW["model"] = str(result.get("ai_model") or NOW.get("model") or "")  # the one that really ran
         if not result.pop("answered", False):  # a procedure's answer has already been sent
             api.post_result(url + "/complete", result)
         say(f"          done: {result['summary'][:160]}")
@@ -3033,7 +3139,7 @@ def work_once(api, opts, name, stop=None):
                   error=traceback.format_exc() if sys.exc_info()[0] else None)
             threading.Thread(target=send_traces, daemon=True).start()
         if NOW.get("id") == task["id"]:
-            RECENT.append({**NOW, "outcome": outcome, "summary": summary, "seconds": round(time.time() - NOW["started"]), "at": time.time()})
+            RECENT.append({**NOW, "outcome": outcome, "summary": summary, "redirect": LAST_RUN.redirect, "seconds": round(time.time() - NOW["started"]), "at": time.time()})
             NOW.clear()
     return True
 
@@ -3270,6 +3376,14 @@ def load_limits():
         return dict(DEFAULT_LIMITS)
 
 
+def changed_limits(limits):
+    """What the file keeps: the limits that differ from the defaults. The others follow the defaults of each new client."""
+    out = {k: v for k, v in limits.items() if k.endswith("_offered") or (set(v) != set(DEFAULT_LIMITS[k]) if k == "kinds" else v != DEFAULT_LIMITS[k])}
+    if out.get("procedures"):  # one of this release's is on by default; for any other, "off" is a decision
+        out["procedures"] = {k: v for k, v in out["procedures"].items() if not (v and k in PROCEDURES_ON)}
+    return out
+
+
 def save_limits(raw):
     # Under the file's lock, and replaced whole: a reader that found it half written took the defaults (no pause, no hours), and a
     # second writer then saved the defaults with its one change (16 December 2026).
@@ -3280,8 +3394,9 @@ def save_limits(raw):
         merged = {**current, **raw}
         clean = {**clean_limits(merged), "review_offered": True, "notation_offered": True, "consolidate_offered": True, "latex_offered": True}
         data_dir().mkdir(parents=True, exist_ok=True)
-        replace_file(data_dir() / "limits.json", json.dumps(clean, indent=2))
-        return clean
+        kept = changed_limits(clean)
+        replace_file(data_dir() / "limits.json", json.dumps(kept, indent=2))
+        return clean_limits(kept)
 
 
 # ----- which projects this computer works for: the limits are the same for all -----
@@ -3961,7 +4076,7 @@ class DanusRun:
         if provider == "claude" and not run["minutes"]:
             raise Stop("Claude does not report its usage to the client, so a proof search with Claude needs a time limit.")
         models = prover_settings(provider, raw, wait=True)
-        preferred = {**{key: raw.get(key) or ("high" if key.endswith("effort") else "") for key in models if key != "strong_model"}, "adaptive": True}
+        preferred = {**{key: raw[key] for key in models if key != "strong_model" and raw.get(key) and raw[key] != "adaptive" and raw[key] != PROVER_EFFORT}, "adaptive": True}
         run.update(engine=engine, prover="native", **models)
         problem = billing_problem(provider, load_limits())
         if problem:
@@ -5009,7 +5124,7 @@ class ProverToolbox:
             held = verifier_block(other, own)
             if not held:
                 try:
-                    return run_ai(other, prompt, schema, folder, model, web, timeout, **group)
+                    return run_ai(other, prompt, schema, folder, model, web, timeout, **group, **work_effort(other, "review"))
                 except LimitReached as e:
                     hold_limit(e, other)
                     held = (str(e), e.until)
@@ -5019,7 +5134,7 @@ class ProverToolbox:
                 if say_step:
                     say_step(f"{TOOL_NAMES.get(other, other)} cannot check proofs now ({held[0].rstrip('.')}): {TOOL_NAMES.get(own, own)} checks them meanwhile, "
                              "in a fresh session. These checks are not independent: the platform still asks for an independent review.")
-        return run_ai(own, prompt, schema, folder, model if other == own else verifier_model_for(own), web, timeout, **group)
+        return run_ai(own, prompt, schema, folder, model if other == own else verifier_model_for(own), web, timeout, **group, **work_effort(own, "review"))
 
     def verify(self, statement, proof, deps, glossary):
         """A fresh verifier session, in its own folder, with only the claim and the facts it cites."""
@@ -5405,7 +5520,7 @@ def resolve_prover_model(provider, model):
         return used
     with ai_folder("oq-probe-") as tmp:
         _, used, _ = run_ai(provider, "Answer with the word ok.", strict({"ok": {"type": "string"}}), pathlib.Path(os.path.realpath(tmp)), model, False, 300)
-    remember_alias(model, used)
+    remember_alias(model, used, sure=True)  # nothing to flag in this request
     return used or model
 
 
@@ -5496,7 +5611,12 @@ def prover_round(api, campaign, round_, opts):
                         check_service_text(why, opts.provider, model)
                         raise RuntimeError(f"{opts.provider} stopped with an error: {why.strip()[-300:]}")
                     try:
-                        said = round_summary(str(json.loads(out).get("result") or "") if opts.provider == "claude" else codex_said(out))
+                        outer = json.loads(out) if opts.provider == "claude" else {}
+                        said = round_summary(str(outer.get("result") or "") if opts.provider == "claude" else codex_said(out))
+                        moved = redirected(model, outer.get("modelUsage") or {})
+                        if moved:
+                            say(f"{time.strftime('%H:%M:%S')}  Round {round_['id']}: {moved}")
+                            said = f"{moved} {said}"
                     except (ValueError, IndexError):
                         said = ""
                     if opts.provider == "codex":
@@ -6058,7 +6178,7 @@ class Service:
         return {"refreshing": checking_tools or project_state is None or status is None, "checking_tools": checking_tools,
                 "loading_projects": project_state is None, "checking_usage": status is None,
                 "procedures": procedures, "lean": lean_public(), "models": models_public(), "backup": backup_public(projects), "update": read_update(), "danus_run": DanusRun().public(), "version": VERSION, "connected": bool(cfg.get("key")) and not error, "url": cfg.get("url", ""), "error": error, "projects": projects, "tools": tools, "provider": provider,
-                "running": self.running(), "stopping": self.running() and self.stop_flag.is_set(), "allowed": allowed, "reason": reason, "retry_at": retry, "limits": limits, "day": day, "windows": windows, "claude_api": claude_api_public(limits), "debug": debug_public(),
+                "running": self.running(), "stopping": self.running() and self.stop_flag.is_set(), "allowed": allowed, "reason": reason, "retry_at": retry, "limits": limits, "default_limits": DEFAULT_LIMITS, "day": day, "windows": windows, "claude_api": claude_api_public(limits), "debug": debug_public(),
                 "current": dict(NOW) if NOW and self.running() else None, "recent": list(RECENT)[-12:][::-1], "log": list(self.log)[-60:], "jobs": jobs, "danus": {"engine": danus_engine(), "prover_accepted": load_prefs().get("prover_accepted") or {}, "api_only": claude_api_only(limits), "here": here()}}
 
 
@@ -6168,7 +6288,7 @@ def make_handler(service, token, port):
             elif path == "/api/limits":
                 save_limits(b)
             elif path == "/api/models":
-                save_models(b.get("provider"), b.get("choices"))
+                save_models(b.get("provider"), b.get("choices"), b.get("efforts"))
             elif path == "/api/tool/install":
                 name = b.get("tool")
                 if name not in TOOL_INSTALL:
@@ -6376,16 +6496,20 @@ def cmd_app(a):
 
 def cmd_models(a):
     provider = a.provider or load_prefs().get("provider") or detect_provider()
-    if a.set:
-        current = dict(((load_prefs().get("models") or {}).get(provider) or {}))
-        for item in a.set:
-            kind, sep, value = item.partition("=")
-            if not sep:
-                raise Stop("Write each choice as kind=model, for example extract=opus.")
-            current[kind.strip()] = value.strip()
-        save_models(provider, current)
+    if a.set or a.effort or a.defaults:
+        current, efforts = ({}, {}) if a.defaults else (saved_models(provider), saved_efforts(provider))
+        for chosen, items, example in ((current, a.set, "kind=model, for example extract=opus"), (efforts, a.effort, "kind=effort, for example lean=high")):
+            for item in items or []:
+                kind, sep, value = item.partition("=")
+                if not sep:
+                    raise Stop(f"Write each choice as {example}.")
+                chosen[kind.strip()] = value.strip()
+        save_models(provider, current, efforts)
+    models, efforts = saved_models(provider), saved_efforts(provider)
     for k in KINDS + [x["id"] for x in new_procedures()]:
-        print(f"{procedure_label(k)} ({k}): {chosen_model(provider, k) or 'default of ' + provider}")
+        level = work_effort(provider, k).get("effort")
+        changed = " (changed from the default)" if k in models or k in efforts else ""
+        print(f"{procedure_label(k)} ({k}): {chosen_model(provider, k) or 'default of ' + provider}{', ' + level + ' effort' if level else ''}{changed}")
     return 0
 
 
@@ -6427,8 +6551,9 @@ def cmd_lean(a):
 
 
 def cmd_limits(a):
-    changes = {}
-    for k in ("max_session_percent", "max_weekly_percent", "tasks_per_day", "minutes_per_day", "tokens_per_day", "task_minutes", "hours", "danus_workers"):
+    keys = ("max_session_percent", "max_weekly_percent", "tasks_per_day", "minutes_per_day", "tokens_per_day", "task_minutes", "hours", "danus_workers")
+    changes = {k: DEFAULT_LIMITS[k] for k in keys} if a.defaults else {}
+    for k in keys:
         v = getattr(a, k)
         if v is not None:
             changes[k] = v
@@ -7430,6 +7555,8 @@ def parser():
     mo = sub.add_parser("models", help="choose the model for each kind of work")
     mo.add_argument("--provider", choices=["claude", "codex"])
     mo.add_argument("--set", action="append", metavar="KIND=MODEL", help="for example extract=opus, or extract=auto")
+    mo.add_argument("--effort", action="append", metavar="KIND=EFFORT", help="how long the model reasons: lean=high, or lean=auto")
+    mo.add_argument("--defaults", action="store_true", help="forget the models and efforts chosen for this AI, and follow the defaults")
     mo.set_defaults(fn=cmd_models)
     pr = sub.add_parser("procedures", help="list the platform's kinds of work, and choose which ones run here")
     pr.add_argument("--on", action="append", metavar="ID", help="run this procedure")
@@ -7469,6 +7596,7 @@ def parser():
     pj.add_argument("ids", nargs="*", type=int, help="project numbers")
     pj.set_defaults(fn=cmd_projects)
     l = sub.add_parser("limits", help="show or change usage limits")
+    l.add_argument("--defaults", action="store_true", help="put the usage limits and hours back to their defaults; billing, kinds of work and a pause stay")
     for flag, kind in (("max-session-percent", int), ("max-weekly-percent", int), ("tasks-per-day", int), ("minutes-per-day", int), ("tokens-per-day", int), ("task-minutes", int), ("hours", str)):
         l.add_argument("--" + flag, type=kind)
     l.add_argument("--prover-workers", dest="danus_workers", type=int, help="parallel agents of a proof search, by default (1 to 7)")
@@ -7531,6 +7659,7 @@ def main(argv=None):
         signal.signal(signal.SIGTERM, lambda *_: (kill_live_trees(), os._exit(143)))
     args = parser().parse_args(argv)
     try:
+        keep_defaults()
         return args.fn(args)
     except Stop as e:
         print(f"\n{e}", file=sys.stderr)
@@ -7598,6 +7727,11 @@ button.link{all:unset;cursor:pointer;color:var(--accent);font-weight:600}button.
 .preset small{color:var(--muted);font-size:12.5px}.preset.on{border-color:var(--accent);background:var(--soft)}.preset:focus-within{outline:2px solid var(--accent);outline-offset:1px}
 .hours{display:grid;grid-template-columns:repeat(2,minmax(0,160px));gap:12px;margin-top:10px}details.adv{margin-top:4px}details.adv summary{cursor:pointer;color:var(--muted);font-size:13px;font-weight:650;margin-bottom:8px}details.panel>summary{cursor:pointer;font-weight:700;font-size:14.5px}details.panel[open]>summary{margin-bottom:10px}
 #savebar{position:sticky;bottom:12px;z-index:5}.savebar{display:flex;align-items:center;gap:8px;margin-top:14px;padding:10px 12px 10px 16px;border:1px solid var(--accent);border-radius:12px;background:var(--panel);box-shadow:0 8px 24px #0002}.savebar span{flex:1;font-weight:650}
+/* A setting that differs from its default: a colored bar and tint on its row or field, with the words "Changed · default: …". */
+.was{color:var(--accent)!important;font-weight:650!important}.was::before{content:"";display:inline-block;width:7px;height:7px;margin-right:6px;border-radius:50%;background:var(--accent);vertical-align:1px}.was[hidden]{display:none}
+.wrow:has(.was:not([hidden])){margin-inline:-12px;padding-inline:12px;border-radius:8px;background:var(--soft);box-shadow:inset 3px 0 var(--accent)}label.f:has(>.was:not([hidden])),.hall:has(>.was:not([hidden])){margin-left:-12px;padding:6px 0 6px 12px;border-radius:8px;background:linear-gradient(90deg,var(--soft),transparent);box-shadow:inset 3px 0 var(--accent)}label.f>.was{margin-top:5px}.hall>.was{display:block;font-size:13px}select.mod{border-color:var(--accent)}
+.panel.row.defaults{border:1px solid var(--accent)}.defaults small{display:block;color:var(--muted)}.proof-models .defaults{grid-column:1/-1;display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:12px;font-size:13px}.proof-models .defaults .btn{flex:none}
+.wmodel{display:grid;gap:6px}
 @media(max-width:900px){.presets{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:680px){.wrow{grid-template-columns:minmax(0,1fr)}.wmodel{padding-left:47px}.wrow>.btn{justify-self:start;margin-left:47px}.hours{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:680px){.app{display:block}nav{flex-direction:row;overflow-x:auto;padding:8px;position:sticky;z-index:6;height:auto}.brand{display:none}nav button{flex:none;padding:7px 9px}nav button span{display:none}nav button.on span{display:inline}nav button em{margin-left:2px}.ver{margin:0 0 0 auto;flex:none;display:flex;align-items:center;gap:8px;padding:0 6px;border:0}.ver small:first-child,.ver a{display:none}.update{flex-wrap:wrap}.row{flex-wrap:wrap}.row>.actions{width:100%}.inst-head .actions{flex-wrap:wrap;flex-shrink:1;width:100%}.api-box .row .actions{flex-wrap:wrap;flex-shrink:1;width:100%}.inst-head .actions .btn{flex:1 1 100%}.inst-part .mode-pick{grid-template-columns:1fr}main{padding:16px}.grid{grid-template-columns:minmax(0,1fr)}.hero{flex-wrap:wrap;padding:18px}.hero .btn{width:100%}.tiles{grid-template-columns:repeat(2,minmax(0,1fr))}}
@@ -7826,7 +7960,7 @@ const updateButton=u=>{const w=updateWait();return`<button class="btn primary" d
 const versionBox=()=>{const u=S.update||{};const label=u.available?`Version ${u.latest} available`:u.error?'Check failed':u.checked_at?'Up to date':'Not checked yet';return`<small>Version ${e(S.version)}</small><small>${e(label)}</small><button data-a=updatecheck ${checking?'disabled':''}>${checking?'Checking…':'Check for updates'}</button><a href="https://github.com/LudovicPatey/projects" target=_blank rel="noopener noreferrer">Source code (AGPL-3.0)</a>`};
 const OUT={done:['Done','good'],failed:['Failed','bad'],released:['Handed back','warn']};
 const fmtSec=x=>x>=3600?fmtMin(x/60):x>=60?Math.round(x/60)+' min':Math.max(1,x|0)+' s';
-const recent=()=>`<section class=panel><h2>Recent work</h2>${(S.recent||[]).map(x=>{const o=OUT[x.outcome]||[x.outcome,'muted'],p=(S.projects||[]).find(q=>q.id===x.project_id);return`<div class=row><div><b>${e(x.kind)}${x.subject?': '+e(x.subject):''}</b><small>${p?e(p.title)+' · ':''}${e(when(x.at))} · took ${fmtSec(x.seconds)}${x.model?' · '+e(x.model):''}</small>${x.summary?`<small class=clamp title="${e(x.summary)}">${e(x.summary)}</small>`:''}</div><span class="pill ${o[1]}" title="${x.outcome==='released'?'Given back to the queue for another computer or a later try':''}">${o[0]}</span></div>`}).join('')||'<div class=empty>Nothing yet since this app opened. Each finished task appears here, with its result.</div>'}</section>`;
+const recent=()=>`<section class=panel><h2>Recent work</h2>${(S.recent||[]).map(x=>{const o=OUT[x.outcome]||[x.outcome,'muted'],p=(S.projects||[]).find(q=>q.id===x.project_id);return`<div class=row><div><b>${e(x.kind)}${x.subject?': '+e(x.subject):''}</b><small>${p?e(p.title)+' · ':''}${e(when(x.at))} · took ${fmtSec(x.seconds)}${x.model?' · '+e(x.model):''}</small>${x.redirect?`<small>${e(x.redirect)}</small>`:''}${x.summary?`<small class=clamp title="${e(x.summary)}">${e(x.summary)}</small>`:''}</div><span class="pill ${o[1]}" title="${x.outcome==='released'?'Given back to the queue for another computer or a later try':''}">${o[0]}</span></div>`}).join('')||'<div class=empty>Nothing yet since this app opened. Each finished task appears here, with its result.</div>'}</section>`;
 const projects=()=>`<section class=panel><h2>Your projects</h2>${S.loading_projects?'<div class=empty role=status>Loading projects…</div>':S.projects.map(p=>`<div class="row ${p.paused?'off':''}"><div><b>${e(p.title)}</b><small>${p.unavailable?'Could not read its work queue':p.paused?'Paused here: this computer takes none of its work':(p.waiting?p.waiting+' task'+(p.waiting>1?'s':'')+' waiting':'Nothing waiting')+(p.running?' · '+p.running+' under way':'')}${p.review?' · '+p.review+' reference'+(p.review>1?'s':'')+' to validate on the platform':''}</small></div><button class=toggle role=switch aria-checked=${!p.paused} title="${p.paused?'Let this computer take work from this project again':'This computer stops taking work from this project; computers of other members still do'}" aria-label="${e(p.title)}: ${p.paused?'paused':'active'}" data-pswitch=${p.id}>${p.paused?'Paused':'Active'}<i></i></button></div>`).join('')||'<div class=empty>You are in no project yet. Join one on the platform: it appears here.</div>'}</section>`;
 const onboard=()=>{const ai=['claude','codex'].some(n=>S.tools?.[n]?.signed_in),done=[ai,S.connected,S.running],next=done.indexOf(false);return`<section class="panel start"><h2>Get started</h2><p class=hint>Three short steps, with no command to type.</p><ol class=steps>${[['Sign in to Claude or ChatGPT','Your own subscription does the work, on this computer.'],['Connect to the platform','Paste the personal key from your profile page.'],['Choose your AI and start','Select a provider in Accounts. You can start or stop background work from Home.']].map(([l,d],i)=>`<li class="${done[i]?'ok':i===next?'next':''}"><i>${done[i]?'✓':i+1}</i><span><b>${l}</b><small>${d}</small></span></li>`).join('')}</ol><button class="btn primary" data-go=account>Open Accounts</button></section>`};
 const danusLine=()=>{const r=S.danus_run||{};if(!r.active)return'';const w=r.status==='waiting',st=w?signinTool(r.wait_reason):null;return`<section class="panel row ${w?'':'on'}" style="align-items:center"><div><b>${st?`Proof search paused: sign in to ${toolName(st)}`:w?(r.retry_at?`Proof search paused until ${e(when(r.retry_at))}`:'Proof search paused until the limit resets'):'Proof search running'}</b><small>${st?'It continues by itself once you have signed in.'+signinHint(st):w?'It continues by itself after the reset. Keep this app open.':`${r.fact_count||0} new fact${r.fact_count===1?'':'s'} so far.`}</small></div><div class=row-acts>${st&&!(S.running&&signinTool(S.reason)===st)?signinBtn(st):''}<button class=btn data-go=danus>Open</button></div></section>`};
@@ -7836,24 +7970,53 @@ const aiStatus=()=>{const H=(S.day&&S.day.holds)||{},on=['claude','codex'].filte
 const home=()=>`<h1>Home</h1><p class=sub>Background work, usage and active projects on this computer.</p>${updateBanner()}${danusLine()}${debugLine()}${S.checking_tools&&!S.provider?'<section class=panel role=status>Checking accounts…</section>':!S.connected||!S.provider?onboard():hero()+aiStatus()+usage()+`<div class=grid>${projects()}${recent()}</div>`+setupBox()}<details class=panel data-keep=log ${OPEN.has('log')?'open':''}><summary>Full activity log</summary><div class=log tabindex=0>${S.log.slice().reverse().map(x=>`<div><span>${e(x.at)}</span>${e(x.text)}</div>`).join('')||'<div class=empty>Nothing yet.</div>'}</div></details>`;
 // On every page but Home: where the client stands, in one line.
 const topbar=()=>{if(view==='home'||!S)return'';const c=S.current,[t,x]=!S.connected?['hold','Not connected']:S.running&&S.stopping?['hold','Stopping after the task under way']:S.running&&S.checking_usage?['','Checking usage…']:S.running&&S.allowed?['on',c?'Working: '+c.kind+(c.subject?': '+c.subject:''):'Working: between tasks']:S.running?['hold','On hold: '+S.reason]:['','Not running'];return`<div class="top ${t}" role=status><span class=dot></span><span title="${e(x)}">${e(t==='on'?'Working · '+toolName(S.provider):S.connected&&S.running&&S.stopping?'Stopping':t==='hold'&&S.connected?'On hold':x)}</span><button class=link data-go=home title="See background work and status on Home">Home</button></div>`};
-const num=(k,l,h,min,max)=>`<label class=f>${e(l)}<small>${e(h)}</small><input type=number required data-l=${k} min=${min} max=${max} value="${e(draft[k])}"></label>`;
-let MD=null,MO={},MP=null;const modelTool=()=>MP||(S.provider==='codex'?'codex':'claude');
+const num=(k,l,h,min,max)=>`<label class=f>${e(l)}<small>${e(h)}</small><input type=number required data-l=${k} min=${min} max=${max} value="${e(draft[k])}">${wasLimit(k)}</label>`;
+// Defaults: a setting that differs from its default is marked where it is, with the default's value. One left at its default follows
+// the default of each new version (client 1.26.51); the client then keeps nothing of it.
+const LIMIT_KEYS=['max_session_percent','max_weekly_percent','tasks_per_day','minutes_per_day','task_minutes','tokens_per_day','hours'];
+const limitDefault=k=>(S.default_limits||{})[k],limitChanged=k=>limitDefault(k)!==undefined&&String(draft[k])!==String(limitDefault(k));
+const limitText=k=>{const v=limitDefault(k);return k==='hours'?(v||'all day'):/percent/.test(k)?v+'%':v?Number(v).toLocaleString('en'):'no cap'};
+const wasLimit=k=>`<small class=was data-was=${k} ${limitChanged(k)?'':'hidden'}>Changed · default: ${e(limitText(k))}</small>`;
+// The number of changed settings of a page, and the button that puts the defaults back in its form.
+const defaultsBox=(n,action,text)=>`<div id=defaults>${n?`<section class="panel row defaults"><div><b>${n} setting${n===1?' differs':'s differ'} from the defaults</b><small>${n===1?'It is':'They are'} marked below. ${text}</small></div><button class=btn data-a=${action} title="Fills in the default values on this page. Nothing changes until you press Save; Discard keeps your settings.">Reset to defaults</button></section>`:''}</div>`;
+const limitsBox=()=>defaultsBox(LIMIT_KEYS.filter(limitChanged).length,'defaults-limits','Billing, projects and the kinds of work are not touched.');
+const syncDefaults=()=>{for(const x of document.querySelectorAll('[data-was]'))x.hidden=!limitChanged(x.dataset.was);const b=document.getElementById('defaults');if(b&&view==='limits')b.outerHTML=limitsBox()};
+let MD=null,ED=null,MO={},MP=null;const modelTool=()=>MP||(S.provider==='codex'?'codex':'claude');
 const short=l=>String(l||'').replace(/ \(latest\)$/,'');const shortOf=o=>o.short||short(o.label);
 const autoLabel=(p,k)=>{const t=p;const a=S.models.auto[p]?.[k]||(t==='codex'?S.models.codex_auto:null);const o=(S.models.suggest[t]||[]).find(x=>x.id===a);return a?'Automatic · '+(o?shortOf(o):a):'Automatic · your '+toolName(t)+' default'};
 // What Automatic rewrites facts with: named under the Project notation row, since the menu shows one model.
 const rewriteNote=p=>{if(mv(p,'notation')!=='auto')return' The model chosen here also rewrites the facts.';const r=S.models.rewrite_auto?.[p];const o=(S.models.suggest[p]||[]).find(x=>x.id===r);return r?' Automatic rewrites them with '+(o?shortOf(o):r)+', a lighter model, and a strong model checks each rewrite.':''};
 const optsHtml=(items,val)=>{let out='',g=null;for(const o of items){if((o.group||null)!==g){if(g)out+='</optgroup>';g=o.group||null;if(g)out+=`<optgroup label="${e(g)}">`}out+=`<option value="${e(o.id)}" ${o.id===val?'selected':''}>${e(o.label)}</option>`}return out+(g?'</optgroup>':'')};
-const pickModel=(k,val,list,p,off,label=k)=>MO[k]?`<input type=text data-md=${k} placeholder="Exact model name" aria-label="Model for ${e(label)}" ${off?'disabled':''} value="${e(val==='auto'?'':val)}">`:`<select data-msel=${k} aria-label="Model for ${e(label)}" ${off?'disabled':''}>${optsHtml([{id:'auto',label:autoLabel(p,k)},...list.filter(o=>o.id!=='auto').map(o=>({id:o.id,label:o.short?o.label:short(o.label),group:o.group})),...(val==='auto'||list.some(o=>o.id===val)?[]:[{id:val,label:(S.models.names||{})[val]||val}]),{id:'__other',label:'Other model…'}],val)}</select>`;
-const mv=(p,k)=>MD?.[k]??(S.models.choices[p]?.[k]||'auto');
+const pickModel=(k,val,list,p,off,label=k)=>MO[k]?`<input type=text data-md=${k} placeholder="Exact model name" aria-label="Model for ${e(label)}" ${off?'disabled':''} value="${e(val==='auto'?'':val)}">`:`<select data-msel=${k} class="${sameModel(p,k,val)?'':'mod'}" aria-label="Model for ${e(label)}" ${off?'disabled':''}>${optsHtml([{id:'auto',label:autoLabel(p,k)},...list.filter(o=>o.id!=='auto'&&!sameModel(p,k,o.id)).map(o=>({id:o.id,label:o.short?o.label:short(o.label),group:o.group})),...(sameModel(p,k,val)||list.some(o=>o.id===val)?[]:[{id:val,label:(S.models.names||{})[val]||val}]),{id:'__other',label:'Other model…'}],sameModel(p,k,val)?'auto':val)}</select>`;
+const mv=(p,k)=>(p===modelTool()?MD?.[k]:null)??(S.models.choices[p]?.[k]||'auto');
+const LEVELS={low:'Low',medium:'Medium',high:'High',xhigh:'Extra high',max:'Max'},efforts=p=>S.models.efforts?.[p]||{choices:{},auto:{},levels:[]};
+const effortOf=(p,k)=>(p===modelTool()?ED?.[k]:null)??(efforts(p).choices[k]||'auto');
+// The notation's model also rewrites the facts, so choosing the default one still changes something.
+const sameModel=(p,k,v)=>!v||v==='auto'||(p==='claude'&&k!=='notation'&&v===S.models.auto[p]?.[k]);
+const modelChanged=(p,k)=>k!=='latex'&&!sameModel(p,k,mv(p,k)),effortChanged=(p,k)=>k!=='latex'&&effortOf(p,k)!=='auto'&&effortOf(p,k)!==efforts(p).auto[k];
+const effortText=(p,k)=>{const a=efforts(p).auto[k];return a?LEVELS[a]+' effort':'effort set in '+toolName(p)};
+const pickEffort=(k,p,off,label)=>{const a=efforts(p).auto[k],v=effortChanged(p,k)?effortOf(p,k):'auto';return efforts(p).levels.length?`<select data-esel=${k} class="${v==='auto'?'':'mod'}" aria-label="Reasoning effort for ${e(label)}" title="How long the model reasons on this work. More effort is slower and uses more of your plan." ${off?'disabled':''}>${optsHtml([{id:'auto',label:'Automatic · '+effortText(p,k)},...efforts(p).levels.filter(x=>x!==a).map(x=>({id:x,label:LEVELS[x]+' effort'}))],v)}</select>`:''};
+const kindDefault=k=>(S.default_limits?.kinds||draft.kinds).includes(k),kindChanged=k=>draft.kinds.includes(k)!==kindDefault(k);
+const procOn=x=>(draft.procedures||{})[x.id]??(draft.auto_procedures||x.default_on),procChanged=x=>x.runnable&&!!procOn(x)!==!!(draft.auto_procedures||x.default_on);
+// What a row changed, as the defaults it leaves: "on", "Opus 5.6", "medium effort".
+const wasRow=(p,k,on,def)=>{const l=[on!==def?(def?'on':'off'):'',modelChanged(p,k)?autoLabel(p,k).replace('Automatic · ',''):'',effortChanged(p,k)?effortText(p,k).replace(/^[A-Z]/,c=>c.toLowerCase()):''].filter(Boolean);return l.length?`<small class=was>Changed · default: ${e(l.join(', '))}</small>`:''};
+const workKinds=()=>WORK.flatMap(g=>g[1].map(r=>r[0]));
+const modelDiffs=p=>[...workKinds(),...(S.procedures||[]).filter(x=>x.runnable).map(x=>x.id)].reduce((n,k)=>n+modelChanged(p,k)+effortChanged(p,k),0);
+const workDiffs=p=>modelDiffs(p)+workKinds().filter(kindChanged).length+(S.procedures||[]).filter(procChanged).length+(draft.auto_procedures?1:0);
+function resetWork(){const p=modelTool(),m=S.models,all=x=>Object.fromEntries(Object.keys(x||{}).map(k=>[k,'auto']));
+  draft.kinds=[...S.default_limits.kinds,...draft.kinds.filter(k=>!workKinds().includes(k)&&!S.default_limits.kinds.includes(k))];draft.procedures={};draft.auto_procedures=!!S.default_limits.auto_procedures;
+  MD=all(m.choices[p]);ED=all(efforts(p).choices);MO={}}
+function resetLimits(){for(const k of LIMIT_KEYS)if(limitDefault(k)!==undefined)draft[k]=limitDefault(k)}
 const WORK=[['Reading and organizing',[['extract','Extract facts','From new files, and from references and conversations when a member asks.'],['consolidate','Consolidate the facts','After extractions: merges duplicates, links results across papers, tags subjects, marks what is worth reading.'],['notation','Project notation','Proposes a common notation, and rewrites facts in it, when a member asks.'],['bib','Find references','Suggests papers, which members validate.']]],
  ['Discussion',[['ask','Answer @AI','Replies when a member writes @AI in a message or a comment.']]],
  ['Checking',[['review','Independent review','Checks a fact written by another model, when a member asks.'],['lean','Lean proofs','Writes and compiles a Lean proof, when a member asks. Needs Lean, below.'],['latex','LaTeX documents','Compiles the LaTeX document of a checked proof, when a member asks. Needs LaTeX on this computer; uses no AI.']]],
 ];
 const sw=(attr,on,label)=>`<input type=checkbox class=switch ${attr} ${on?'checked':''} aria-label="${e(label)}">`;
-const workRow=(k,l,d,p)=>{const on=draft.kinds.includes(k);return`<div class="wrow ${on?'':'off'}"><label class=wmain>${sw('data-k='+k,on,l)}<span><b>${e(l)}</b><small>${e(d+(k==='notation'?rewriteNote(p):''))}</small></span></label><div class=wmodel>${k==='latex'?'<small>Local compiler</small>':pickModel(k,mv(p,k),S.models.suggest[p],p,!on,l)}</div></div>`};
+const workRow=(k,l,d,p)=>{const on=draft.kinds.includes(k);return`<div class="wrow ${on?'':'off'}"><label class=wmain>${sw('data-k='+k,on,l)}<span><b>${e(l)}</b><small>${e(d+(k==='notation'?rewriteNote(p):''))}</small>${wasRow(p,k,on,kindDefault(k))}</span></label><div class=wmodel>${k==='latex'?'<small>Local compiler</small>':pickModel(k,mv(p,k),S.models.suggest[p],p,!on,l)+pickEffort(k,p,!on,l)}</div></div>`};
 const leanRow=()=>{const l=S.lean||{},j=S.jobs.lean?.running;if(!l.available)return'';return`<div class="wrow sub"><div class=wmain><span><b>${l.ready?'Lean '+e(l.version)+' is installed':j?'Installing Lean…':'Lean is not installed'}</b><small>${l.ready?'Proofs compile with no network and no access to your files.':'Needs about '+l.min_free_gb+' GB of free disk space, mostly for Mathlib.'}</small></span></div>${l.ready?'':`<button class=btn data-a=leansetup ${j?'disabled':''}>${j?'Installing…':'Install Lean'}</button>`}</div>`};
-const procSection=p=>{const P=S.procedures||[];if(!P.length)return'';const on=x=>(draft.procedures||{})[x.id]??(draft.auto_procedures||x.default_on);return`<section class=panel><h2>Added by the platform</h2><p class=hint>Reasoning only: the model reads the task and answers, with no access to your files.</p>${P.map(x=>{const o=on(x)&&x.runnable;return`<div class="wrow ${o?'':'off'}"><label class=wmain>${sw(`data-pk="${e(x.id)}" ${x.runnable?'':'disabled'}`,o,x.label)}<span><b>${e(x.label)}</b><small>${e(x.description)}${x.capabilities.includes('web_search')?' Searches the web.':''}${x.runnable?'':' Needs a newer client.'}</small></span></label><div class=wmodel>${x.runnable?pickModel(x.id,mv(p,x.id),S.models.suggest[p],p,!o,x.label):''}</div></div>`}).join('')}<div class="wrow sub"><label class=wmain>${sw('data-autop',draft.auto_procedures,'Turn on new kinds of work automatically')}<span><b>Turn on new kinds of work automatically</b><small>When the platform adds one. Otherwise each stays off until you turn it on here.</small></span></label></div></section>`};
-const dirty=()=>!!(MD&&Object.keys(MD).length)||Object.keys(S.limits).some(k=>JSON.stringify(draft[k])!==JSON.stringify(S.limits[k]));
+const procSection=p=>{const P=S.procedures||[];if(!P.length)return'';return`<section class=panel><h2>Added by the platform</h2><p class=hint>Reasoning only: the model reads the task and answers, with no access to your files.</p>${P.map(x=>{const o=procOn(x)&&x.runnable;return`<div class="wrow ${o?'':'off'}"><label class=wmain>${sw(`data-pk="${e(x.id)}" ${x.runnable?'':'disabled'}`,o,x.label)}<span><b>${e(x.label)}</b><small>${e(x.description)}${x.capabilities.includes('web_search')?' Searches the web.':''}${x.runnable?'':' Needs a newer client.'}</small>${x.runnable?wasRow(p,x.id,!!o,!!(draft.auto_procedures||x.default_on)):''}</span></label><div class=wmodel>${x.runnable?pickModel(x.id,mv(p,x.id),S.models.suggest[p],p,!o,x.label)+pickEffort(x.id,p,!o,x.label):''}</div></div>`}).join('')}<div class="wrow sub"><label class=wmain>${sw('data-autop',draft.auto_procedures,'Turn on new kinds of work automatically')}<span><b>Turn on new kinds of work automatically</b><small>When the platform adds one. Otherwise each stays off until you turn it on here.</small>${draft.auto_procedures?'<small class=was>Changed · default: off</small>':''}</span></label></div></section>`};
+const modelsDirty=()=>!!Object.keys(MO).length||Object.keys(MD||{}).some(k=>(MD[k]||'auto')!==(S.models.choices[modelTool()]?.[k]||'auto'))||Object.keys(ED||{}).some(k=>ED[k]!==(efforts(modelTool()).choices[k]||'auto'));
+const dirty=()=>modelsDirty()||Object.keys(S.limits).some(k=>JSON.stringify(draft[k])!==JSON.stringify(S.limits[k]));
 const saveBar=()=>`<div id=savebar>${dirty()?`<div class=savebar role=region aria-label="Unsaved changes"><span>Unsaved changes</span><button class=btn data-a=discard>Discard</button><button class="btn primary" data-a=save>Save</button></div>`:''}</div>`;
 function syncPreset(current=preset(draft)){
   for(const input of document.querySelectorAll('[data-preset]')){
@@ -7863,17 +8026,17 @@ function syncPreset(current=preset(draft)){
 }
 const refreshBar=()=>{const b=document.getElementById('savebar');if(b)b.outerHTML=saveBar()};
 const work=()=>{const m=S.models;if(!m||S.checking_tools)return'<h1>Work</h1><p class=sub role=status>Checking accounts…</p>';const p=modelTool(),both=S.tools?.claude?.signed_in&&S.tools?.codex?.signed_in,other=S.provider==='claude'?'codex':'claude';
- return`<h1>Work</h1><p class=sub>Choose which tasks this computer accepts and which models handle them.${p==='claude'?' <b>Automatic</b> chooses a suitable model for each kind of work and follows new releases.':''}</p>${p==='claude'&&S.tools?.claude?.outdated?`<section class="panel row"><div><b>${S.tools.claude.outdated.new.map(e).join(' and ')} need${S.tools.claude.outdated.new.length===1?'s':''} an update of Claude Code</b><small>Until then this computer works with ${S.tools.claude.outdated.now.map(e).join(' and ')}.</small></div><button class=btn data-go=account title="Opens Accounts, where Claude Code is updated">Open Accounts</button></section>`:''}${both?`<div class=seg role=group aria-label="Models for"><span>Models for</span>${['claude','codex'].map(x=>`<button class="${x===p?'on':''}" data-mp=${x} aria-pressed=${x===p}>${toolName(x)}${S.provider===x?' · in use':''}</button>`).join('')}</div><p class=hint>${p===S.provider?`${toolName(p)} handles tasks. ${toolName(other)} reviews the results independently.`:`Work runs on ${toolName(S.provider)}. Here only the models that check its work are used: <b>Independent review</b>${(S.procedures||[]).some(x=>x.independent)?', and '+(S.procedures||[]).filter(x=>x.independent).map(x=>'<b>'+e(x.label)+'</b>').join(', '):''}. The others apply if this computer works on ${toolName(p)} instead.`}${p==='codex'?` <b>Automatic</b> is ${e(short(((S.models.suggest.codex||[]).find(x=>x.id===S.models.codex_auto)||{}).label||S.models.codex_auto||'the default model of your ChatGPT account'))}, the newest version of the model set in your ChatGPT settings.`:''}</p>`:''}${WORK.map(([g,rows])=>`<section class=panel><h2>${g}</h2>${rows.map(r=>workRow(...r,p)).join('')}${g==='Checking'?leanRow():''}</section>`).join('')}${procSection(p)}${saveBar()}`};
+ return`<h1>Work</h1><p class=sub>Choose which tasks this computer accepts and which models handle them.${p==='claude'?' <b>Automatic</b> chooses a suitable model for each kind of work and follows new releases.':''} The effort is how long it reasons: more is slower and uses more of your plan.</p>${defaultsBox(workDiffs(p),'defaults-work',both?`Reset covers the switches and ${toolName(p)}’s models and efforts; ${toolName(p==='claude'?'codex':'claude')}’s stay.`:'Reset covers the switches, models and efforts of this page.')}${p==='claude'&&S.tools?.claude?.outdated?`<section class="panel row"><div><b>${S.tools.claude.outdated.new.map(e).join(' and ')} need${S.tools.claude.outdated.new.length===1?'s':''} an update of Claude Code</b><small>Until then this computer works with ${S.tools.claude.outdated.now.map(e).join(' and ')}.</small></div><button class=btn data-go=account title="Opens Accounts, where Claude Code is updated">Open Accounts</button></section>`:''}${both?`<div class=seg role=group aria-label="Models for"><span>Models for</span>${['claude','codex'].map(x=>`<button class="${x===p?'on':''}" data-mp=${x} aria-pressed=${x===p}>${toolName(x)}${S.provider===x?' · in use':''}${modelDiffs(x)?` · ${modelDiffs(x)} changed`:''}</button>`).join('')}</div><p class=hint>${p===S.provider?`${toolName(p)} handles tasks. ${toolName(other)} reviews the results independently.`:`Work runs on ${toolName(S.provider)}. Here only the models that check its work are used: <b>Independent review</b>${(S.procedures||[]).some(x=>x.independent)?', and '+(S.procedures||[]).filter(x=>x.independent).map(x=>'<b>'+e(x.label)+'</b>').join(', '):''}. The others apply if this computer works on ${toolName(p)} instead.`}${p==='codex'?` <b>Automatic</b> is ${e(short(((S.models.suggest.codex||[]).find(x=>x.id===S.models.codex_auto)||{}).label||S.models.codex_auto||'the default model of your ChatGPT account'))}, the newest version of the model set in your ChatGPT settings.`:''}</p>`:''}${WORK.map(([g,rows])=>`<section class=panel><h2>${g}</h2>${rows.map(r=>workRow(...r,p)).join('')}${g==='Checking'?leanRow():''}</section>`).join('')}${procSection(p)}${saveBar()}`};
 const PRESETS={light:['Light','Leaves most of your subscription to you.',{max_session_percent:30,max_weekly_percent:30,tasks_per_day:10,minutes_per_day:60,tokens_per_day:1000000,task_minutes:20}],balanced:['Balanced','The default for shared use.',{max_session_percent:50,max_weekly_percent:50,tasks_per_day:20,minutes_per_day:120,tokens_per_day:2000000,task_minutes:30}],generous:['Generous','For a computer that works mostly for the projects.',{max_session_percent:80,max_weekly_percent:80,tasks_per_day:0,minutes_per_day:480,tokens_per_day:0,task_minutes:60}]};
 const preset=d=>Object.keys(PRESETS).find(k=>Object.entries(PRESETS[k][2]).every(([f,v])=>d[f]===v))||'custom';
 const bill=t=>{const b=S.limits.ai_billing;return typeof b==='object'&&b?(b[t]||'subscription'):(b||'subscription')};const hourOpts=v=>Array.from({length:24},(_,h)=>`<option value=${h} ${+v===h?'selected':''}>${String(h).padStart(2,'0')}:00</option>`).join('');
 const capText=v=>v?String(v):'no cap';
 const limits=()=>{const cur=preset(draft),codex=S.tools?.codex?.signed_in||S.provider==='codex',[h1,h2]=(draft.hours||'').split('-');
- return`<h1>Limits</h1><p class=sub>Limits apply across all active projects. The client checks before each task and resumes after the limit resets.</p>
+ return`<h1>Limits</h1><p class=sub>Limits apply across all active projects. The client checks before each task and resumes after the limit resets.</p>${limitsBox()}
 <section class=panel><h2>Level</h2><div class=presets role=radiogroup aria-label="Level">${[...Object.entries(PRESETS),['custom',['Custom','Your own values, below.']]].map(([k,[l,d]])=>`<label class="preset ${cur===k?'on':''}"><input type=radio name=preset data-preset=${k} ${cur===k?'checked':''}><b>${l}</b><small>${d}</small></label>`).join('')}</div></section>
-<div class=divided><section class=panel><h2>Your subscription</h2>${codex?`<label class=f>ChatGPT session limit · ${draft.max_session_percent}%<small>These percentages include usage on other devices.</small><input type=range min=1 max=100 step=1 data-l=max_session_percent value="${draft.max_session_percent}"></label><label class=f>ChatGPT weekly limit · ${draft.max_weekly_percent}%<input type=range min=1 max=100 step=1 data-l=max_weekly_percent value="${draft.max_weekly_percent}"></label>`:''}${S.provider==='claude'||!codex?`<div class=note>Claude does not report how much of your plan is used. The daily limits apply, and work stops when Claude reports a limit.</div>`:''}</section>
+<div class=divided><section class=panel><h2>Your subscription</h2>${codex?`<label class=f>ChatGPT session limit · ${draft.max_session_percent}%<small>These percentages include usage on other devices.</small><input type=range min=1 max=100 step=1 data-l=max_session_percent value="${draft.max_session_percent}">${wasLimit('max_session_percent')}</label><label class=f>ChatGPT weekly limit · ${draft.max_weekly_percent}%<input type=range min=1 max=100 step=1 data-l=max_weekly_percent value="${draft.max_weekly_percent}">${wasLimit('max_weekly_percent')}</label>`:''}${S.provider==='claude'||!codex?`<div class=note>Claude does not report how much of your plan is used. The daily limits apply, and work stops when Claude reports a limit.</div>`:''}</section>
 <section class="panel daily"><h2>Each day</h2><p class=hint>These caps apply to background tasks. Manual proof searches have their own time limits and still respect subscription limits.</p>${num('tasks_per_day','Tasks','0 means no cap.',0,1000)}${num('minutes_per_day','Computing minutes','0 means no cap.',0,1440)}${num('task_minutes','Longest task, in minutes','A longer task is stopped, and tried again later. 0 means no limit.',0,720)}<details class=adv data-keep=limits-advanced ${OPEN.has('limits-advanced')?'open':''}><summary>Advanced</summary>${num('tokens_per_day','Tokens','Counted from what the AI tool reports. 0 means no cap.',0,10000000000)}</details></section>
-<section class="panel schedule"><h2>Working hours</h2><label class=check>${sw('data-hall',!draft.hours,'All day')} <span><b>All day</b></span></label>${draft.hours?`<div class=hours><label class=f>From<select data-h=0>${hourOpts(h1)}</select></label><label class=f>Until<select data-h=1>${hourOpts(h2)}</select></label></div><p class=hint>Overnight works too, for example from 22:00 until 07:00.</p>`:''}</section></div>${saveBar()}`};
+<section class="panel schedule"><h2>Working hours</h2><div class=hall><label class=check>${sw('data-hall',!draft.hours,'All day')} <span><b>All day</b></span></label>${wasLimit('hours')}</div>${draft.hours?`<div class=hours><label class=f>From<select data-h=0>${hourOpts(h1)}</select></label><label class=f>Until<select data-h=1>${hourOpts(h2)}</select></label></div><p class=hint>Overnight works too, for example from 22:00 until 07:00.</p>`:''}</section></div>${saveBar()}`};
 const setupBox=()=>{const n=(draft||S.limits).kinds.length,l=preset(S.limits);return`<section class=panel><h2>This computer</h2><div class=row><div><b>Work</b><small>${n} kind${n===1?'':'s'} of work turned on</small></div><button class=btn data-go=work aria-label="Change work settings">Change</button></div><div class=row><div><b>Limits</b><small>${l==='custom'?'Custom':PRESETS[l][0]} · ${capText(S.limits.tasks_per_day)} tasks and ${S.limits.minutes_per_day?S.limits.minutes_per_day+' minutes':'no time cap'} a day${S.limits.hours?' · '+e(S.limits.hours.replace('-',':00 to '))+':00':''}</small></div><button class=btn data-go=limits aria-label="Change usage limits">Change</button></div></section>`};
 const toolError=(n,x)=>{const j=(x.installed?S.jobs['login-'+n]:S.jobs['install-'+n])||{};return j.running||!j.error?'':`<div class=err role=alert>${e(j.error)}</div>`};
 // An older Claude Code runs the models before the newest ones: what it runs now, what the update brings, and the button.
@@ -7885,7 +8048,7 @@ const DEBUG_TEXT='Each AI process this computer runs (its prompt, its whole outp
 const bytes=b=>b<1e6?Math.max(1,Math.ceil(b/1e3))+' KB':(b/1e6).toFixed(1)+' MB';
 const debugPanel=()=>{const d=S.debug||{},w=d.waiting_bytes||0;const st=d.error?`Not sent yet (${d.error}): kept on this computer and sent later.`:w?`${bytes(w)} waiting, sent within 30 seconds.`:d.sent_at?`Everything sent, last ${when(d.sent_at)}.`:d.on?'Nothing recorded yet: it starts with the next task.':'';return`<section class=panel><h2>5. Debug recording</h2><div class="row${d.on?'':' off'}"><div><b>Record everything for an audit</b><small>For when work goes wrong and the owners of a project need to see why, on any system. ${e(DEBUG_TEXT)}</small>${st?`<small class=debug-state>${d.on?`On since ${e(d.since||'')}. `:''}${e(st)}</small>`:''}</div><button class=toggle role=switch aria-checked=${!!d.on} data-a=debugtoggle title="${d.on?'Stop recording. What was sent stays on the platform for 30 days; what is waiting is still sent':'Start recording everything this computer does, and sending it to the platform'}" aria-label="Record everything for an audit: ${d.on?'on':'off'}">${d.on?'On':'Off'}<i></i></button></div>${d.error&&w?`<div class=row><div><b>${bytes(w)} not sent yet</b><small>Kept on this computer.</small></div><button class=btn data-a=debugsend title="Tries to send the records now. Nothing is lost if it fails.">Send now</button></div>`:''}</section>`};
 const debugLine=()=>{const d=S.debug||{};if(!d.on)return'';return`<section class="panel row on" style="align-items:center"><div><b>Debug recording is on</b><small>Everything this computer does is recorded and sent to the platform, for an audit of the run.</small></div><button class=btn data-go=account title="Opens Accounts, where recording is turned off">Change</button></section>`};
-const updatesPanel=()=>{const u=S.update||{},engine=!!u.shell;const state=u.available?`Version ${u.latest} is available${u.mode==='installer'?(u.needs_app?': it needs the new app, to download and install.':': download the new app.'):'.'}`:u.error?u.error:u.checked_at?`Up to date. Checked ${when(u.checked_at)}.`:'Not checked yet.';return`<section class=panel><h2>4. Updates</h2><div class=row><div><b>Version ${e(S.version)}${engine&&u.shell!==S.version?` <span class="pill muted" title="The version of the app installed on this computer. Its engine updates without reinstalling it.">app ${e(u.shell)}</span>`:''}</b><small>${e(state)}</small></div><div class=actions>${u.available&&u.mode!=='installer'?updateButton(u):''}<button class=btn data-a=updatecheck ${checking?'disabled':''} title="Asks GitHub and the platform for a newer version. Nothing is installed.">${checking?'Checking…':'Check now'}</button></div></div>${engine?`<div class="row${u.auto?'':' off'}"><div><b>Install updates automatically</b><small>Updates of the engine install themselves, between two tasks and never during a proof search; the app restarts and the work resumes. A new version of the app itself is never installed by itself: you are asked to download it.</small></div><button class=toggle role=switch aria-checked=${!!u.auto} data-a=updateauto title="${u.auto?'Stop installing updates by themselves: the app then shows Update now':'Install engine updates by themselves when no work is under way'}" aria-label="Install updates automatically: ${u.auto?'on':'off'}">${u.auto?'On':'Off'}<i></i></button></div>`:''}${u.install_error?`<div class=err>${e(u.install_error)} The app keeps its version; it tries again later, or click Update now.</div>`:''}${u.engine_problem?`<div class=err>${e(u.engine_problem)}</div>`:''}</section>`};
+const updatesPanel=()=>{const u=S.update||{},engine=!!u.shell;const state=u.available?`Version ${u.latest} is available${u.mode==='installer'?(u.needs_app?': it needs the new app, to download and install.':': download the new app.'):'.'}`:u.error?u.error:u.checked_at?`Up to date. Checked ${when(u.checked_at)}.`:'Not checked yet.',news=S.url?` <a href="${e(S.url.replace(/\/$/,''))}/#/client/versions" target=_blank rel="noopener noreferrer">What each version changed</a>`:'';return`<section class=panel><h2>4. Updates</h2><div class=row><div><b>Version ${e(S.version)}${engine&&u.shell!==S.version?` <span class="pill muted" title="The version of the app installed on this computer. Its engine updates without reinstalling it.">app ${e(u.shell)}</span>`:''}</b><small>${e(state)}${news}</small></div><div class=actions>${u.available&&u.mode!=='installer'?updateButton(u):''}<button class=btn data-a=updatecheck ${checking?'disabled':''} title="Asks GitHub and the platform for a newer version. Nothing is installed.">${checking?'Checking…':'Check now'}</button></div></div>${engine?`<div class="row${u.auto?'':' off'}"><div><b>Install updates automatically</b><small>Updates of the engine install themselves, between two tasks and never during a proof search; the app restarts and the work resumes. A new version of the app itself is never installed by itself: you are asked to download it.</small></div><button class=toggle role=switch aria-checked=${!!u.auto} data-a=updateauto title="${u.auto?'Stop installing updates by themselves: the app then shows Update now':'Install engine updates by themselves when no work is under way'}" aria-label="Install updates automatically: ${u.auto?'on':'off'}">${u.auto?'On':'Off'}<i></i></button></div>`:''}${u.install_error?`<div class=err>${e(u.install_error)} The app keeps its version; it tries again later, or click Update now.</div>`:''}${u.engine_problem?`<div class=err>${e(u.engine_problem)}</div>`:''}</section>`};
 const fmtMin=m=>{m=Math.round(m);return m>=60?`${Math.floor(m/60)} h ${String(m%60).padStart(2,'0')}`:`${m} min`};
 const runLabels={starting:['Starting','warn'],running:['Running','good'],finishing:['Finishing the round','good'],waiting:['Waiting for the reset','warn'],stopping:['Stopping','warn'],stopped:['Finished',''],failed:['Failed','bad'],cancelled:['Cancelled',''],interrupted:['Interrupted','warn']};
 // A run that waits for a usage limit to reset continues by itself: say when, that nothing is lost, and what the person need not do.
@@ -7926,11 +8089,15 @@ const proofDrafts={};
 // already in it: with a model saved, such as claude-opus-5-5, no other one was ever offered (22 December 2026).
 const PO={};
 const proofSettings=()=>proofDrafts[proverTool(S.danus)]??={...(S.models?.prover?.choices||{})};
+// A family that is the role's default is no change; a model chosen for the sub-agents always is, since their default is adaptive.
+const proofModelChanged=m=>{const v=proofSettings()[m]||'';return!!v&&!(m==='lead_model'&&v===S.models?.prover?.defaults[m])},proofEffortChanged=k=>{const v=proofSettings()[k]||'';return!!v&&v!==S.models?.prover?.defaults[k]};
+const proofDiffs=()=>S.models?.prover?['lead_model','model'].filter(proofModelChanged).length+['lead_effort','worker_effort'].filter(proofEffortChanged).length:0;
 const proofModels=()=>{const p=proverTool(S.danus),cfg=S.models?.prover;if(!cfg)return'';const saved=proofSettings();
  const list=(S.models.suggest[p]||[]).filter(o=>o.id!=='auto'),named=id=>{const o=list.find(x=>x.id===id);return o?shortOf(o):(S.models.names||{})[id]||id},family=id=>named(id).split(',')[0];
  const pair=cfg.defaults.strong_model?[family(cfg.defaults.model),family(cfg.defaults.strong_model)]:null;
- const inputs=(title,m,k)=>{const val=saved[m]||'',other=!!PO[p+m];return`<div><h3>${title}</h3><label class=f>Model<select data-pm=${m} aria-label="Model for ${title}">${optsHtml([{id:'',label:m==='model'&&pair?'Default · Adaptive':'Default · '+named(cfg.defaults[m])},...list.map(o=>({id:o.id,label:o.short?o.label:short(o.label),group:o.group})),...(!val||other||list.some(o=>o.id===val)?[]:[{id:val,label:named(val)}]),{id:'__other',label:'Other model…'}],other?'__other':val)}</select></label>${other?`<label class=f>Exact model name<input type=text aria-label="Exact model name for ${title}" data-proof-setting=${m} value="${e(val)}" placeholder="${e(cfg.defaults[m])}" maxlength=120 required></label>`:''}<label class=f>Reasoning effort<select aria-label="Reasoning effort for ${title}" data-proof-setting=${k}>${optsHtml(cfg.efforts.map(x=>({id:x,label:({low:'Low',medium:'Medium',high:'High',xhigh:'Extra high',max:'Max'})[x]})),saved[k]||'high')}</select></label></div>`};
- return`<div class="grid proof-models">${inputs('Main agent', 'lead_model','lead_effort')}${inputs('Sub-agents','model','worker_effort')}${pair?`<p class="hint proof-adaptive" aria-live=polite>${saved.model||PO[p+'model']?`The model you chose for the sub-agents does every round. <b>Default</b> is adaptive: ${e(pair[0])} for most rounds, ${e(pair[1])} for the hard ones.`:`<b>Adaptive sub-agents:</b> ${e(pair[0])} starts each task. ${e(pair[1])}, stronger and heavier on your plan, takes the tasks the main agent marks as the main obstacle and those a round left unfinished: at most half of the rounds. If ${e(pair[1])} reaches its own limit, ${e(pair[0])} does them all.`}</p>`:''}</div>`};
+ const was=(on,d)=>on?`<small class=was>Changed · default: ${e(d)}</small>`:'';
+ const inputs=(title,m,k)=>{const val=proofModelChanged(m)?saved[m]:'',other=!!PO[p+m];return`<div><h3>${title}</h3><label class=f>Model<select data-pm=${m} class="${val?'mod':''}" aria-label="Model for ${title}">${optsHtml([{id:'',label:m==='model'&&pair?'Default · Adaptive':'Default · '+named(cfg.defaults[m])},...list.map(o=>({id:o.id,label:o.short?o.label:short(o.label),group:o.group})),...(!val||other||list.some(o=>o.id===val)?[]:[{id:val,label:named(val)}]),{id:'__other',label:'Other model…'}],other?'__other':val)}</select>${was(proofModelChanged(m),m==='model'&&pair?'Adaptive':named(cfg.defaults[m]))}</label>${other?`<label class=f>Exact model name<input type=text aria-label="Exact model name for ${title}" data-proof-setting=${m} value="${e(val)}" placeholder="${e(cfg.defaults[m])}" maxlength=120 required></label>`:''}<label class=f>Reasoning effort<select aria-label="Reasoning effort for ${title}" class="${proofEffortChanged(k)?'mod':''}" data-proof-setting=${k}>${optsHtml(cfg.efforts.map(x=>({id:x,label:LEVELS[x]})),saved[k]||cfg.defaults[k]||'high')}</select>${was(proofEffortChanged(k),LEVELS[cfg.defaults[k]]||'')}</label></div>`};
+ const n=proofDiffs();return`<div class="grid proof-models">${n?`<div class=defaults><span><b>${n} of these ${n===1?'differs':'differ'} from the defaults.</b> A search you start with your own choices proposes them again next time.</span><button class=btn data-a=defaults-proof title="Puts the default models and efforts back in this form. A search under way keeps its own; nothing starts.">Reset to defaults</button></div>`:''}${inputs('Main agent', 'lead_model','lead_effort')}${inputs('Sub-agents','model','worker_effort')}${pair?`<p class="hint proof-adaptive" aria-live=polite>${saved.model||PO[p+'model']?`The model you chose for the sub-agents does every round. <b>Default</b> is adaptive: ${e(pair[0])} for most rounds, ${e(pair[1])} for the hard ones.`:`<b>Adaptive sub-agents:</b> ${e(pair[0])} starts each task. ${e(pair[1])}, stronger and heavier on your plan, takes the tasks the main agent marks as the main obstacle and those a round left unfinished: at most half of the rounds. If ${e(pair[1])} reaches its own limit, ${e(pair[0])} does them all.`}</p>`:''}</div>`};
 const runForm=()=>{const l=S.limits;if(!R||!S.projects.some(p=>p.id===R.project_id&&!p.paused)){R={project_id:(S.projects.find(p=>!p.paused)||{}).id||0,goal:'',prompt:R?.prompt||'',minutes:120,stop_session:Math.min(40,l.max_session_percent),stop_weekly:Math.min(50,l.max_weekly_percent),on_limit:'resume',workers:l.danus_workers,finish_round:1,preset:'suggested',qs:[]};applyChoice('suggested')}R.qs=R.qs||[];
   // The questions of the project are loaded whenever they are missing: after a run starts (O is emptied), or after a load that failed.
   if(!O[R.project_id]&&!((OF[R.project_id]||0)>Date.now()))options();
@@ -7942,7 +8109,7 @@ const runForm=()=>{const l=S.limits;if(!R||!S.projects.some(p=>p.id===R.project_
  const pb=proverProblem(S.danus);return`<section class="panel run-form"><h2>New proof search</h2>${proverPanel(S.danus,pb)}<div class="grid run-target"><label class=f>Project<select data-r=project_id>${S.projects.map(p=>`<option value=${p.id} ${p.id===R.project_id?'selected':''} ${p.paused?'disabled':''}>${e(p.title)}${p.paused?' (paused)':''}</option>`).join('')}</select></label><label class=f>Goal<select data-r=goal><option value="">The whole project</option>${!O[R.project_id]&&OP[R.project_id]?'<option disabled>Loading the questions…</option>':''}${o.questions.length?`<option value=q ${R.goal==='q'?'selected':''}>Questions I check below${R.goal==='q'&&R.qs.length?` (${R.qs.length} checked)`:''}</option>`:''}${o.requests.length?`<optgroup label="Waiting requests">${o.requests.map(x=>`<option value="t${x.id}" ${R.goal==='t'+x.id?'selected':''}>${e(x.label)}</option>`).join('')}</optgroup>`:''}</select></label></div>${R.goal==='q'?questionTree(o):''}
 <h3>How long, and with how many agents</h3><div class="presets run-presets" role=radiogroup aria-label="Settings of the run">${ch.map(([id,label,desc])=>`<label class="preset ${R.preset===id?'on':''}"><input type=radio name=rpreset data-rp=${id} ${R.preset===id?'checked':''}><b>${label}</b><small>${e(desc)}</small></label>`).join('')}</div>
 <details class=adv data-keep=danus-instructions ${OPEN.has('danus-instructions')?'open':''}><summary>Instructions for the agents (optional)<span id=rpw>${(R.prompt||'').trim()?' · written':''}</span></summary><label class=f><small>Given to every agent of this search with its goal, for example a case to try first or a method to avoid. If a search is already under way on the goal, they go to its lead.</small><textarea data-r=prompt rows=4 maxlength=4000 aria-label="Instructions for the agents" placeholder="For example: focus on the case k = 3">${e(R.prompt)}</textarea></label></details>
-<details class=adv data-keep=danus-advanced ${OPEN.has('danus-advanced')?'open':''}><summary>Advanced: models, agents, time and limits${R.preset==='custom'?' (custom)':''}</summary>${proofModels()}<div class=grid><div><label class=f><span>Parallel agents: <span id=rw>${R.workers}</span></span><small>More agents use your subscription faster.</small><input type=range min=1 max=7 data-r=workers value="${R.workers}"></label><label class=f>Running time (minutes)<small>Time spent waiting does not count.${S.danus.engine==='claude'?' Required with Claude.':' 0 means no time limit.'}</small><input type=number required min=${S.danus.engine==='claude'?1:0} max=43200 step=1 data-r=minutes value="${R.minutes}"></label><label class=check title="A round stopped in the middle is lost: nothing of it is kept for a later run."><input type=checkbox data-r=finish_round ${R.finish_round?'checked':''}> <span><b>Let each agent finish its round</b> when the time is up, at most 60 more minutes. Otherwise all stop at once.</span></label></div><div>${S.danus.engine==='claude'?`<div class=note>Claude does not report its usage percentage. The run stops at this time, or when Claude reports a limit. Your daily caps of the Limits page do not apply to it.</div>`:`<label class=f><span>Session usage reaches <span id=rs>${R.stop_session}</span>%</span><small>Your general limit is ${l.max_session_percent}%.</small><input type=range min=1 max=${l.max_session_percent} step=1 data-r=stop_session value="${R.stop_session}"></label><label class=f><span>Weekly usage reaches <span id=rk>${R.stop_weekly}</span>%</span><small>Your general limit is ${l.max_weekly_percent}%.</small><input type=range min=1 max=${l.max_weekly_percent} step=1 data-r=stop_weekly value="${R.stop_weekly}"></label>`}<h3>When a usage limit is reached</h3><label class=check><input type=radio name=onlimit data-r=on_limit value=stop ${R.on_limit==='stop'?'checked':''}> <span><b>End the run</b></span></label><label class=check><input type=radio name=onlimit data-r=on_limit value=resume ${R.on_limit==='resume'?'checked':''}> <span><b>Wait, and continue after the reset</b></span></label></div></div></details>
+<details class=adv data-keep=danus-advanced ${OPEN.has('danus-advanced')?'open':''}><summary>Advanced: models, agents, time and limits${R.preset==='custom'?' (custom)':''}${proofDiffs()?`<span> · ${proofDiffs()} changed from the defaults</span>`:''}</summary>${proofModels()}<div class=grid><div><label class=f><span>Parallel agents: <span id=rw>${R.workers}</span></span><small>More agents use your subscription faster.</small><input type=range min=1 max=7 data-r=workers value="${R.workers}"></label><label class=f>Running time (minutes)<small>Time spent waiting does not count.${S.danus.engine==='claude'?' Required with Claude.':' 0 means no time limit.'}</small><input type=number required min=${S.danus.engine==='claude'?1:0} max=43200 step=1 data-r=minutes value="${R.minutes}"></label><label class=check title="A round stopped in the middle is lost: nothing of it is kept for a later run."><input type=checkbox data-r=finish_round ${R.finish_round?'checked':''}> <span><b>Let each agent finish its round</b> when the time is up, at most 60 more minutes. Otherwise all stop at once.</span></label></div><div>${S.danus.engine==='claude'?`<div class=note>Claude does not report its usage percentage. The run stops at this time, or when Claude reports a limit. Your daily caps of the Limits page do not apply to it.</div>`:`<label class=f><span>Session usage reaches <span id=rs>${R.stop_session}</span>%</span><small>Your general limit is ${l.max_session_percent}%.</small><input type=range min=1 max=${l.max_session_percent} step=1 data-r=stop_session value="${R.stop_session}"></label><label class=f><span>Weekly usage reaches <span id=rk>${R.stop_weekly}</span>%</span><small>Your general limit is ${l.max_weekly_percent}%.</small><input type=range min=1 max=${l.max_weekly_percent} step=1 data-r=stop_weekly value="${R.stop_weekly}"></label>`}<h3>When a usage limit is reached</h3><label class=check><input type=radio name=onlimit data-r=on_limit value=stop ${R.on_limit==='stop'?'checked':''}> <span><b>End the run</b></span></label><label class=check><input type=radio name=onlimit data-r=on_limit value=resume ${R.on_limit==='resume'?'checked':''}> <span><b>Wait, and continue after the reset</b></span></label></div></div></details>
 <div id=adv>${adviceBox()}</div><div class=note id=runsum aria-live=polite>${runSummary(time)}</div><button class="btn primary run-btn" data-a=danusrun ${pb?'disabled title="Choose an AI that is installed and signed in first"':''}>▶ Start proving</button></section>`};
 // What to choose for a goal: one question is deepened by few agents for longer; several checked questions or a whole project
 // share out. Each agent first spends a round reading the project (often 20-30 minutes with Claude): a short run stops there.
@@ -8363,7 +8530,7 @@ document.addEventListener('click',ev=>{pressing=false;const b=ev.target.closest(
   view=next;history.replaceState(null,'','#'+view);msg='';draft={...S.limits};MD=null;MO={};BD=null;render();
   window.scrollTo(0,0);
   const title=document.querySelector('main h1');if(title){title.tabIndex=-1;title.focus({preventScroll:true})}
-  return}if(b.dataset.pswitch){const q=S.projects.find(p=>p.id===+b.dataset.pswitch);return call('/api/project/pause',{project_id:q.id,paused:!q.paused})}if(b.dataset.tool){if(b.dataset.tool==='login')SIGNING[b.dataset.n]={at:Date.now(),out:signedOut(b.dataset.n)};return call('/api/tool/'+b.dataset.tool,{tool:b.dataset.n}).then(()=>{if(msg&&SIGNING[b.dataset.n]){delete SIGNING[b.dataset.n];render()}})}if(b.dataset.use)return call('/api/limits',{}).then(()=>call('/api/start',{provider:b.dataset.use}));const x=b.dataset.a;if(x==='prover-send')return submitChat();if(x==='prover-retry')return requestLead({retry:true});if(x==='prover-reload'){PC.error='';return render()}if(x==='start')call('/api/start',{provider:S.provider});if(x==='stop'){S.stopping=true;render();call('/api/stop')}if(x==='disconnect'&&confirm('Disconnect this computer?'))call('/api/disconnect');if(x==='connect'&&!connecting){CF={url:document.getElementById('url').value,key:document.getElementById('key').value};connecting=true;connectErr='';render();call('/api/connect',CF).then(()=>{connecting=false;if(msg){connectErr=msg;msg=''}else{CF={};connectErr=''}render();document.getElementById('cerr')?.scrollIntoView({block:'center'})})}if(x==='save')saveAll();if(x==='discard'){draft={...S.limits};MD=null;MO={};render()}if(x==='updatecheck'){checking=true;render();call('/api/update/check').finally(()=>{checking=false;render()})}if(x==='updateapply'&&confirm('Install version '+S.update.latest+' now?\n\n'+updateEffect(S.update)+(S.update.mode==='engine'?' Your settings, accounts and projects are kept.':''))){updating=true;render();call('/api/update/apply').finally(()=>{if(msg){updating=false;render()}else setTimeout(()=>{updating=false;load()},6000)})}if(x==='updateauto')call('/api/update/auto',{on:!S.update.auto});if(x==='backupnow')call('/api/backup/run');if(x==='backupopen')call('/api/backup/open');if(x==='backupsave'){if(!document.querySelector('[data-b=keep]').reportValidity())return;document.activeElement?.blur();call('/api/backup/settings',BD).then(()=>{if(!msg){BD=null;render()}})}if(x==='debugtoggle'){const on=!S.debug?.on;if(on&&!confirm('Record everything for an audit?\n\n'+DEBUG_TEXT))return;call('/api/debug',{on})}if(x==='debugsend')call('/api/debug',{send:true});if(x==='apikeysave'){const i=document.getElementById('akey'),v=i?.value||'';if(i)i.value='';call('/api/claude-api-key',{key:v}).then(()=>{AKE=msg;msg='';if(!AKE)AKR=0;render();document.getElementById('akerr')?.scrollIntoView({block:'center'})})}if(x==='apikeyreplace'){AKR=1;AKE='';render()}if(x==='apikeycancel'){AKR=0;AKE='';render()}if(x==='apikeyremove'&&confirm('Remove the Claude API key from this computer? Claude then works only with your subscription, unless a key is set in this program\'s environment. Your choice of billing is kept.'))call('/api/claude-api-key',{remove:true});if(x==='apicapsave'){const c=document.getElementById('acap');call('/api/limits',{claude_api_cap_usd:c?+c.value:0}).then(()=>{if(!msg)draft={...S.limits}})}if(x==='danusstop'&&confirm('Stop the proof search now? Every AI working on it stops at once, even in the middle of a proof or a plan: what it had not saved yet is lost. The facts and notes so far are kept, and a new search on the same goal continues from them.'))call('/api/danus/stop');if(x==='match-limits'&&R){
+  return}if(b.dataset.pswitch){const q=S.projects.find(p=>p.id===+b.dataset.pswitch);return call('/api/project/pause',{project_id:q.id,paused:!q.paused})}if(b.dataset.tool){if(b.dataset.tool==='login')SIGNING[b.dataset.n]={at:Date.now(),out:signedOut(b.dataset.n)};return call('/api/tool/'+b.dataset.tool,{tool:b.dataset.n}).then(()=>{if(msg&&SIGNING[b.dataset.n]){delete SIGNING[b.dataset.n];render()}})}if(b.dataset.use)return call('/api/limits',{}).then(()=>call('/api/start',{provider:b.dataset.use}));const x=b.dataset.a;if(x==='prover-send')return submitChat();if(x==='prover-retry')return requestLead({retry:true});if(x==='prover-reload'){PC.error='';return render()}if(x==='start')call('/api/start',{provider:S.provider});if(x==='stop'){S.stopping=true;render();call('/api/stop')}if(x==='disconnect'&&confirm('Disconnect this computer?'))call('/api/disconnect');if(x==='connect'&&!connecting){CF={url:document.getElementById('url').value,key:document.getElementById('key').value};connecting=true;connectErr='';render();call('/api/connect',CF).then(()=>{connecting=false;if(msg){connectErr=msg;msg=''}else{CF={};connectErr=''}render();document.getElementById('cerr')?.scrollIntoView({block:'center'})})}if(x==='save')saveAll();if(x==='discard'){draft={...S.limits};MD=null;ED=null;MO={};render()}if(x==='defaults-work'){resetWork();render()}if(x==='defaults-limits'){resetLimits();render()}if(x==='defaults-proof'){const t=proverTool(S.danus);proofDrafts[t]={};delete PO[t+'model'];delete PO[t+'lead_model'];render()}if(x==='updatecheck'){checking=true;render();call('/api/update/check').finally(()=>{checking=false;render()})}if(x==='updateapply'&&confirm('Install version '+S.update.latest+' now?\n\n'+updateEffect(S.update)+(S.update.mode==='engine'?' Your settings, accounts and projects are kept.':''))){updating=true;render();call('/api/update/apply').finally(()=>{if(msg){updating=false;render()}else setTimeout(()=>{updating=false;load()},6000)})}if(x==='updateauto')call('/api/update/auto',{on:!S.update.auto});if(x==='backupnow')call('/api/backup/run');if(x==='backupopen')call('/api/backup/open');if(x==='backupsave'){if(!document.querySelector('[data-b=keep]').reportValidity())return;document.activeElement?.blur();call('/api/backup/settings',BD).then(()=>{if(!msg){BD=null;render()}})}if(x==='debugtoggle'){const on=!S.debug?.on;if(on&&!confirm('Record everything for an audit?\n\n'+DEBUG_TEXT))return;call('/api/debug',{on})}if(x==='debugsend')call('/api/debug',{send:true});if(x==='apikeysave'){const i=document.getElementById('akey'),v=i?.value||'';if(i)i.value='';call('/api/claude-api-key',{key:v}).then(()=>{AKE=msg;msg='';if(!AKE)AKR=0;render();document.getElementById('akerr')?.scrollIntoView({block:'center'})})}if(x==='apikeyreplace'){AKR=1;AKE='';render()}if(x==='apikeycancel'){AKR=0;AKE='';render()}if(x==='apikeyremove'&&confirm('Remove the Claude API key from this computer? Claude then works only with your subscription, unless a key is set in this program\'s environment. Your choice of billing is kept.'))call('/api/claude-api-key',{remove:true});if(x==='apicapsave'){const c=document.getElementById('acap');call('/api/limits',{claude_api_cap_usd:c?+c.value:0}).then(()=>{if(!msg)draft={...S.limits}})}if(x==='danusstop'&&confirm('Stop the proof search now? Every AI working on it stops at once, even in the middle of a proof or a plan: what it had not saved yet is lost. The facts and notes so far are kept, and a new search on the same goal continues from them.'))call('/api/danus/stop');if(x==='match-limits'&&R){
     matchRunLimits();render();
     const summary=document.getElementById('runsum');summary.tabIndex=-1;summary.focus({preventScroll:true});return
   }
@@ -8371,7 +8538,7 @@ document.addEventListener('click',ev=>{pressing=false;const b=ev.target.closest(
   const time=document.querySelector('[data-r=minutes]');
   if(time&&!time.validity.valid){time.closest('details').open=true;time.reportValidity();return}
   document.activeElement?.blur();const g=R.goal||'',b={...proofSettings(),project_id:R.project_id,prompt:R.prompt,minutes:R.minutes,stop_session:R.stop_session,stop_weekly:R.stop_weekly,on_limit:R.on_limit,workers:R.workers,finish_round:!!R.finish_round,task_id:g[0]==='t'?+g.slice(1):null,question_ids:g==='q'?R.qs:[]};if(g==='q'&&!R.qs.length){render();return}const blank=[...document.querySelectorAll('.proof-models input[required]')].find(x=>!x.value.trim());if(blank){const d=blank.closest('details');if(d)d.open=true;blank.focus();blank.reportValidity();return}if(R.on_limit==='resume'&&!R.minutes&&!confirm('This run continues after every reset until you stop it. Start it?'))return;if(!(S.danus.prover_accepted||{})[proverTool(S.danus)]){if(!confirm(PROVER_WARNING(S.danus)))return;b.accept=true}call('/api/danus/run',b).then(()=>{if(!msg)O={}})}if(x==='useadvice'){const a=danusAdvice(O[R.project_id]||{},R.goal,S.danus.engine,R.qs);R.workers=a.workers;R.minutes=a.minutes;render()}});
-document.addEventListener('pointerdown',()=>{pressing=true});for(const n of ['pointerup','pointercancel'])document.addEventListener(n,()=>setTimeout(()=>{pressing=false},0));document.addEventListener('input',ev=>{const t=ev.target;if(t.dataset.proofSetting)proofSettings()[t.dataset.proofSetting]=t.value.trim();if(t.id==='prover-question'){PC.draft=t.value;fitQuestion(t);return}if(t.id==='fc-q'){FC.q=t.value;FC.pages.used=1;const l=document.getElementById('fc-list');if(l&&FC.data)l.innerHTML=consultedRows(S.danus_run||{});return}if(t.dataset.c){CF[t.dataset.c]=t.value;connectErr=''}if(t.dataset.b&&BD){const k=t.dataset.b;BD[k]=k==='enabled'?t.checked:k==='folder'?t.value:+t.value;document.getElementById('backup-note').textContent=backupNotice()}if(t.dataset.l){draft[t.dataset.l]=t.type==='text'?t.value:+t.value;if(t.type==='range'){t.closest('label').firstChild.textContent=t.closest('label').firstChild.textContent.replace(/\d+%/,t.value+'%')}syncPreset();refreshBar()}if(t.dataset.q&&R){const id=+t.dataset.q;R.qs=t.checked?[...R.qs.filter(x=>x!==id),id]:R.qs.filter(x=>x!==id);if(R.preset!=='custom')applyChoice(R.preset);redrawControl(t);return}if(t.dataset.k){draft.kinds=[...document.querySelectorAll('[data-k]')].filter(x=>x.checked).map(x=>x.dataset.k);render()}if(t.dataset.r&&R){const k=t.dataset.r;R[k]=k==='finish_round'?(t.checked?1:0):['goal','prompt','on_limit'].includes(k)?t.value:+t.value;if(k==='prompt'){const w=document.getElementById('rpw');if(w)w.textContent=t.value.trim()?' · written':''}if(['workers','minutes','on_limit','finish_round','stop_session','stop_weekly'].includes(k)&&R.preset!=='custom'){R.preset='custom';OPEN.add('danus-advanced');document.querySelectorAll('[data-rp]').forEach(x=>{x.checked=false;x.closest('.preset')?.classList.remove('on')})}if(k==='goal'){if(R.preset!=='custom')applyChoice(R.preset);redrawControl(t)}if(k==='project_id'){R.goal='';R.qs=[];if(R.preset!=='custom')applyChoice(R.preset);options();redrawControl(t)}const set=(i,v)=>{const x=document.getElementById(i);if(x)x.textContent=v};if(k==='workers')set('rw',t.value);if(k==='stop_session')set('rs',t.value);if(k==='stop_weekly')set('rk',t.value);const n=document.getElementById('runsum');if(n)n.innerHTML=runSummary(R.minutes?fmtMin(R.minutes):'no time limit');const ad=document.getElementById('adv');if(ad)ad.innerHTML=adviceBox()}});
+document.addEventListener('pointerdown',()=>{pressing=true});for(const n of ['pointerup','pointercancel'])document.addEventListener(n,()=>setTimeout(()=>{pressing=false},0));document.addEventListener('input',ev=>{const t=ev.target;if(t.dataset.proofSetting)proofSettings()[t.dataset.proofSetting]=t.value.trim();if(t.id==='prover-question'){PC.draft=t.value;fitQuestion(t);return}if(t.id==='fc-q'){FC.q=t.value;FC.pages.used=1;const l=document.getElementById('fc-list');if(l&&FC.data)l.innerHTML=consultedRows(S.danus_run||{});return}if(t.dataset.c){CF[t.dataset.c]=t.value;connectErr=''}if(t.dataset.b&&BD){const k=t.dataset.b;BD[k]=k==='enabled'?t.checked:k==='folder'?t.value:+t.value;document.getElementById('backup-note').textContent=backupNotice()}if(t.dataset.l){draft[t.dataset.l]=t.type==='text'?t.value:+t.value;if(t.type==='range'){t.closest('label').firstChild.textContent=t.closest('label').firstChild.textContent.replace(/\d+%/,t.value+'%')}syncPreset();syncDefaults();refreshBar()}if(t.dataset.q&&R){const id=+t.dataset.q;R.qs=t.checked?[...R.qs.filter(x=>x!==id),id]:R.qs.filter(x=>x!==id);if(R.preset!=='custom')applyChoice(R.preset);redrawControl(t);return}if(t.dataset.k){draft.kinds=[...document.querySelectorAll('[data-k]')].filter(x=>x.checked).map(x=>x.dataset.k);render()}if(t.dataset.r&&R){const k=t.dataset.r;R[k]=k==='finish_round'?(t.checked?1:0):['goal','prompt','on_limit'].includes(k)?t.value:+t.value;if(k==='prompt'){const w=document.getElementById('rpw');if(w)w.textContent=t.value.trim()?' · written':''}if(['workers','minutes','on_limit','finish_round','stop_session','stop_weekly'].includes(k)&&R.preset!=='custom'){R.preset='custom';OPEN.add('danus-advanced');document.querySelectorAll('[data-rp]').forEach(x=>{x.checked=false;x.closest('.preset')?.classList.remove('on')})}if(k==='goal'){if(R.preset!=='custom')applyChoice(R.preset);redrawControl(t)}if(k==='project_id'){R.goal='';R.qs=[];if(R.preset!=='custom')applyChoice(R.preset);options();redrawControl(t)}const set=(i,v)=>{const x=document.getElementById(i);if(x)x.textContent=v};if(k==='workers')set('rw',t.value);if(k==='stop_session')set('rs',t.value);if(k==='stop_weekly')set('rk',t.value);const n=document.getElementById('runsum');if(n)n.innerHTML=runSummary(R.minutes?fmtMin(R.minutes):'no time limit');const ad=document.getElementById('adv');if(ad)ad.innerHTML=adviceBox()}});
 document.addEventListener('change',ev=>{const t=ev.target,d=t.dataset||{};if(d.rp&&R){applyChoice(d.rp);redrawControl(t);return}if(d.pk){draft.procedures={...(draft.procedures||{}),[d.pk]:t.checked};redrawControl(t)}if('autop'in d){draft.auto_procedures=t.checked;redrawControl(t)}
  if(d.preset&&d.preset!=='custom'){Object.assign(draft,PRESETS[d.preset][2]);redrawControl(t)}if(d.preset==='custom')syncPreset('custom')
  if('hall'in d){draft.hours=t.checked?'':'9-18';redrawControl(t)}if(d.h!==undefined){const v=[...document.querySelectorAll('[data-h]')].map(x=>x.value);draft.hours=v[0]===v[1]?'':v.join('-');redrawControl(t)}
@@ -8379,8 +8546,8 @@ document.addEventListener('change',ev=>{const t=ev.target,d=t.dataset||{};if(d.r
 async function saveAll(){
   const invalid=document.querySelector('[data-l]:invalid');
   if(invalid){const more=invalid.closest('details');if(more)more.open=true;invalid.reportValidity();return}
-  document.activeElement?.blur();const{paused,...rest}=draft;await call('/api/limits',rest);if(msg)return;if(MD&&Object.keys(MD).length){const p=modelTool();await call('/api/models',{provider:p,choices:{...(S.models.choices[p]||{}),...MD}});if(msg)return}draft={...S.limits};MD=null;MO={};render()}document.addEventListener('click',ev=>{if(ev.target.closest('button')?.dataset.a==='leansetup'&&confirm('Download Lean and Mathlib? This uses about '+(S.lean?.min_free_gb||10)+' GB of disk space.'))call('/api/lean/setup')});document.addEventListener('click',ev=>{const x=ev.target.closest('button')?.dataset.mp;if(x){if(x===modelTool())return;if(MD&&Object.keys(MD).length&&!confirm('Discard the model changes not saved yet?'))return;MP=x;MD=null;MO={};render()}});document.addEventListener('input',ev=>{const k=ev.target.dataset?.md;if(k)MD={...(MD||{}),[k]:ev.target.value}});document.addEventListener('change',ev=>{const pm=ev.target.dataset?.pm;if(pm){const val=ev.target.value,o=proverTool(S.danus)+pm;document.activeElement?.blur();if(val==='__other'){PO[o]=1;proofSettings()[pm]=''}else{delete PO[o];proofSettings()[pm]=val}render();
-  if(val==='__other')document.querySelector('input[data-proof-setting="'+pm+'"]')?.focus();else restoreControl(controlKey(ev.target));return}const ms=ev.target.dataset?.msel;if(ms){const val=ev.target.value;ev.target.blur();if(val==='__other'){MO={...MO,[ms]:1};MD={...(MD||{}),[ms]:''}}else MD={...(MD||{}),[ms]:val};render();
+  document.activeElement?.blur();const{paused,...rest}=draft;await call('/api/limits',rest);if(msg)return;if(Object.keys(MD||{}).length||Object.keys(ED||{}).length){const p=modelTool();await call('/api/models',{provider:p,choices:{...(S.models.choices[p]||{}),...MD},efforts:{...efforts(p).choices,...ED}});if(msg)return}draft={...S.limits};MD=null;ED=null;MO={};render()}document.addEventListener('click',ev=>{if(ev.target.closest('button')?.dataset.a==='leansetup'&&confirm('Download Lean and Mathlib? This uses about '+(S.lean?.min_free_gb||10)+' GB of disk space.'))call('/api/lean/setup')});document.addEventListener('click',ev=>{const x=ev.target.closest('button')?.dataset.mp;if(x){if(x===modelTool())return;if(modelsDirty()&&!confirm('Discard the model and effort changes not saved yet?'))return;MP=x;MD=null;ED=null;MO={};render()}});document.addEventListener('input',ev=>{const k=ev.target.dataset?.md;if(k)MD={...(MD||{}),[k]:ev.target.value}});document.addEventListener('change',ev=>{const pm=ev.target.dataset?.pm;if(pm){const val=ev.target.value,o=proverTool(S.danus)+pm;document.activeElement?.blur();if(val==='__other'){PO[o]=1;proofSettings()[pm]=''}else{delete PO[o];proofSettings()[pm]=val}render();
+  if(val==='__other')document.querySelector('input[data-proof-setting="'+pm+'"]')?.focus();else restoreControl(controlKey(ev.target));return}const es=ev.target.dataset?.esel;if(es){ED={...(ED||{}),[es]:ev.target.value};return redrawControl(ev.target)}if(ev.target.dataset?.proofSetting&&ev.target.tagName==='SELECT')return redrawControl(ev.target);const ms=ev.target.dataset?.msel;if(ms){const val=ev.target.value;ev.target.blur();if(val==='__other'){MO={...MO,[ms]:1};MD={...(MD||{}),[ms]:''}}else MD={...(MD||{}),[ms]:val};render();
   if(val==='__other')document.querySelector('[data-md="'+CSS.escape(ms)+'"]')?.focus();else restoreControl(controlKey(ev.target));return}const pa=ev.target.dataset?.pai;if(pa){ev.target.blur();return call('/api/prover/choice',{engine:pa})}const b=ev.target.dataset?.billing;if(!b)return;ev.target.blur();const[bt,bv]=b.split(':'),bn=bt==='claude'?'Claude':'ChatGPT';if(bv==='api'&&!confirm(bt==='claude'?'Use only your Claude API key? Anthropic charges each use to the key, up to your monthly cap. Claude never uses your subscription: while the key cannot be used, it waits. ChatGPT keeps its own choice.':`Allow a paid ${bn} API key? The AI provider will charge each use of ${bn} to that key. The other AI keeps its own choice.`))return load();if(bv==='api_then'&&!confirm('Use your Claude API key first? Anthropic charges each use to the key, up to your monthly cap. While the key cannot be used, Claude works on your subscription.'))return load();if(bv==='hold'&&!confirm('Use your Claude API key while your subscription is on hold? Anthropic charges each use to the key, up to your monthly cap. Claude returns to the subscription at each reset.'))return load();call('/api/limits',{ai_billing:{[bt]:bv}}).then(()=>{if(!msg)draft={...S.limits}})});
 load();setInterval(()=>{if(!document.hidden)load(true)},3000);
 </script></body></html>

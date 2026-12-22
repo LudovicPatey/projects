@@ -206,7 +206,10 @@ platform's view of the run are the same:
   list of the models of the run's AI; **Other model…** takes an exact name (client 1.26.45), for that search only: the next form starts
   from its family, so that no default is a fixed version (client 1.26.49). The main agent defaults to Claude Opus
   or ChatGPT Sol, at the newest version the account offers. The sub-agents are adaptive by default (below). Both default to High effort. A ChatGPT sign-in needs Codex CLI 0.177.1 or later for GPT-6.3 Astra.
-  The verifier still uses the **Independent review** setting, with Opus or Sol on Automatic.
+  A choice that differs from the default is marked, and **Reset to defaults** puts the defaults back in the form; only differences are saved
+  for the next search (client 1.26.51). When Claude Code moves a round to an earlier model after its safety check, the round's summary says so,
+  and the next rounds ask for the newest model again.
+  The verifier uses the model and effort of **Independent review**, with Opus or Sol on Automatic.
 - **Adaptive sub-agents** (client 1.26.47, the default). Their usual model is Opus (or Sol); the stronger one, Fable (or the strongest
   Astra the account offers), takes a round only when the search shows that its lane is hard. The client sends both when it claims a round
   (`ai_model`, `strong_model`), and the platform decides (`ProverController::escalation`), from what happened and not from a guess:

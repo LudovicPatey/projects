@@ -57,8 +57,8 @@ test('what an alias ran is forgotten when Claude Code changes version, so that n
   // A memory written by an earlier client names no Claude Code: not trusted for a run either.
   prefs({ model_aliases: { opus: { id: 'claude-opus-5-5', at: Date.now() / 1000 } } });
   assert.equal(python('print(json.dumps(oq.known_model("claude", "opus")))'), 'opus');
-  // A plan where an administrator has not allowed 5.6 keeps the alias on 5.5: what ran is what the page names.
-  assert.equal(python('oq.remember_alias("opus", "claude-opus-5-5"); print(json.dumps(oq.claude_newest("opus")))'), 'claude-opus-5-5');
+  // A plan where an administrator has not allowed 5.6 keeps the alias on 5.5: what the probe of a proof search ran is what the page names.
+  assert.equal(python('oq.remember_alias("opus", "claude-opus-5-5", sure=True); print(json.dumps(oq.claude_newest("opus")))'), 'claude-opus-5-5');
 });
 
 test('Claude Code is asked its version once, not at each look at the page', () => {

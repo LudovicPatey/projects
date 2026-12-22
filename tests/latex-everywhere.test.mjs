@@ -19,6 +19,7 @@ const OURS = [
   /^(g|a|category|article|r|neighbours\.(prev|next))\.title$/, // help articles and categories; admin action groups and actions
   /^last\.title$/, /^busy \? 'Working…' : open\.title$/, // admin actions
   /^c\.title$/, /^x\.title$/, // a fact's correction section and outline
+  /^v\.title$/, // versions of the AI client
   /^b\.title$/, /^f\.title$/, // notation meanings ("Meaning 2"); front-page features
   /^initials?\(p\.title\)$/, // initials, read from texToUnicode
 ];

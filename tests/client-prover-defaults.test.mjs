@@ -98,7 +98,7 @@ test('the app offers the platform\'s prover only', () => {
 test('a verifier at its limit hands the check to the agents\' own AI, and is held', () => {
   const [calls, answer, held, steps, again] = python(`until = time.time() + 3600
 calls = []
-def ai(tool, prompt, schema, folder, model, web, timeout):
+def ai(tool, prompt, schema, folder, model, web, timeout, effort=None):
     calls.append([tool, model])
     if tool == "codex":
         raise oq.LimitReached("ChatGPT reports that its limit is reached.", until, "codex")
@@ -127,7 +127,7 @@ print(json.dumps([calls, answer[0]["verdict"], held, steps, len(calls)]))`);
 // One AI only: the agents' own AI checks every proof, in a fresh session.
 test('with one AI, the agents\' own AI checks the proofs', () => {
   const calls = python(`calls = []
-oq.run_ai = lambda tool, prompt, schema, folder, model, web, timeout: (calls.append([tool, model]), ({"verdict": "correct"}, "gpt-6.1-sol", 1))[1]
+oq.run_ai = lambda tool, prompt, schema, folder, model, web, timeout, effort=None: (calls.append([tool, model]), ({"verdict": "correct"}, "gpt-6.1-sol", 1))[1]
 oq.codex_models = lambda wait=False: [{"id": "gpt-6.2-astra", "default": True}, {"id": "gpt-6.1-sol", "default": False}]
 box = object.__new__(oq.ProverToolbox)
 box.opts = type("O", (), {"verifier": "codex", "provider": "codex", "verifier_model": "gpt-6.1-sol", "verify_timeout": 60})()
@@ -153,7 +153,7 @@ print(json.dumps([a and a[0], oq.verifier_block("codex", "claude")]))`);
 // facts instead of recording, and records only when the worker confirms with new: true.
 test('citing a result the project already states returns the existing fact instead of a duplicate', () => {
   const [first, calls1, posts1, second, posts2, other] = python(`calls, posts = [], []
-oq.run_ai = lambda tool, prompt, schema, folder, model, web, timeout: (calls.append(tool), ({"verdict": "source_confirmed", "explanation": "ok"}, "gpt-6.1-sol", 1))[1]
+oq.run_ai = lambda tool, prompt, schema, folder, model, web, timeout, effort=None: (calls.append(tool), ({"verdict": "source_confirmed", "explanation": "ok"}, "gpt-6.1-sol", 1))[1]
 class Api:
     def post(self, path, body): posts.append(path); return {"id": 99, "label": "F99"}
 box = object.__new__(oq.ProverToolbox)

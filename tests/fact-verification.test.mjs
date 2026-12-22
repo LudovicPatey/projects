@@ -229,7 +229,7 @@ task = {"id": 1, "kind": "lean", "lease": "l", "ai_model": "claude-opus-5-5", "p
 opts = types.SimpleNamespace(provider="claude", model=None, timeout=10)
 def scenario(relations):
     seq = list(relations); Api.calls = []
-    def run(tool, prompt, schema, workdir, model, web, timeout):
+    def run(tool, prompt, schema, workdir, model, web, timeout, effort=None):
         if "relation" in schema["properties"]:
             assert model == "claude-fable-5-2", "the author cannot check itself"
             return {"relation": seq.pop(0), "explanation": "why"}, model, 1

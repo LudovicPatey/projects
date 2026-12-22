@@ -66,7 +66,7 @@ test('Claude models name the version each alias runs now, and an older fixed ver
   assert.deepEqual(m.names, { 'claude-opus-5': 'Opus 5, an older version (newest: 5.6)', 'claude-fable-5-3': 'Fable 5.3, this version only' });
   const S = { models: { ...m, auto: { claude: { review: 'opus' }, codex: {} }, codex_auto: null } };
   assert.equal(labels(S)('claude', 'review'), 'Automatic · Opus 5.6');
-  const pick = new Function('S', 'MO', 'e', `${grab('toolName')}\n${grab('short')}\n${grab('autoLabel')}\n${grab('optsHtml')}\n${grab('pickModel')}\nreturn pickModel;`)(S, {}, (x) => String(x));
+  const pick = new Function('S', 'MO', 'e', `${grab('toolName')}\n${grab('short')}\n${grab('autoLabel')}\nconst sameModel=${source.match(/^const sameModel=(.*;)$/m)[1]}\n${grab('optsHtml')}\n${grab('pickModel')}\nreturn pickModel;`)(S, {}, (x) => String(x));
   const html = pick('consolidate', 'claude-opus-5', list, 'claude', false);
   assert.match(html, /<option value="claude-opus-5" selected>Opus 5, an older version \(newest: 5\.6\)<\/option><option value="__other" >Other model…<\/option><\/select>$/);
   assert.match(html, /<option value="opus" >Opus, newest \(now 5\.6\)<\/option>/);
@@ -195,7 +195,7 @@ test('the models of the main agent and the sub-agents are lists that offer every
     const S = { danus: { engine: 'claude' }, models: { names: { 'claude-opus-5-5': 'Opus 5.5, this version only' }, prover: { defaults: { lead_model: 'opus', model: 'opus', strong_model: strong }, choices: saved, efforts: ['low', 'high'] },
       suggest: { claude: [{ id: 'auto', label: 'Automatic' }, { id: 'fable', label: 'Fable, newest (now 5.2)', short: 'Fable 5.2' }, { id: 'opus', label: 'Opus, newest (now 5.5)', short: 'Opus 5.5' }] } } };
     const code = source.slice(source.indexOf('const proofDrafts={}'), source.indexOf('const runForm='));
-    return new Function('S', 'e', 'typed', `${source.match(/^const short=.*$/m)[0]}\n${grab('optsHtml')}\n${grab('proverTool')}\n${code}\nObject.assign(PO, typed);return proofModels();`)(S, (x) => String(x), typed);
+    return new Function('S', 'e', 'typed', `${source.match(/^const short=.*$/m)[0]}\n${grab('optsHtml')}\n${grab('proverTool')}\nconst LEVELS={low:'Low',high:'High'};\n${code}\nObject.assign(PO, typed);return proofModels();`)(S, (x) => String(x), typed);
   };
   const html = form({ lead_model: 'claude-opus-5-5', model: '' });
   assert.doesNotMatch(html, /datalist|list=/);
@@ -205,6 +205,8 @@ test('the models of the main agent and the sub-agents are lists that offer every
   assert.match(sub, /value="" selected>Default · Adaptive</);
   assert.match(html, /Adaptive sub-agents:<\/b> Opus 5.5 starts each task. Fable 5.2/, 'the page says when each model works');
   assert.match(form({ model: 'opus' }), /does every round/);
+  assert.match(html, /Changed · default: Opus 5\.5/, 'a choice that is not the default is marked, with the default beside it'); assert.match(html, /data-a=defaults-proof/);
+  assert.doesNotMatch(form({}), /Changed · default|defaults-proof/, 'nothing changed: no mark, no reset');
   assert.match(form({}, {}, null), /data-pm=model [^>]*><option value="" selected>Default · Opus 5.5</, 'one model only: nothing adaptive to explain');
   assert.doesNotMatch(form({}, {}, null), /daptive/);
   assert.match(form({ model: 'opus' }), /<select data-pm=model .*?value="opus" selected>/);

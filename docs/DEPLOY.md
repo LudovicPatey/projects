@@ -47,7 +47,7 @@ The AI clients run on members' computers and are updated by them, so a deploymen
 `npm run protocol` compares what the client relies on (the routes it calls and all the server code they reach) with the last decision in `protocol/client-protocol.json`.
 
 - If older clients still work, record it: `npm run protocol -- --compatible "reason"`.
-- If they would break, release a new client first: raise `VERSION` in `client/oq.py` and `client/desktop/package.json`, then run `npm run protocol -- --breaking "reason"`. This sets the minimum client version in `src/ClientProtocol.php`. Deploy with `--installers` and publish a GitHub release, so that members can update.
+- If they would break, release a new client first: raise `VERSION` in `client/oq.py` and `client/desktop/package.json`, add its entry to `public/assets/js/client-changelog.js`, then run `npm run protocol -- --breaking "reason"`. This sets the minimum client version in `src/ClientProtocol.php`. Deploy with `--installers` and publish a GitHub release, so that members can update.
 
 The platform answers an older official client with HTTP 426. The client stops working and shows **Update required**, and nothing is lost: waiting tasks stay in the queue. Programs other than the official client, with another `User-Agent`, are not affected.
 
