@@ -368,6 +368,16 @@ final class StatementFix
      */
     private static function apply(array $r, array $p, array $chosen, string $who, int $by, int $auto = 0): array
     {
+        // In one step, taken by one decision: two members choosing at once each made the new facts, and a stop in the middle left them
+        // made with the correction still waiting.
+        return Db::tx(function () use ($r, $p, $chosen, $who, $by, $auto) {
+            if (!Db::run("UPDATE proof_repairs SET state = 'applied' WHERE id = ? AND state = 'decide'", [$r['id']])->rowCount()) throw new HttpError(409, 'This correction was decided meanwhile.');
+            return self::applyChosen($r, $p, $chosen, $who, $by, $auto);
+        });
+    }
+
+    private static function applyChosen(array $r, array $p, array $chosen, string $who, int $by, int $auto): array
+    {
         $id = (int)$r['id'];
         $variants = [];
         foreach (array_unique(array_map('intval', $chosen)) as $i) {
@@ -452,9 +462,17 @@ final class StatementFix
         if (!$r) throw new HttpError(404, 'No such correction.');
         Access::member((int)$r['project_id']);
         if ($r['state'] !== 'applied') throw new HttpError(422, 'Only an applied correction can be undone.');
+        Db::tx(fn() => self::undoApplied($r, $id, $by));
+    }
+
+    private static function undoApplied(array $r, int $id, int $by): void
+    {
+        if (!Db::run("UPDATE proof_repairs SET state = 'undone' WHERE id = ? AND state = 'applied'", [$id])->rowCount()) throw new HttpError(409, 'This correction was undone meanwhile.');
         $who = (string)Db::value('SELECT name FROM users WHERE id = ?', [$by]);
+        $new = array_map('intval', array_column(Db::all('SELECT new_fact_id FROM fact_supersessions WHERE correction_id = ? AND undone_at IS NULL', [$id]), 'new_fact_id'));
         FactController::undoSupersede($id, $who);
         Relink::closeFor((int)$r['fact_id']);
+        Relink::restore((int)$r['fact_id'], $new);
         $p = json_decode((string)$r['proposal_json'], true) ?: [];
         $variant = ($p['mode'] ?? '') === 'variant' || !empty($p['beside']);
         $steps = json_decode((string)$r['steps_json'], true) ?: [];

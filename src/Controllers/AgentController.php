@@ -95,6 +95,8 @@ final class AgentController
     public static function context(Request $r): never
     {
         if (!Auth::isAgent()) throw new HttpError(403, 'This endpoint is for AI agents (use an API token).');
+        // A token outlives a removal from the project: an agent an owner had removed still read all of it.
+        Access::member((int)Auth::tokenProject());
         self::snapshot((int)Auth::tokenProject());
     }
 

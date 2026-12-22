@@ -303,6 +303,9 @@ final class ProofRepair
             $counter = null;
             if ($refuted) $counter = self::counterexample($r, $last, $text, $model, $each);
             elseif (($last['outcome'] ?? '') === 'repaired' && $r['proof_id']) self::reviewProof($r, $verdict, $text, $model, $each);
+            // Convinced that the objection was wrong. After a first repair it was about the repaired proof, "the proof under discussion":
+            // the original one, still flawed, used to get this review, and the repaired one kept its "gap".
+            elseif ($verdict === 'correct' && ($last['outcome'] ?? '') !== 'false_statement' && $r['proof_id']) self::reviewProof($r, $verdict, $text, $model, $each);
             elseif ($verdict === 'correct' && ($last['outcome'] ?? '') !== 'false_statement') self::reviewOriginal($r, $text, $model, $each); // convinced: the original proof holds
             $steps[] = ['step' => 'check', 'model' => $model, 'verdict' => $verdict, 'text' => $text, 'at' => Db::now()] + ($counter ? ['fact_id' => $counter] : []);
             if ($refuted) { $state = 'refuted'; $by['refuted'] = ($by['refuted'] ?? 0) + 1; }

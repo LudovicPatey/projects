@@ -58,7 +58,7 @@ import webbrowser
 import zipfile
 import zlib
 
-VERSION = "1.26.49"
+VERSION = "1.26.50"
 # The oldest desktop app this engine runs in. Raise it, with the app's version, only when the app itself must change (main.js,
 # engine.js, or a module the packaged build lacks): its users then get the full installer instead of an engine update.
 MIN_SHELL_VERSION = "1.26.0"
@@ -3426,16 +3426,25 @@ def next_clock(text, now):
         return now + 3600
     hour = int(m.group(4)) % 12 + (12 if m.group(6).lower() == "pm" else 0)
     local = time.localtime(now)
+    # "resets 3am", read a few seconds after 3am, is that reset: the work held 24 hours, or a week with a weekday. Asked again in five
+    # minutes. The time given back is never past, which would hold nothing and let the rounds fail one after the other.
+    just = lambda t: now - 600 < t <= now
     if m.group(1):
         month, day = months.index(m.group(1).lower()) + 1, int(m.group(2))
         when = time.mktime((local.tm_year, month, day, hour, int(m.group(5) or 0), 0, 0, 0, -1))
         # A date already past by more than a day is next year's (a reset on 2 January read on 30 December).
-        return when if when > now - 86400 else time.mktime((local.tm_year + 1, month, day, hour, int(m.group(5) or 0), 0, 0, 0, -1))
+        if when <= now and when > now - 86400:
+            return now + (300 if just(when) else 3600)
+        return when if when > now else time.mktime((local.tm_year + 1, month, day, hour, int(m.group(5) or 0), 0, 0, 0, -1))
     base = time.mktime((local.tm_year, local.tm_mon, local.tm_mday, hour, int(m.group(5) or 0), 0, 0, 0, -1))
     if m.group(3):
         wanted = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"].index(m.group(3).lower())
         base += ((wanted - local.tm_wday) % 7) * 86400
+        if just(base):
+            return now + 300
         return base + 7 * 86400 if base <= now else base
+    if just(base):
+        return now + 300
     return base + 86400 if base <= now else base
 
 
@@ -3764,11 +3773,33 @@ def danus_engine():
     return "claude" if shutil.which("claude") and not shutil.which("codex") else "chatgpt"
 
 
+def finish_round(api, rid, body):
+    """Ends a round on the platform. A moment without network is tried again: a round left open holds the next lead back, and one that
+    had done its work was recorded as failed."""
+    for wait in (1, 3, None):
+        try:
+            return api.post(f"/api/prover/rounds/{rid}/finish", body)
+        except ApiError as e:
+            if wait is None or not (e.status == 0 or e.status >= 500):
+                raise
+            time.sleep(wait)
+
+
+def close_round(api, rid, body):
+    """finish_round for a round cut short: that the platform cannot be told changes nothing for the run."""
+    try:
+        return finish_round(api, rid, body)
+    except ApiError:
+        return None
+
+
 class DanusRun:
     """One explicit proof search of the native prover (docs/PROVER.md). Nothing starts it but a person pressing Start proving on the
     Prove new facts page. Its name, and those of its files danus_run.json and danus_stop, come from an earlier proof engine: they
     are kept so that a run in progress continues across the update."""
-    ACTIVE = ("starting", "running", "waiting", "stopping")
+    # "finishing", when the time is up and the agents end their rounds, was missing (up to an hour): Stop did nothing, a second search
+    # could start over this one, and an update could restart the app and lose the rounds.
+    ACTIVE = ("starting", "running", "finishing", "waiting", "stopping")
 
     def __init__(self):
         self.path = data_dir() / "danus_run.json"
@@ -3837,17 +3868,46 @@ class DanusRun:
 
     def start(self, raw, background=True):
         """A run of the native prover (docs/PROVER.md), started on the Prove new facts page."""
-        if self.alive():
-            raise Stop("A proof search is already in progress.")
-        return self.start_native(raw, background)
+        try:
+            # One start at a time: the sign-in, the models and the limits take seconds to check, and two clicks, or two windows, both
+            # found no search in progress and started one each, over the same file.
+            with FileLock("danus_start", wait=False):
+                if self.alive():
+                    raise Stop("A proof search is already in progress.")
+                api = self.start_native(raw)
+        except BlockingIOError:
+            raise Stop("A proof search is already starting.")
+        if background:
+            threading.Thread(target=self.execute, args=(api,), daemon=True).start()
+        else:
+            self.execute(api)
+
+    RESTART_WAIT = 50  # seconds; a run in progress writes beat_at every 20
 
     def resume_after_restart(self):
-        """After a restart, a run set to continue picks up again. Any other run is closed."""
+        """After a restart, a run set to continue picks up again. Any other run is closed. Restarted within a minute and a half, the
+        app still found the run alive, and never looked again: it stayed interrupted, its request taken on the platform. It now waits
+        to see whether another process still runs it."""
         s = self.read()
-        if s.get("status") not in self.ACTIVE or self.alive():
+        if s.get("status") not in self.ACTIVE:
             return
+        if not self.alive():
+            return self.take_over()
+        def later(beat=s.get("beat_at"), started=s.get("started_at")):
+            time.sleep(float(os.environ.get("OQ_RESTART_WAIT") or self.RESTART_WAIT))
+            now = self.read()
+            if now.get("status") in self.ACTIVE and (now.get("beat_at"), now.get("started_at")) == (beat, started):
+                try:
+                    self.take_over()
+                except (Stop, ApiError) as e:
+                    say(f"The proof search in progress before the restart could not go on: {e}")
+        threading.Thread(target=later, daemon=True).start()
+
+    def take_over(self):
+        s = self.read()
         api, _ = connect()
-        if s.get("on_limit") == "resume" and s.get("status") != "stopping":
+        spent = s.get("status") == "finishing" or bool(s.get("minutes") and s.get("active_seconds", 0) >= s["minutes"] * int(os.environ.get("OQ_DANUS_MINUTE") or 60))
+        if s.get("on_limit") == "resume" and s.get("status") != "stopping" and not spent:
             self.write(status="starting")
             threading.Thread(target=self.execute, args=(api,), daemon=True).start()
             return
@@ -3858,6 +3918,7 @@ class DanusRun:
             except ApiError:
                 pass
         self.write(status="stopped", stop_reason="the client was closed", finished_at=time.time())
+        self.flag.unlink(missing_ok=True) if sys.version_info >= (3, 8) else None
 
     def task(self, api, s):
         """The queue records the run, so that the team can see it and cancel it."""
@@ -3881,9 +3942,9 @@ class DanusRun:
             raise RuntimeError("This request has already been taken by another client.")
         return self.write(task_id=task["id"], lease=task["lease"], prompt=task.get("prompt_text") or s.get("prompt") or "", source_type=task.get("source_type"), source_id=task.get("source_id"))
 
-    def start_native(self, raw, background=True):
-        """A run of the native prover (docs/PROVER.md): no installation. The agents are sessions of Claude or Codex on this
-        computer, with the platform's facts as their only tools."""
+    def start_native(self, raw):
+        """Checks and records a new run of the native prover (docs/PROVER.md): no installation. The agents are sessions of Claude or
+        Codex on this computer, with the platform's facts as their only tools. Returns the platform's API, for execute()."""
         api, _ = connect()
         run = clean_run(raw)
         engine = danus_engine()
@@ -3915,11 +3976,8 @@ class DanusRun:
             pass
         replace_file(self.path, json.dumps({"status": "starting"}), 0o600)
         self.write(status="starting", **run, started_at=time.time(), active_seconds=0, facts=[], stop_reason=None, error=None, lease=None, project_name=None,
-                   retry_at=None, launched=False, finishing_since=None, campaign_id=None, activity=[], agents={})
-        if background:
-            threading.Thread(target=self.execute, args=(api,), daemon=True).start()
-        else:
-            self.execute(api)
+                   retry_at=None, launched=False, finishing_since=None, campaign_id=None, activity=[], agents={}, beat_at=time.time())
+        return api
 
     def step(self, kind, text, role):
         """One line of what the run did, as the platform shows it (run-progress.js)."""
@@ -3946,6 +4004,16 @@ class DanusRun:
         def ended():
             return self.wants_stop() or state["stop"] is not None or state["time_up"]
 
+        def heartbeat():
+            while True:
+                if self.read().get("status") in self.ACTIVE:
+                    self.write(beat_at=time.time())
+                if beat.wait(20):
+                    return
+
+        # From the first moment: a run that met its limit before its first round waits here for hours. Its state then went stale, so
+        # that it was shown as interrupted, Stop did nothing and a second search could start over it.
+        threading.Thread(target=heartbeat, daemon=True).start()
         threads = []
         try:
             s = self.task(api, self.read())
@@ -4027,7 +4095,7 @@ class DanusRun:
                     open_rounds[n] = r["id"]
                     try:
                         seconds, said = prover_round(api, camp, r, opts)
-                        api.post(f"/api/prover/rounds/{r['id']}/finish", {"seconds": seconds, "summary": said})
+                        finish_round(api, r["id"], {"seconds": seconds, "summary": said})
                         self.step("done", f"Round {r['id']} done in {seconds // 60} min. {said}", role)
                         self.agent(n, state="idle")
                     except LimitReached as e:
@@ -4035,11 +4103,7 @@ class DanusRun:
                         why = "by an expired login" if signin_needed(e) else "at a usage limit"
                         # Cut by the AI's limit, a round is not a failure: its facts and notes are kept. Rounds 29 and 30 of
                         # 8 December 2026 added three facts and were recorded as failed.
-                        try:
-                            api.post(f"/api/prover/rounds/{r['id']}/finish", {"seconds": round(time.time() - began),
-                                                                              "summary": f"Stopped {why} ({str(e).rstrip('.')}); its facts and notes are kept."})
-                        except ApiError:
-                            pass
+                        self.close_round(api, r["id"], {"seconds": round(time.time() - began), "summary": f"Stopped {why} ({str(e).rstrip('.')}); its facts and notes are kept."})
                         self.step("text", f"Round {r['id']} stopped {why}. Its facts and notes are kept.", role)
                         self.agent(n, state="idle")
                     except Exception as e:  # noqa: BLE001 - a failed round is recorded, and the agent goes on
@@ -4058,12 +4122,6 @@ class DanusRun:
                     finally:
                         open_rounds.pop(n, None)
 
-            def heartbeat():
-                while not beat.wait(20):
-                    if self.read().get("status") in self.ACTIVE:
-                        self.write()
-
-            threading.Thread(target=heartbeat, daemon=True).start()
             self.write(status="running", launched=True)
             for i in range(s["workers"]):
                 t = threading.Thread(target=worker, args=(i + 1,), daemon=True)
@@ -4138,14 +4196,7 @@ class DanusRun:
         self.close_round(api, r["id"], {"error": error[:900] or "failed"})
 
     def close_round(self, api, rid, body):
-        """End a round on the platform. A moment without network is tried again: a round left open holds the next lead back."""
-        for wait in (1, 3, None):
-            try:
-                return api.post(f"/api/prover/rounds/{rid}/finish", body)
-            except ApiError as e:
-                if wait is None or not (e.status == 0 or e.status >= 500):
-                    return None
-                time.sleep(wait)
+        return close_round(api, rid, body)
 
     def execute(self, api):
         if self.read().get("prover") == "native":
@@ -5398,7 +5449,8 @@ def prover_round(api, campaign, round_, opts):
             answer, model, seconds = run_ai(opts.provider, prompt, PROVER_SCHEMAS["lead"], workdir, model, True, lead_answer, **ai_options(effort, getattr(opts, "procs", None)))
             box.saw("cited", box.named(answer.get("summary"), answer.get("elaboration"), answer.get("guidance"), json.dumps(answer.get("lanes") or [], ensure_ascii=False)))
             box.flush(force=True)
-            api.post(f"/api/prover/rounds/{round_['id']}/lead", {**answer, "instructions": [i for i in answer.get("instructions") or [] if str(i.get("response") or "").strip()],
+            # Up to 45 minutes of work, lost when the network failed at that moment. Sent again, the platform records it once.
+            api.post_result(f"/api/prover/rounds/{round_['id']}/lead", {**answer, "instructions": [i for i in answer.get("instructions") or [] if str(i.get("response") or "").strip()],
                                                                 "worker_model": workers_name(opts), "generation_seconds": seconds})
             return round(seconds), str(answer.get("summary") or "")[:500]
         if not lead and round_.get("lane") is not None and "recent_rounds" not in campaign:
@@ -5591,7 +5643,9 @@ class ProverRun:
                 say(f"{time.strftime('%H:%M:%S')}  Worker {n} on hold: {why}")
                 if self.opts.once:
                     return
-                time.sleep(min(300, max(30, (retry or time.time() + 60) - time.time())))
+                until = time.time() + min(300, max(30, (retry or time.time() + 60) - time.time()))
+                while time.time() < until and not self.stopping():  # a stop is heard during the wait too
+                    time.sleep(1)
                 continue
             try:
                 got = claim_round(self.api, campaign_id, self.opts, bool(self.opts.lead))
@@ -5610,24 +5664,22 @@ class ProverRun:
             r, c = got["round"], got["campaign"]
             what = ("lead session" if r.get("session") else "lead") if r["kind"] == "lead" else f"lane {r['lane'] + 1}" + (f": {r['lane_task']['title']}" if r.get("lane_task") else "")
             say(f"{time.strftime('%H:%M:%S')}  Worker {n}: round {r['id']}, {what}{round_said(r)}")
+            began = time.time()
             try:
                 seconds, said = prover_round(self.api, c, r, self.opts)
-                self.api.post(f"/api/prover/rounds/{r['id']}/finish", {"seconds": seconds, "summary": said})
+                finish_round(self.api, r["id"], {"seconds": seconds, "summary": said})
                 say(f"{time.strftime('%H:%M:%S')}  Worker {n}: round {r['id']} done in {seconds // 60} min. {said[:200]}")
             except LimitReached as e:
                 hold_limit(e, self.opts.provider)
-                self.safe_finish(r, str(e))
+                # Cut by the AI's limit or an expired login, a round is not a failure: as in the app, its facts and notes are kept.
+                why = "by an expired login" if signin_needed(e) else "at a usage limit"
+                close_round(self.api, r["id"], {"seconds": round(time.time() - began), "summary": f"Stopped {why} ({str(e).rstrip('.')}); its facts and notes are kept."})
+                say(f"{time.strftime('%H:%M:%S')}  Worker {n}: round {r['id']} stopped {why}. Its facts and notes are kept.")
             except Exception as e:  # noqa: BLE001 - a round that fails is recorded as failed, and the worker goes on
-                self.safe_finish(r, f"{type(e).__name__}: {e}")
+                close_round(self.api, r["id"], {"error": f"{type(e).__name__}: {e}"[:900]})
                 say(f"{time.strftime('%H:%M:%S')}  Worker {n}: round {r['id']} failed: {str(e)[:300]}")
             if self.opts.once:
                 return
-
-    def safe_finish(self, r, error):
-        try:
-            self.api.post(f"/api/prover/rounds/{r['id']}/finish", {"error": error[:900] or "failed"})
-        except ApiError:
-            pass
 
 
 def prover_stop_flag(campaign_id):

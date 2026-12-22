@@ -343,7 +343,7 @@ export const FilesView = {
         await this.loadSourceFacts(`api/documents/${id}/facts`, id);
         if (this.factScroll) { const f = this.factScroll; this.factScroll = null; this.$nextTick(() => this.$refs.pdf?.scrollToPassage(f)); }
         if (this.tab === 'links') this.loadBacklinks();
-      } catch (e) { this.doc = null; this.docError = e.message; }
+      } catch (e) { if (id === this.id) { this.doc = null; this.docError = e.message; } }
     },
     async loadBacklinks() {
       if (!this.doc) return;

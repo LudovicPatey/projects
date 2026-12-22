@@ -35,6 +35,7 @@ class Api:
         self.posts.append([p, body])
         if p.endswith("/lead"): return {"ok": True, "instructions_applied": [i["id"] for i in body.get("instructions") or []]}
         return {"ok": True}
+    post_result = post  # a plan is sent as a task's result is: again when the network fails
 api = Api()
 campaign = {"id": 4, "project_id": 1, "question_id": 15, "goal": None, "guidance": None, "instructions": api.instructions}
 opts = type("O", (), {"wait_poll": 0.01, "provider": "claude", "workers": 1, "round_seconds": 60, "lead_seconds": 60, "model": "opus", "lead_model": "opus"})()

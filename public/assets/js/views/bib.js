@@ -303,7 +303,7 @@ export const BibView = {
         await this.loadSourceFacts(`api/bib/${id}/facts`, id);
         if (this.factScroll) { const f = this.factScroll; this.factScroll = null; this.$nextTick(() => this.$refs.pdf?.scrollToPassage(f)); }
         if (this.tab === 'links') this.loadBacklinks();
-      } catch (e) { this.entry = null; this.entryError = e.message; }
+      } catch (e) { if (id === this.id) { this.entry = null; this.entryError = e.message; } }
     },
     async extractFacts() {
       this.extracting = true;

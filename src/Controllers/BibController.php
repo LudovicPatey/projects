@@ -108,7 +108,7 @@ final class BibController
             $fields = array_filter(array_map(fn($v) => is_scalar($v) ? trim((string)$v) : '', (array)$r->input('fields', [])), fn($v) => $v !== '');
         }
         if (empty($fields['title'])) throw new HttpError(422, 'A title is required.');
-        if ($key !== $b['cite_key']) $key = self::uniqueKey((int)$b['project_id'], $key);
+        if ($key !== $b['cite_key']) $key = self::uniqueKey((int)$b['project_id'], $key, (int)$b['id']);
         $model = Provenance::agentModel($r);
         Db::update('bib_entries', BibTex::columns($fields) + ($model !== null ? Provenance::stamp($model, $r->input('generation_seconds')) : []) + [
             'cite_key' => $key, 'entry_type' => strtolower(preg_replace('/\W/', '', $type) ?: 'misc'),
@@ -181,13 +181,16 @@ final class BibController
         return strtolower(preg_replace('/[^A-Za-z0-9]/', '', $key)) ?: 'ref';
     }
 
-    public static function uniqueKey(int $pid, string $key): string
+    /**
+     * A cite key no other entry of the project has: "smith2020", then "smith2020a" to "z", "aa", "ab"... After "z" it used to go on
+     * with "{" and "|", which no BibTeX reads. Keys that differ only by case are the same key, as in the database of the live site.
+     * $self: the entry being renamed, whose own key is free for it (a change of case only used to add a letter).
+     */
+    public static function uniqueKey(int $pid, string $key, int $self = 0): string
     {
-        $key = preg_replace('/[^\w:\-.+\/]/', '', $key) ?: 'ref';
-        $base = $key; $i = 0;
-        while (Db::value('SELECT 1 FROM bib_entries WHERE project_id = ? AND cite_key = ?', [$pid, $key])) {
-            $key = $base . chr(ord('a') + $i++);
-        }
+        $base = $key = substr(preg_replace('/[^\w:\-.+\/]/', '', $key) ?: 'ref', 0, 180);
+        $letters = 'a';
+        while (Db::value('SELECT 1 FROM bib_entries WHERE project_id = ? AND LOWER(cite_key) = LOWER(?) AND id <> ?', [$pid, $key, $self])) $key = $base . $letters++;
         return $key;
     }
 }

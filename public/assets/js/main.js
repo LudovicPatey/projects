@@ -101,7 +101,7 @@ const App = {
         this.projectError = null;
         store.project = null;
         store.counters = { ...store.counters, totals: {}, unread: {} };
-        try { await loadProject(pid); refreshCounters(); } catch (e) { this.projectError = e.message; }
+        try { await loadProject(pid); refreshCounters(); } catch (e) { if (store.route.pid === pid) this.projectError = e.message; }
       },
     },
     'store.project.title'() { this.setTitle(); },

@@ -43,6 +43,22 @@ final class Relink
         }
     }
 
+    /**
+     * A correction undone: the facts that had been moved to its new facts rely on the old one again, as a new revision. They used to
+     * stay on facts the undo had just retracted, disputed for good.
+     */
+    public static function restore(int $oldId, array $newIds): void
+    {
+        $label = (string)Db::value('SELECT label FROM facts WHERE id = ?', [$oldId]);
+        foreach (Db::all("SELECT r.id, r.fact_id, r.proposal_json FROM proof_repairs r JOIN facts f ON f.id = r.fact_id AND f.deleted_at IS NULL AND f.retracted_at IS NULL WHERE r.kind = 'relink' AND r.state = 'relinked'") as $r) {
+            if ((json_decode((string)$r['proposal_json'], true)['old'] ?? 0) !== $oldId) continue;
+            foreach (array_column(Db::all('SELECT depends_on_id FROM fact_deps WHERE fact_id = ?', [$r['fact_id']]), 'depends_on_id') as $dep) {
+                if (in_array((int)$dep, $newIds, true)) FactController::replaceDependency((int)$r['fact_id'], (int)$dep, $oldId, "Relies on $label again: the correction that had replaced it was undone.");
+            }
+            Db::update('proof_repairs', ['state' => 'closed', 'updated_at' => Db::now()], 'id = :id', ['id' => $r['id']]);
+        }
+    }
+
     public static function due(int $pid, string $step): array
     {
         Db::run("UPDATE proof_repairs SET state = 'closed', updated_at = ? WHERE project_id = ? AND kind = 'relink' AND state IN ('relink', 'relcheck')

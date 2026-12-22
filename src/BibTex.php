@@ -22,7 +22,14 @@ final class BibTex
                 $i = self::skipBalanced($src, $i - 1);
                 continue;
             }
-            // key
+            // key. An entry of a key alone, "@misc{key}", ends here: it used to run to the next comma, and swallowed the next entry.
+            $end = $i + strcspn($src, ',' . $close, $i);
+            $alone = trim(substr($src, $i, $end - $i));
+            if ($end < $len && $src[$end] === $close && !str_contains($alone, '=')) {
+                if ($alone !== '') $entries[] = ['type' => $type, 'key' => $alone, 'fields' => []];
+                $i = $end + 1;
+                continue;
+            }
             $comma = strpos($src, ',', $i);
             if ($comma === false) break;
             $key = trim(substr($src, $i, $comma - $i));
@@ -56,6 +63,8 @@ final class BibTex
                         }
                         $value .= substr($src, $i + 1, $j - $i - 1);
                         $i = $j + 1;
+                    } elseif ($c === ',' || $c === $close) {
+                        break; // an empty value, "note = }": it used to take the entry's closing brace, and the entry the next one's fields
                     } else {
                         preg_match('/\G[^,#}\s)]+/A', $src, $wm, 0, $i);
                         $value .= $wm[0] ?? '';

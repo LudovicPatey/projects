@@ -39,11 +39,13 @@ final class SourcesController
         Access::member((int)$f['project_id']);
         if (Auth::isAi()) throw new HttpError(403, 'People say which work a cited result comes from.');
         $bib = $r->input('bib_id');
-        Db::run('DELETE FROM fact_cited_works WHERE fact_id = ?', [$fid]);
-        if ($bib !== null && $bib !== '') {
-            if (!Db::value('SELECT 1 FROM bib_entries WHERE id = ? AND project_id = ?', [(int)$bib, $f['project_id']])) throw new HttpError(422, 'Choose an entry of this project’s bibliography.');
-            Db::insert('fact_cited_works', ['fact_id' => $fid, 'bib_id' => (int)$bib, 'set_by' => Auth::id(), 'created_at' => Db::now()]);
-        }
+        $bib = $bib === null || $bib === '' ? null : (int)$bib;
+        // Checked before anything changes: a refused choice used to erase the one made before.
+        if ($bib !== null && !Db::value('SELECT 1 FROM bib_entries WHERE id = ? AND project_id = ?', [$bib, $f['project_id']])) throw new HttpError(422, 'Choose an entry of this project’s bibliography.');
+        Db::tx(function () use ($fid, $bib) {
+            Db::run('DELETE FROM fact_cited_works WHERE fact_id = ?', [$fid]);
+            if ($bib !== null) Db::insert('fact_cited_works', ['fact_id' => $fid, 'bib_id' => $bib, 'set_by' => Auth::id(), 'created_at' => Db::now()]);
+        });
         Activity::touch((int)$f['project_id'], 'fact', $fid, 'updated');
         Response::json(self::list((int)$f['project_id']), 200);
     }

@@ -436,9 +436,12 @@ final class ProverController
                 'body_json' => json_encode($body, JSON_UNESCAPED_UNICODE), 'ai_model' => $x['ai_model'], 'created_at' => Db::now()]);
         }
         $applied = self::applyInstructions($x, (array)$r->input('instructions', []));
+        // An instruction sent while this lead was at work, which it may never have read: another lead is still due at once. The time
+        // written here used to make it wait up to 30 minutes.
+        $unread = Db::value('SELECT 1 FROM prover_instructions WHERE campaign_id = ? AND applied_at IS NULL AND created_at >= ?', [$x['campaign_id'], $x['started_at']]);
         $stop = $r->input('stop') === true;
         $g['round'] = (int)$x['id']; // the round that gave this plan: finish() tells a lead that answered from one that was stopped
-        Db::update('prover_campaigns', ['guidance_json' => json_encode($g, JSON_UNESCAPED_UNICODE), 'strategy_id' => $sid, 'status' => $stop ? 'paused' : $c['status'], 'lead_at' => Db::now(), 'updated_at' => Db::now()], 'id = :id', ['id' => $c['id']]);
+        Db::update('prover_campaigns', ['guidance_json' => json_encode($g, JSON_UNESCAPED_UNICODE), 'strategy_id' => $sid, 'status' => $stop ? 'paused' : $c['status'], 'lead_at' => $unread ? null : Db::now(), 'updated_at' => Db::now()], 'id = :id', ['id' => $c['id']]);
         return [$checkpoint, $applied, $stop];
         });
         Response::json(['ok' => true, 'strategy_id' => $sid, 'paused' => $stop, 'checkpoint_id' => $checkpoint, 'instructions_applied' => $applied, 'routes_parked' => $parked]);

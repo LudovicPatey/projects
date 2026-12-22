@@ -58,16 +58,24 @@ export function link(view, id = null, query = null) {
 // ---------- project data ----------
 export async function loadProject(pid) {
   const [p, m] = await Promise.all([api.get(`api/projects/${pid}`), api.get(`api/projects/${pid}/mentionables?brief=1`)]);
+  // Answered after the member went on to another project, it replaced that one, whose page then said "Loading project…" for good.
+  if (store.route.pid && store.route.pid !== +pid) return;
   store.project = p;
   store.mentionables = m;
 }
 
 export async function refreshProject() {
-  if (store.project) store.project = await api.get(`api/projects/${store.project.id}`);
+  const pid = store.project?.id;
+  if (!pid) return;
+  const p = await api.get(`api/projects/${pid}`);
+  if (store.project?.id === pid) store.project = p;
 }
 
 export async function refreshMentionables() {
-  if (store.project) store.mentionables = await api.get(`api/projects/${store.project.id}/mentionables?brief=1`);
+  const pid = store.project?.id;
+  if (!pid) return;
+  const m = await api.get(`api/projects/${pid}/mentionables?brief=1`);
+  if (store.project?.id === pid) store.mentionables = m;
 }
 
 export async function refreshCounters() {

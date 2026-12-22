@@ -60,7 +60,10 @@ final class Sweeps
         $now = time();
         $checked = Db::value('SELECT sweeps_checked_at FROM projects WHERE id = ?', [$pid]);
         if ($checked && strtotime((string)$checked . ' UTC') > $now - 60 * self::setting('check_minutes', 5)) return [];
-        Db::update('projects', ['sweeps_checked_at' => Db::now()], 'id = :id', ['id' => $pid]);
+        // One caller goes on: two clients asking at once both found the check due, and queued the same sweep twice.
+        $mine = $checked ? Db::run('UPDATE projects SET sweeps_checked_at = ? WHERE id = ? AND sweeps_checked_at = ?', [Db::now(), $pid, $checked])
+            : Db::run('UPDATE projects SET sweeps_checked_at = ? WHERE id = ? AND sweeps_checked_at IS NULL', [Db::now(), $pid]);
+        if (!$mine->rowCount() && (string)$checked !== Db::now()) return [];
         ProofRepair::ensure($pid); // flaws AI reviews found before repairs existed get theirs
         // Quiet: no fact for a while, and no extraction adding some. A large extraction then makes one sweep, not ten.
         $last = Db::value('SELECT MAX(created_at) FROM facts WHERE project_id = ?', [$pid]);

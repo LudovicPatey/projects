@@ -937,7 +937,7 @@ export const FactsView = {
         this.setFact(f);
         this.factError = null;
         this.loadBacklinks();
-      } catch (e) { this.fact = null; this.factError = e.message; }
+      } catch (e) { if (id === this.id) { this.fact = null; this.factError = e.message; } }
     },
     setFact(f) {
       this.fact = f;

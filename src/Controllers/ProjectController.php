@@ -187,6 +187,8 @@ final class ProjectController
         self::assertAnotherOwner($id, $uid);
         Db::run('DELETE FROM project_members WHERE project_id = ? AND user_id = ?', [$id, $uid]);
         Db::run('DELETE FROM conversation_participants WHERE user_id = ? AND conversation_id IN (SELECT id FROM conversations WHERE project_id = ?)', [$uid, $id]);
+        // An agent's key is made for one project: it ends with its membership.
+        Db::run('UPDATE api_tokens SET revoked_at = ? WHERE agent_user_id = ? AND project_id = ? AND revoked_at IS NULL', [Db::now(), $uid, $id]);
         Response::json(['members' => self::members($id)]);
     }
 

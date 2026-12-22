@@ -245,6 +245,10 @@ platform's view of the run are the same:
   background work (tasks, computing minutes, tokens) and the longest task do not apply to a proof search. A limit of one Claude model
   ("You've hit your Fable limit · resets Dec 15 at 3am") holds that family only (`Ledger.model_holds`, `check_model_hold`): a run on it
   waits until the date given (`danus_block`), or stops as set, and Claude's other models keep working; no call is spent on a held model.
+- While the agents finish their rounds after the time limit, the run is still in progress: **Stop now** works, no second search can
+  start, and updates wait (before client 1.26.50, none of these held). Restarted at once after a crash or a quit, the app waits 50
+  seconds to see whether another process still runs the search, then continues it, or closes it when it was set to stop at a limit or
+  its time was up. `prove run` records a round cut by a limit as stopped, like the app.
 - **Stop now** records the rounds it interrupts as stopped, not failed. So does the AI's usage limit: a round it cuts is finished
   with "Stopped at a usage limit" and keeps the facts and notes it added.
 - **Stop now** ends every AI of the run at once (client 1.26.44, `AiGroup`): the agents, the lead and the checks of proofs; none starts

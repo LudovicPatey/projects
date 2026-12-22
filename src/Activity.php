@@ -130,23 +130,22 @@ final class Activity
     {
         if (!isset(self::visible($pid, $uid, [['item_type' => $type, 'item_id' => $id]])[$type][$id])) throw new HttpError(404, 'Item not found');
         $where = [$uid, $pid, $type, $id];
-        if (Db::value('SELECT 1 FROM read_marks WHERE user_id = ? AND project_id = ? AND item_type = ? AND item_id = ?', $where)) {
-            Db::run('UPDATE read_marks SET forced_unread = 1 WHERE user_id = ? AND project_id = ? AND item_type = ? AND item_id = ?', $where);
-        } else {
-            Db::insert('read_marks', ['user_id' => $uid, 'project_id' => $pid, 'item_type' => $type, 'item_id' => $id, 'activity_id' => 0, 'forced_unread' => 1]);
-        }
+        self::ensureMark($where);
+        Db::run('UPDATE read_marks SET forced_unread = 1 WHERE user_id = ? AND project_id = ? AND item_type = ? AND item_id = ?', $where);
+    }
+
+    /** The mark exists, whoever made it: two tabs reading the same item at once each found none, and the second insert failed. */
+    private static function ensureMark(array $where): void
+    {
+        Db::run('INSERT ' . (Db::isSqlite() ? 'OR ' : '') . 'IGNORE INTO read_marks (user_id, project_id, item_type, item_id, activity_id, forced_unread) VALUES (?, ?, ?, ?, 0, 0)', $where);
     }
 
     private static function setMark(int $uid, int $pid, string $type, int $id, int $activityId): void
     {
         $where = [$uid, $pid, $type, $id];
-        $old = Db::value('SELECT activity_id FROM read_marks WHERE user_id = ? AND project_id = ? AND item_type = ? AND item_id = ?', $where);
-        if ($old === null) {
-            Db::insert('read_marks', ['user_id' => $uid, 'project_id' => $pid, 'item_type' => $type, 'item_id' => $id, 'activity_id' => $activityId, 'forced_unread' => 0]);
-        } else {
-            Db::run('UPDATE read_marks SET activity_id = ?, forced_unread = 0 WHERE user_id = ? AND project_id = ? AND item_type = ? AND item_id = ?',
-                array_merge([max((int)$old, $activityId)], $where));
-        }
+        self::ensureMark($where);
+        Db::run('UPDATE read_marks SET activity_id = CASE WHEN activity_id > ? THEN activity_id ELSE ? END, forced_unread = 0
+                 WHERE user_id = ? AND project_id = ? AND item_type = ? AND item_id = ?', array_merge([$activityId, $activityId], $where));
     }
 
     /** What this user may see: a private conversation never counts for a non-participant. */

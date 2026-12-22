@@ -126,7 +126,7 @@ final class ChatController
         $room = self::room($pid, $r->str('room') ?: self::ROOM);
         $subject = trim($r->str('subject'));
         if ($subject === '') throw new HttpError(422, 'A subject is required.');
-        $count = max(1, min(200, $r->int('count') ?: 30));
+        $count = max(1, min(200, (int)$r->input('count') ?: 30));
         $rows = array_reverse(Db::all('SELECT * FROM chat_messages WHERE project_id = ? AND room = ? AND deleted_at IS NULL ORDER BY id DESC LIMIT ' . $count, [$pid, $room]));
         if (!$rows) throw new HttpError(422, 'This chat has no message to copy.');
         $members = $room === self::ROOM ? array_map('intval', array_column(Db::all('SELECT user_id FROM project_members WHERE project_id = ?', [$pid]), 'user_id')) : self::pair($room);

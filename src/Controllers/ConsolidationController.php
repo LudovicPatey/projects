@@ -387,6 +387,8 @@ final class ConsolidationController
         $fid = (int)$s['fact_id'];
         $other = $s['other_fact_id'] ? (int)$s['other_fact_id'] : null;
         $data = json_decode((string)$s['data_json'], true) ?: [];
+        // Taken first, in the caller's transaction: two members deciding at once both read "proposed", and the change was made twice.
+        if (!Db::run("UPDATE fact_suggestions SET status = 'accepted' WHERE id = ? AND status = 'proposed'", [$s['id']])->rowCount()) throw new HttpError(409, 'This suggestion was already handled.');
         $f = self::live($pid, $fid);
         $out = []; $undo = [];
         switch ($s['kind']) {
@@ -482,6 +484,7 @@ final class ConsolidationController
         $u = json_decode((string)$s['undo_json'], true) ?: [];
         $now = Db::now();
         $out = ['fact_id' => $fid];
+        if (!Db::run("UPDATE fact_suggestions SET status = 'undone' WHERE id = ? AND status = 'accepted'", [$s['id']])->rowCount()) throw new HttpError(409, 'Only an applied change can be undone.');
         switch ($s['kind']) {
             case 'same':
                 $out = self::unmerge($pid, $u);
@@ -964,6 +967,8 @@ final class ConsolidationController
     {
         $f = Db::one('SELECT * FROM facts WHERE id = ? AND project_id = ? AND deleted_at IS NULL', [$id, $pid]);
         if (!$f) throw new HttpError(409, 'A fact of this proposal is no longer in the database.');
+        // Merged into a retracted fact, or resting on one, a sound fact would be lost or disputed with it.
+        if ($f['retracted_at'] !== null) throw new HttpError(409, "{$f['label']} was retracted since: this proposal no longer applies.");
         return $f;
     }
 

@@ -888,7 +888,9 @@ final class FactController
                             FROM fact_sources WHERE fact_id = ? AND revision_no = ?', [$oldId, $f['current_revision']]);
         $extra = ['glossary_json' => $cur['glossary_json'], 'external_refs_json' => $cur['external_refs_json']];
         $ids = [];
-        Db::tx(function () use ($f, $oldId, $pid, $variants, $deps, $sources, $extra, $correctionId, $why, $relation, &$ids) {
+        // What relies on the old fact will be moved to the new ones: a new fact cannot rest on it as well.
+        $above = array_merge([$oldId], \App\StatementFix::dependents($oldId));
+        Db::tx(function () use ($f, $oldId, $pid, $variants, $deps, $sources, $extra, $correctionId, $why, $relation, $above, &$ids) {
             $n = 0;
             foreach ($variants as $v) {
                 $n++;
@@ -896,6 +898,9 @@ final class FactController
                 $title = trim((string)($v['title'] ?? '')) ?: $f['title'];
                 if (count(array_filter($variants, fn($w) => (trim((string)($w['title'] ?? '')) ?: $f['title']) === $title)) > 1 && !$v['from_source']) $title = mb_substr($title . ' (variant ' . $n . ')', 0, 255);
                 $content = self::content(['statement_text' => $v['statement'], 'proof_text' => $v['proof']], $pid, null);
+                // The facts its corrected text cites too, as for every other fact: they were left out, and an error found in one of
+                // them never reached this fact.
+                $uses = array_values(array_diff(self::deps([], $pid, $content, null, $deps, []), $above));
                 $method = $v['from_source'] ? $f['method'] : 'deduced';
                 $srcs = $v['from_source'] ? $sources : [];
                 $prov = self::provenance($method, $content, $srcs, $v['model']) + Provenance::stamp($v['model'], $v['seconds'] ?? null);
@@ -905,8 +910,8 @@ final class FactController
                 $id = Db::insert('facts', ['project_id' => $pid, 'label' => self::label($pid, '', $f['kind'], $title, null), 'kind' => $f['kind'], 'title' => $title,
                     'origin' => $prov['origin'], 'proof_origin' => $prov['proof_origin'], 'labels_json' => $f['labels_json'], 'method' => $method, 'tool' => $f['tool'],
                     'ai_model' => $v['model'], 'topics_json' => $f['topics_json'], 'created_by' => $by ?? Auth::id(), 'created_at' => $now, 'updated_at' => $now]);
-                self::insertRevision($id, 1, $content, $deps, $prov, ($relation === 'variant' ? "A variant of {$f['label']}, asked by a member: " : "Supersedes {$f['label']}, whose statement was wrong: ") . mb_substr($why, 0, 1000), $extra, $srcs);
-                self::setDeps($id, $deps);
+                self::insertRevision($id, 1, $content, $uses, $prov, ($relation === 'variant' ? "A variant of {$f['label']}, asked by a member: " : "Supersedes {$f['label']}, whose statement was wrong: ") . mb_substr($why, 0, 1000), $extra, $srcs);
+                self::setDeps($id, $uses);
                 self::notifyMentions($pid, $id, $content);
                 Activity::touch($pid, 'fact', $id, 'created');
                 Db::insert('fact_supersessions', ['project_id' => $pid, 'old_fact_id' => $oldId, 'new_fact_id' => $id, 'correction_id' => $correctionId,
