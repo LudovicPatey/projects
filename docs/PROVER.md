@@ -194,7 +194,8 @@ platform's view of the run are the same:
 - the member accepts once, for each AI, that its agents run on the computer: Claude's read only their folder, Codex's run in the
   read-only sandbox, which can read the account's files.
 - On Windows, a Codex worker gets its problem in the prompt, since Codex's sandbox there could not read its folder.
-- Set the two models and their reasoning efforts on **Prove new facts** before starting. The main agent defaults to Claude Opus
+- Set the two models and their reasoning efforts on **Prove new facts**, under **Advanced**, before starting. Each model is chosen in a
+  list of the models of the run's AI; **Other model…** takes an exact name (client 1.26.45). The main agent defaults to Claude Opus
   or the strongest ChatGPT Sol the account offers. The sub-agents default to Claude Fable or the strongest Astra the account
   offers, starting with GPT-6.3 Astra. Both default to High effort. A ChatGPT sign-in needs Codex CLI 0.177.1 or later for GPT-6.3 Astra.
   The verifier still uses the **Independent review** setting, with Opus or Sol on Automatic.
@@ -212,6 +213,8 @@ platform's view of the run are the same:
   models of the main agent and the sub-agents are under **Advanced**. Suggested questions
   fill an editable draft. Enter sends it and Shift+Enter inserts a line break. The client shows the latest 24 messages.
   Formulas render locally using KaTeX and MathML. Copying a message preserves the original LaTeX and Markdown.
+- A client holding a task or a running round counts as online on the platform, whatever its last call: `AiTaskController::onlineSql`.
+  A search started with `oq.py prove run` has no task in the queue: its client shows as working from its running rounds, for up to 90 minutes each.
 - The CLI accepts `--lead-model`, `--lead-effort`, `--model` (sub-agents) and `--worker-effort` with the same defaults.
 - Codex asks before every call of an MCP tool, and `codex exec` can ask nobody, so the prover's server is declared with
   `default_tools_approval_mode="approve"`. Without it, on 8 December 2026, nine ChatGPT rounds ended in 30 seconds each, every call

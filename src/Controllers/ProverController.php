@@ -249,6 +249,7 @@ final class ProverController
         if (!in_array($engine, ['claude', 'codex'], true)) throw new HttpError(422, 'engine must be claude or codex.');
         $workerModel = Provenance::agentModel($r);
         $leadModel = $r->str('lead_model') !== '' ? Provenance::model($r->str('lead_model')) : $workerModel;
+        AiTaskController::seen(Auth::id(), $r->str('client_name'), $workerModel); // a search started from a terminal has no task that says its client is there
         $round = Db::tx(function () use ($c, $engine, $workerModel, $leadModel, $r) {
             $cid = (int)$c['id'];
             $now = Db::now();
@@ -284,6 +285,7 @@ final class ProverController
     public static function finish(Request $r): never
     {
         $x = self::round($r->int('id'), true);
+        AiTaskController::seen(Auth::id(), (string)$x['client_name'], $x['ai_model']);
         $failed = $r->input('error') !== null && trim((string)$r->input('error')) !== '';
         Db::update('prover_rounds', ['status' => $failed ? 'failed' : 'done', 'finished_at' => Db::now(), 'seconds' => max(0, min(86400, (int)$r->input('seconds'))),
             'summary_text' => mb_substr(trim($failed ? (string)$r->input('error') : $r->str('summary')), 0, 2000) ?: null], 'id = :id', ['id' => $x['id']]);

@@ -186,3 +186,23 @@ test('every kind of text box the client uses has the look of its fields', () => 
     assert.ok(base.includes(`input[type=${type}]`), `input type=${type} is styled like the other fields`);
   }
 });
+
+// The models of a proof search were suggestions of a text field. A browser filters them by the text in the field: with a model saved,
+// such as claude-opus-5-5, the list was empty (22 December 2026).
+test('the models of the main agent and the sub-agents are lists that offer every model, whatever is saved', () => {
+  const form = (saved, typed = {}) => {
+    const S = { danus: { engine: 'claude' }, models: { names: { 'claude-opus-5-5': 'Opus 5.5, this version only' }, prover: { defaults: { lead_model: 'opus', model: 'fable' }, choices: saved, efforts: ['low', 'high'] },
+      suggest: { claude: [{ id: 'auto', label: 'Automatic' }, { id: 'fable', label: 'Fable, newest (now 5.2)', short: 'Fable 5.2' }, { id: 'opus', label: 'Opus, newest (now 5.5)', short: 'Opus 5.5' }] } } };
+    const code = source.slice(source.indexOf('const proofDrafts={}'), source.indexOf('const runForm='));
+    return new Function('S', 'e', 'typed', `${source.match(/^const short=.*$/m)[0]}\n${grab('optsHtml')}\n${grab('proverTool')}\n${code}\nObject.assign(PO, typed);return proofModels();`)(S, (x) => String(x), typed);
+  };
+  const html = form({ lead_model: 'claude-opus-5-5', model: '' });
+  assert.doesNotMatch(html, /datalist|list=/);
+  const [lead, sub] = ['lead_model', 'model'].map((m) => html.match(new RegExp(`<select data-pm=${m} .*?</select>`))[0]);
+  for (const list of [lead, sub]) for (const id of ['', 'fable', 'opus', '__other']) assert.ok(list.includes(`<option value="${id}"`), id);
+  assert.match(lead, /value="claude-opus-5-5" selected>Opus 5.5, this version only</, 'the saved model stays chosen, and named');
+  assert.match(sub, /value="" selected>Default · Fable 5.2</);
+  assert.match(form({ model: 'opus' }), /<select data-pm=model .*?value="opus" selected>/);
+  const other = form({ lead_model: 'my-model' }, { claudelead_model: 1 });
+  assert.match(other, /value="__other" selected/); assert.match(other, /data-proof-setting=lead_model value="my-model"[^>]*required/);
+});

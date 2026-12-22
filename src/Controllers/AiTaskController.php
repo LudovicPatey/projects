@@ -37,6 +37,7 @@ final class AiTaskController
         Response::json(self::usage((int)Auth::id()));
     }
     private const ONLINE_SECONDS = 180;
+    private const ROUND_ONLINE_SECONDS = 90 * 60; // a proof-search round reports nothing while its AI thinks: longer than this, its client is gone
     private const ASSISTANT = 'ai-assistant';
     private const SOURCES = ['document', 'bib', 'conversation', 'question', 'strategy', 'fact'];
     private const MAX_CONVERSATION_MESSAGES = 1000;
@@ -182,10 +183,10 @@ final class AiTaskController
         foreach (Db::all('SELECT t.status, COUNT(*) AS n FROM ai_tasks t WHERE t.project_id = ? AND ' . self::visibleSql('t') . ' GROUP BY t.status', [$pid, $me]) as $c) {
             $counts[$c['status']] = (int)$c['n'];
         }
-        $since = gmdate('Y-m-d H:i:s', time() - self::ONLINE_SECONDS);
+        [$online, $since] = self::onlineSql('c');
         $clients = Db::all(
             'SELECT c.name, c.ai_model, c.last_seen_at, u.name AS user_name FROM ai_clients c JOIN users u ON u.id = c.user_id
-             JOIN project_members m ON m.user_id = c.user_id AND m.project_id = ? WHERE c.last_seen_at >= ? ORDER BY c.last_seen_at DESC', [$pid, $since]);
+             JOIN project_members m ON m.user_id = c.user_id AND m.project_id = ? WHERE ' . $online . ' ORDER BY c.last_seen_at DESC', [$pid, ...$since]);
         $suggestions = Db::all(
             "SELECT s.*, u.name AS ai_user_name, d.name AS decided_by_name FROM bib_suggestions s LEFT JOIN users u ON u.id = s.ai_user_id LEFT JOIN users d ON d.id = s.decided_by
              WHERE s.project_id = ? ORDER BY CASE s.status WHEN 'proposed' THEN 0 ELSE 1 END, s.id DESC LIMIT 100", [$pid]);
@@ -379,7 +380,7 @@ final class AiTaskController
     public static function computers(int $pid): array
     {
         $now = time();
-        $online = gmdate('Y-m-d H:i:s', $now - self::ONLINE_SECONDS);
+        [$online, $since] = self::onlineSql('c');
         $latest = self::latestVersion();
         $periods = ['d7' => gmdate('Y-m-d H:i:s', $now - 7 * 86400), 'd30' => gmdate('Y-m-d H:i:s', $now - 30 * 86400), 'all' => ''];
         $blank = fn() => ['done' => 0, 'failed' => 0, 'ms' => 0, 'proving_ms' => 0];
@@ -387,12 +388,12 @@ final class AiTaskController
         $list = [];
         $key = fn($uid, $name) => $uid . "\n" . $name;
         $nowSql = gmdate('Y-m-d H:i:s', $now);
-        foreach (Db::all('SELECT c.user_id, c.name, c.ai_model, c.version, c.last_seen_at, c.hold_reason, c.hold_until, u.name AS user_name FROM ai_clients c JOIN users u ON u.id = c.user_id
-                          JOIN project_members m ON m.user_id = c.user_id AND m.project_id = ?', [$pid]) as $c) {
+        foreach (Db::all('SELECT c.user_id, c.name, c.ai_model, c.version, c.last_seen_at, c.hold_reason, c.hold_until, u.name AS user_name, CASE WHEN ' . $online . ' THEN 1 ELSE 0 END AS online
+                          FROM ai_clients c JOIN users u ON u.id = c.user_id JOIN project_members m ON m.user_id = c.user_id AND m.project_id = ?', [...$since, $pid]) as $c) {
             // A hold whose time has passed is over: the client either works again or is offline.
             $hold = $c['hold_reason'] !== null && ($c['hold_until'] === null || $c['hold_until'] > $nowSql) ? ['reason' => $c['hold_reason'], 'until' => $c['hold_until']] : null;
             $list[$key($c['user_id'], $c['name'])] = ['user_id' => (int)$c['user_id'], 'user_name' => $c['user_name'], 'name' => $c['name'], 'ai_model' => $c['ai_model'],
-                'version' => $c['version'], 'last_seen_at' => $c['last_seen_at'], 'online' => $c['last_seen_at'] >= $online, 'member' => true, 'hold' => $hold];
+                'version' => $c['version'], 'last_seen_at' => $c['last_seen_at'], 'online' => (bool)$c['online'], 'member' => true, 'hold' => $hold];
         }
         $totals = array_map(fn() => $blank() + ['by_kind' => [], 'groups' => $group()], $periods);
         $rows = Db::all("SELECT t.claimed_by, t.client_name, t.status, t.kind, t.ai_generation_ms, t.finished_at, t.result_fact_count, u.name AS user_name FROM ai_tasks t JOIN users u ON u.id = t.claimed_by
@@ -428,6 +429,14 @@ final class AiTaskController
             $p = json_decode((string)$w['progress_json'], true);
             $waiting = is_array($p) && ($p['state'] ?? '') === 'waiting' ? ['reason' => mb_substr((string)($p['reason'] ?? ''), 0, 1000), 'until' => is_numeric($p['retry_at'] ?? null) ? gmdate('Y-m-d H:i:s', (int)$p['retry_at']) : null] : null;
             $list[$k]['working'] = ['id' => $hidden ? null : (int)$w['id'], 'kind' => $w['kind'], 'subject' => $hidden ? null : $w['subject'], 'private' => (bool)$hidden, 'started_at' => $w['started_at'], 'waiting' => $waiting];
+        }
+        // A proof search started from a terminal (`oq.py prove run`) has no task in the queue, only its rounds.
+        $rounds = Db::all("SELECT r.user_id, r.client_name, r.started_at, q.title AS subject FROM prover_rounds r JOIN prover_campaigns k ON k.id = r.campaign_id LEFT JOIN open_questions q ON q.id = k.question_id
+                           WHERE k.project_id = ? AND r.status = 'running' AND r.started_at >= ? ORDER BY r.id", [$pid, gmdate('Y-m-d H:i:s', $now - self::ROUND_ONLINE_SECONDS)]);
+        foreach ($rounds as $x) {
+            $k = $key($x['user_id'], self::clientKey((string)$x['client_name']));
+            if (!isset($list[$k]) || isset($list[$k]['working'])) continue;
+            $list[$k]['working'] = ['id' => null, 'kind' => 'derive', 'subject' => $x['subject'], 'private' => false, 'started_at' => $x['started_at'], 'waiting' => null];
         }
         $out = [];
         $seen = [];
@@ -511,8 +520,28 @@ final class AiTaskController
     /** The members of this project whose AI client is running now. */
     public static function onlineMembers(int $pid): array
     {
-        return array_map('intval', array_column(Db::all('SELECT DISTINCT c.user_id FROM ai_clients c JOIN project_members m ON m.user_id = c.user_id AND m.project_id = ? WHERE c.last_seen_at >= ?',
-            [$pid, gmdate('Y-m-d H:i:s', time() - self::ONLINE_SECONDS)]), 'user_id'));
+        [$online, $since] = self::onlineSql('c');
+        return array_map('intval', array_column(Db::all('SELECT DISTINCT c.user_id FROM ai_clients c JOIN project_members m ON m.user_id = c.user_id AND m.project_id = ? WHERE ' . $online, [$pid, ...$since]), 'user_id'));
+    }
+
+    /**
+     * Whether an AI client is online: it called in the last three minutes, or it holds a task, or it is in a round of a proof search.
+     * A client at work calls only every five minutes (a third of its lease), so with its last call alone it looked offline for two
+     * minutes out of five during every long task (22 December 2026). @return array{0: string, 1: list<string>} a condition and its values
+     */
+    private static function onlineSql(string $c): array
+    {
+        $at = fn(int $t) => gmdate('Y-m-d H:i:s', $t);
+        return ["($c.last_seen_at >= ?
+            OR EXISTS (SELECT 1 FROM ai_tasks w WHERE w.status = 'running' AND w.lease_until >= ? AND w.claimed_by = $c.user_id AND w.client_name = $c.name)
+            OR EXISTS (SELECT 1 FROM prover_rounds pr WHERE pr.status = 'running' AND pr.started_at >= ? AND pr.user_id = $c.user_id AND SUBSTR(pr.client_name, 1, 80) = $c.name))",
+            [$at(time() - self::ONLINE_SECONDS), $at(time()), $at(time() - self::ROUND_ONLINE_SECONDS)]];
+    }
+
+    /** A client's name as `ai_clients` keeps it. */
+    private static function clientKey(string $name): string
+    {
+        return mb_substr(trim($name), 0, 80);
     }
 
     public static function latestVersion(): ?string
@@ -542,8 +571,8 @@ final class AiTaskController
         $asks = Db::all("SELECT id, status FROM ai_tasks WHERE kind = 'ask' AND source_type = 'message' AND conversation_id = ? ORDER BY id", [$cid]);
         $statuses = array_column($asks, 'status');
         $last = $asks ? end($asks) : null;
-        $clients = (int)Db::value('SELECT COUNT(DISTINCT c.user_id) FROM ai_clients c JOIN conversation_participants p ON p.user_id = c.user_id AND p.conversation_id = ? WHERE c.last_seen_at >= ?',
-            [$cid, gmdate('Y-m-d H:i:s', time() - self::ONLINE_SECONDS)]);
+        [$online, $since] = self::onlineSql('c');
+        $clients = (int)Db::value('SELECT COUNT(DISTINCT c.user_id) FROM ai_clients c JOIN conversation_participants p ON p.user_id = c.user_id AND p.conversation_id = ? WHERE ' . $online, [$cid, ...$since]);
         return ['waiting' => count(array_keys($statuses, 'pending', true)), 'running' => count(array_keys($statuses, 'running', true)),
             'failed_task' => $last && $last['status'] === 'failed' ? (int)$last['id'] : null, 'clients' => $clients];
     }
@@ -1930,8 +1959,10 @@ final class AiTaskController
                  error_text = 'The AI client stopped responding.' WHERE status = 'running' AND lease_until < ? AND attempts >= ?", [$now, $now, $now, self::MAX_ATTEMPTS]);
     }
 
-    private static function seen(int $uid, string $name, ?string $model): void
+    public static function seen(int $uid, string $name, ?string $model): void
     {
+        $name = self::clientKey($name);
+        if ($name === '') return;
         $now = Db::now();
         $version = ClientProtocol::clientVersion();
         if (Db::value('SELECT 1 FROM ai_clients WHERE user_id = ? AND name = ?', [$uid, $name])) {

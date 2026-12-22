@@ -217,3 +217,35 @@ test('a client whose main AI is held, while its other AI keeps working, says whi
   const waiting = clientStatus({ online: true, working: { kind: 'derive', waiting: { reason, until: null } } }, now);
   assert.equal(waiting.label, 'On hold', 'a proof search that waits is on hold itself');
 });
+
+// A client calls every five minutes during a task and was online only for three minutes after a call: at work, it looked offline two
+// minutes out of five on the team's page and in conversations. A search started from a terminal was never shown (22 December 2026).
+test('a client at work is online however long ago it called, and a search started from a terminal shows too', async () => {
+  const sql = (q) => execFileSync('php', ['-r', `require 'src/bootstrap.php'; App\\Db::run(${JSON.stringify(q)});`], { cwd: app.dir, encoding: 'utf8' });
+  const quiet = () => sql("UPDATE ai_clients SET last_seen_at = '2026-01-01 00:00:00'");
+  const team = async () => (await app.call(ann, 'GET', `/api/projects/${pid}/dashboard`)).data.people[bob.id].ai_online;
+  const find = async (name) => (await computers()).clients.find((x) => x.name === name);
+  await queue();
+  const t = await claim(bobKey, 'Bob server');
+  quiet();
+  assert.equal((await find('Bob server')).online, true, 'online during its task'); assert.equal(await team(), true);
+  assert.equal((await app.call(ann, 'GET', `/api/projects/${pid}/ai`)).data.clients.length, 1, 'only the client at work');
+  sql(`UPDATE ai_tasks SET lease_until = '2026-01-01 00:00:00' WHERE id = ${t.id}`);
+  assert.equal((await find('Bob server')).online, false, 'its lease is over: it is gone'); assert.equal(await team(), false);
+  sql(`UPDATE ai_tasks SET lease_until = '2099-01-01 00:00:00' WHERE id = ${t.id}`);
+  await complete(bobKey, t, 1);
+  quiet();
+  assert.equal(await team(), false, 'nothing to do and silent: offline');
+
+  const qid = (await app.call(ann, 'POST', `/api/projects/${pid}/questions`, { title: 'Is it true?' })).data.id;
+  const c = await asClient(bobKey, `/api/projects/${pid}/prover/campaigns`, { question_id: qid });
+  const round = (await asClient(bobKey, `/api/prover/campaigns/${c.id}/rounds`, { engine: 'claude', ai_model: 'claude-opus-5-5', client_name: 'Bob terminal (prover)' })).round;
+  quiet();
+  const p = await find('Bob terminal (prover)');
+  assert.equal(p.online, true); assert.equal(p.working.kind, 'derive'); assert.equal(p.working.id, null); assert.ok(p.working.started_at); assert.equal(await team(), true);
+  sql(`UPDATE prover_rounds SET started_at = '2026-01-01 00:00:00' WHERE id = ${round.id}`);
+  assert.equal(await team(), false, 'a round left open by a client that died does not count for ever');
+  await asClient(bobKey, `/api/prover/rounds/${round.id}/finish`, { seconds: 1, summary: 'ok' });
+  quiet();
+  assert.equal(await team(), false);
+});

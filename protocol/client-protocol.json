@@ -1,7 +1,7 @@
 {
  "min_version": "1.0.0",
- "client_version": "1.26.44",
- "fingerprint": "1d8127fa495ec48c61fa2d2195b5f789ff566553240d795da40a83d05f865d2f",
+ "client_version": "1.26.45",
+ "fingerprint": "52e4d4135156a9a74dcdac4d92973a86dfa5554a6e321585cc9e11ddc43feb7b",
  "routes": [
   "GET /api/ai/procedures AiTaskController::procedures",
   "GET /api/audit/traces AuditController::traces",
@@ -97,6 +97,7 @@
   "AiTaskController::MAX_REQUESTS_PER_DAY": "37b7d8b2e42a5393245597c493b005099506184ecfa399ca94fce6a8f50f8a6b",
   "AiTaskController::ONLINE_SECONDS": "e367bd146a3e2898917b22ed50f182406d81dde0a03ec39ae1eea71c13c3eae9",
   "AiTaskController::PRIORITY": "6a11304c54e678dffa32dc2ba1a43cdc3a6b1f1524b940de9236312d017d11ac",
+  "AiTaskController::ROUND_ONLINE_SECONDS": "ea97bcb0e177f2771597963da2d989b23ee4750851bd38eac4107e2735a97942",
   "AiTaskController::SOURCES": "d9ca0814d5f4f4866612ba30b48fe37f3177c3d02f919305c9859556710287ac",
   "AiTaskController::TRACE_DAYS": "fb843952654f84322bc4dc80627c3dc9ca875b90982f9f013c0ecdaaffc24c42",
   "AiTaskController::TRACE_MAX_ROWS": "9b22c8faf1b36310ca46b75226aca2188fb9ff5ec8c1a1b323a3cf420c656d6e",
@@ -113,6 +114,7 @@
   "AiTaskController::claim": "909e85cbe7a105bf4318042d6220f83d5108cae54c356f9f105dc055cbbebe95",
   "AiTaskController::cleanSuggestion": "a5976b1eb2199a33b66bc77edf7a3bf524a27d64ccdb5a8c7ad54e0e68fea0d5",
   "AiTaskController::clientInfo": "a5f52976a4ae10b40a8683d06f636668a21838ada14fb51010d88287d7537150",
+  "AiTaskController::clientKey": "ae51270e9c9b8c55391bf4d8d63315037936774088b6183c0987cc4c3166fc03",
   "AiTaskController::clientLabel": "1f003298255d039d713fa9e059a072e2709c6ecc2974acf7c4b4efb583777c06",
   "AiTaskController::clientProjects": "23d3cccd041ebffaddf7a6665282686f5398c6858e5757ba7fc13313c27ff5a8",
   "AiTaskController::clientState": "5e9cdd4bf1caf938a29b3da389be55eb4c41e39e33b7ac16cd479cb950d3c094",
@@ -121,7 +123,7 @@
   "AiTaskController::commentsHash": "630765097ec5fae62ebec20279c59a6df062d1aba2f7192890142dc62a439cb7",
   "AiTaskController::complete": "fa0f1d91b8e7d37cc0dadffe32cbcd7fc43bb2d348f8b0820c33d7ca7a208d7f",
   "AiTaskController::computeSummaries": "0ff973cd40faef524ee9204fd3cb986a904e2cc3932c318854e92d26477038cb",
-  "AiTaskController::computers": "1d1667209dbadf9cf8483badb1988b333a7ace1980707d9efa1864b448395872",
+  "AiTaskController::computers": "80801f4e65cd43c35f7edd7c2b3b6afe9377d8d6cd703befbaf3815bb4b8c9cf",
   "AiTaskController::constructionsUsed": "6031a5d5d7c3dc8cee1abfa394a2cf05b800ec5024d4299aa5a48fb5c393ff9e",
   "AiTaskController::context": "1139200b1b8e1aa88e7e9b75a1360958bb3d812692f2a7c7a63917ba2aacd1d0",
   "AiTaskController::conversationBlocked": "f32758b0c318c285be52be714f866a1368c141c814a73ed17274f29767916a6e",
@@ -151,8 +153,9 @@
   "AiTaskController::leased": "bb3bf63d97bd439793ee831be211ea2d68af7ebfacdfba1541e81214c04057d1",
   "AiTaskController::listSql": "6b0e24e4c5b2242aa146df678f7460ac2495279d97db5ac925eb3afadbb51dac",
   "AiTaskController::mayReview": "d3b38a4dc9cfa153838b04bfa863a419cef23ce855beeb9b609591db11df5ac9",
+  "AiTaskController::onlineSql": "ffed27f2c89eac23e22189c539d90270e5e40df54b6565eb197bf3d16d4d5946",
   "AiTaskController::outsideMembers": "cc3591b7eb0175626f375a7097c103fdf6fa0cb20bb44321823ef2b5f5ff8761",
-  "AiTaskController::overview": "80f38ca8d64cc00c5c69b4ab4bd91a6d6b98c87f1c1f288e36c7d5ab40fc84be",
+  "AiTaskController::overview": "0858e2853cdcd7fef864ff8e2486a10216232a3f3a5bc04556d36d0a3d0b1c8b",
   "AiTaskController::owned": "eaeaafdd80af0b378ab3fc612d2d975429ff06c90c16db12adaa4fa2f9790d56",
   "AiTaskController::pinRewrite": "b7b396c0a78cd551ed0707e6708900eb4f2173feb05b9755d92ca8e86e080f5a",
   "AiTaskController::postReply": "7e1ded5477bb253e16b5fd57e452eca0a998f6546e0379a857b4e42fa034a347",
@@ -173,7 +176,7 @@
   "AiTaskController::resultLink": "581196303278b655d044c568328f198c2cc6d394574e5214236ea7812fe76fff",
   "AiTaskController::row": "ed4d809d5008e7f0d0f76d1933d46d9a7a41999793f95921de6f11765e236540",
   "AiTaskController::sameHold": "9f544f74c7f0c376786e9c3e773ca845f5af42c768d52fb9a3decd71111dbe3f",
-  "AiTaskController::seen": "a8300ebfba9e5e25ed35b5c32826ae22a2cf28acffd3edbec1d2c6b128f794a7",
+  "AiTaskController::seen": "dad8239f66520a55a441aa83ae76b29581751877b202c1818ffe805c94b1f8bf",
   "AiTaskController::snapshot": "1e79440fa9059bf579ded91e063fb38c358c62f7da0722801466fc66f5c86031",
   "AiTaskController::snapshotHash": "bca63bc905a4aba46bcc6fe45beb19c6db66d8f0d5b34d6e0d5b0727d9094260",
   "AiTaskController::sourceCheckDocument": "f5be413ba0c1d83580cf47650b8e0edd121c0cbcd987c9e85abfeb856833cd18",
@@ -602,10 +605,10 @@
   "ProverController::chatRun": "5c6bfce52f931befd5c0f981309a3d5cbd0fd9e20105632f4fe08ff6e4b5b4a2",
   "ProverController::chatState": "e54288e39943c13e9a5f27783fe9844bf1c195303211a32ca0bce325a9ca5763",
   "ProverController::checkpoint": "196c86794fe74a2a1ca44ba2ae18d0457c1c3464f05ef102f76ae438acc37921",
-  "ProverController::claim": "ee2b67c2cd806228c700884f9b7b364a15d6f1b533ea387d34c799f049948622",
+  "ProverController::claim": "9da66ca816258eb8a08ceefc6a8d1d94621557255ecd50a1ba81c8340674c1b4",
   "ProverController::consulted": "7b38e38b94bc87b19b90aac04823e23dd905565ad2c616cd095c05330c4973e3",
   "ProverController::consultedList": "1a3e1bea88d2d4de1d84874dfb1a575a4ffcfa3ca59af4fbd4a897c8b6edaa6f",
-  "ProverController::finish": "e47452a57725a071ce81e31fb644615a7d409c488a8f6ddffe4307d8d7cf86ba",
+  "ProverController::finish": "2e766573f93d225c2d54ffdff9522b615534e297e4bb633b356934be53e7acbe",
   "ProverController::guidance": "f87f9e79e943b9910579c549ccaea3dc5074c6b75aff46e5851519dcd4bd3cbe",
   "ProverController::instructions": "fdf95edc6147e7fb6a27e7aa56def07dff54ace1b17438f84acb4ad98facbe44",
   "ProverController::ints": "c95cedb8f2c6cce2480c4cddcfd15cf49165dc0e7871f35e4b47949d398c57b5",
@@ -3397,6 +3400,23 @@
    "note": "A lead round ended without an answer no longer counts as the latest plan, so the next claim is a lead round; requests and answers are unchanged",
    "changed": [
     "ProverController::finish"
+   ]
+  },
+  {
+   "date": "2026-12-22",
+   "decision": "compatible",
+   "client_version": "1.26.45",
+   "min_version": "1.0.0",
+   "note": "Only what the pages show changed: a client holding a task or a running proof-search round counts as online. Released clients call the same endpoints with the same answers.",
+   "changed": [
+    "AiTaskController::computers",
+    "AiTaskController::overview",
+    "AiTaskController::seen",
+    "ProverController::claim",
+    "ProverController::finish",
+    "+AiTaskController::ROUND_ONLINE_SECONDS",
+    "+AiTaskController::clientKey",
+    "+AiTaskController::onlineSql"
    ]
   }
  ]
