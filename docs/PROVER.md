@@ -113,7 +113,9 @@ and fact graph and redesigns the main agent. Its first improvements are adapted 
    read a fact it missed.
 8. Limits, working hours, paused projects and the run's own stops apply between rounds; a session has its own time limit. An expired
    login pauses the run, even with `on_limit: stop`, until its user signs in again: the round it cut is closed as `Stopped by an expired
-   login`, and `renew_signin_holds` looks at the tool's own login status every 15 seconds or more, without calling a model.
+   login`, and `renew_signin_holds` looks at the tool's own login status every 15 seconds or more, without calling a model. Unless Claude's billing
+   allows the API, its processes get an empty `ANTHROPIC_CONFIG_DIR` (`no_paid_profile`), so that Claude Code cannot go on with a paid
+   Console profile of the computer once the subscription login has expired.
 9. A session that ends without one call to its tools read no fact, kept no note and submitted nothing. From client 1.26.42 it is
    started once more in the same round, told that its first action must be a tool call; before, the round failed at once (three
    of ChatGPT's rounds on 18 and 19 December 2026). If the second session calls none either, or the time ends without a call, the

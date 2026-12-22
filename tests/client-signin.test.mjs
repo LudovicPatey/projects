@@ -203,3 +203,42 @@ test('the page puts the sign-in where the wait is said, and the platform says wh
   assert.equal(clientStatus({ hold: { reason: EXPIRED, until: null } }).label, 'Signed out');
   assert.equal(clientStatus({ hold: { reason: `${EXPIRED} Meanwhile ChatGPT keeps doing the independent reviews and checks.`, until: null } }).label, 'Partly on hold');
 });
+
+// Regression (live, 22 December 2026): the claude.ai login had expired, and Claude Code went on with the Claude Console profile saved in
+// ~/.config/anthropic. A proof search set to "My subscription only" spent paid credit until none was left, and the status said "signed in".
+test('subscription-only work never goes on with a paid Console profile of the computer', () => {
+  const home = fs.mkdtempSync(path.join(tmp, 'console-')); const b = path.join(home, 'bin');
+  fs.mkdirSync(b); fs.mkdirSync(path.join(home, '.config/anthropic/configs'), { recursive: true }); fs.writeFileSync(path.join(home, '.config/anthropic/configs/default.json'), '{}');
+  // Claude Code with an expired claude.ai login: it uses a Console profile when it finds one.
+  fs.writeFileSync(path.join(b, 'claude'), `#!/usr/bin/env python3
+import json, os, sys
+conf = os.environ.get("ANTHROPIC_CONFIG_DIR") or os.path.join(os.environ["HOME"], ".config/anthropic")
+paid = os.path.exists(os.path.join(conf, "configs", "default.json")) or bool(os.environ.get("ANTHROPIC_PROFILE")) or bool(os.environ.get("ANTHROPIC_API_KEY"))
+if sys.argv[1:3] == ["auth", "status"]:
+    print(json.dumps({"loggedIn": paid, "authMethod": "oauth_token" if paid else "none"})); sys.exit(0 if paid else 1)
+sys.stdin.read()
+if not paid:
+    print(json.dumps({"is_error": True, "result": "Failed to authenticate: this login reached its time limit and cannot be renewed. Run claude auth login to sign in again"})); sys.exit(1)
+open(os.path.join(os.environ["HOME"], "charged"), "a").write("x")
+print(json.dumps({"is_error": False, "result": "", "structured_output": {"ok": "ok"}, "modelUsage": {"claude-opus-5-5": {"inputTokens": 1, "outputTokens": 1}}}))
+`, { mode: 0o755 });
+  const r = spawnSync(process.env.PYTHON || 'python3', ['-c', `${LOAD}
+import tempfile
+def call():
+    try: oq.run_ai_once("claude", "x", oq.strict({"ok": {"type": "string"}}), pathlib.Path(tempfile.mkdtemp()), "claude-opus-5-5", False, 30); return "ran"
+    except oq.LimitReached as e: return str(e)
+out = {"signed_in": oq.tool_signed_in("claude"), "call": call(), "charged": os.path.exists(os.path.join(os.environ["HOME"], "charged"))}
+oq.save_claude_api_key("sk-ant-api03-" + "x" * 90); oq.save_limits({**oq.load_limits(), "ai_billing": {"claude": "api"}})
+out["chosen"] = call()  # paid use that its user chose still works
+print(json.dumps(out))`, CLIENT], { encoding: 'utf8', timeout: 60000, env: { ...env(), HOME: home, OQ_CONFIG_DIR: path.join(home, 'c'), PATH: `${b}:${bin}:/usr/bin:/bin`, ANTHROPIC_PROFILE: 'default' } });
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(JSON.parse(r.stdout.trim().split('\n').pop()), { signed_in: false, call: EXPIRED, charged: false, chosen: 'ran' });
+});
+
+test('a paid login found while a proof search runs stops its next round', () => {
+  const r = python(`
+oq.claude_api_now = lambda *a: False; oq.tool_signed_in = lambda t: True
+oq.billing_problem = lambda tool, limits: "Claude is signed in with a paid API method." if tool == "claude" else None
+print(json.dumps(oq.danus_block({"engine": "claude", "project_id": 1, "model": "claude-opus-5-5"})[0]))`);
+  assert.match(r, /paid API method/);
+});

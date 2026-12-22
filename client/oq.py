@@ -58,7 +58,7 @@ import webbrowser
 import zipfile
 import zlib
 
-VERSION = "1.26.47"
+VERSION = "1.26.48"
 # The oldest desktop app this engine runs in. Raise it, with the app's version, only when the app itself must change (main.js,
 # engine.js, or a module the packaged build lacks): its users then get the full installer instead of an engine update.
 MIN_SHELL_VERSION = "1.26.0"
@@ -1470,7 +1470,8 @@ def process_lean(api, task, opts, workdir):
 
 
 PAID_ENV = {
-    "claude": ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"),
+    "claude": ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY",
+               "ANTHROPIC_PROFILE", "ANTHROPIC_FEDERATION_RULE_ID", "ANTHROPIC_IDENTITY_TOKEN", "ANTHROPIC_IDENTITY_TOKEN_FILE"),
     "codex": ("OPENAI_API_KEY", "CODEX_API_KEY", "OPENAI_BASE_URL"),
 }
 
@@ -1730,6 +1731,15 @@ def claude_api_public(limits):
             "active": claude_api_now(limits), "held_until": spend["held_until"] or None, "held_reason": spend["held_reason"]}
 
 
+def no_paid_profile():
+    """An empty folder given to Claude Code as its Console profiles. On 22 December 2026 a member's claude.ai login had expired, and
+    Claude Code went on with the Claude Console profile saved in ~/.config/anthropic: rounds of a proof search set to "My subscription
+    only" used paid credit, until none was left, and `claude auth status` still said "signed in"."""
+    path = data_dir() / "no-console-profile"
+    path.mkdir(parents=True, exist_ok=True)
+    return str(path)
+
+
 def safe_env(tool=None, api=None):
     """No child inherits platform credentials, or a paid API key unless its user chose API billing. For Claude, `api` says whether
     this call goes through the API (claude_api_now() when not given): it then gets the key saved on the Accounts page, if any."""
@@ -1745,6 +1755,8 @@ def safe_env(tool=None, api=None):
                 env.pop(name, None)
     if tool == "claude" and api and read_claude_api_key():
         env["ANTHROPIC_API_KEY"] = read_claude_api_key()
+    if tool == "claude" and not api:
+        env["ANTHROPIC_CONFIG_DIR"] = no_paid_profile()
     if getattr(sys, "frozen", False):  # the packaged engine must not leak its own libraries to other programs
         for name in ("LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH"):
             original = env.pop(name + "_ORIG", None)
@@ -4132,6 +4144,9 @@ def danus_block(run):
     if project_key(load_config().get("url") or "", run["project_id"]) in read_paused():
         return "This project is paused on this computer.", None, False
     if claude:
+        problem = billing_problem("claude", limits)  # a paid login found while the search runs stops its next round
+        if problem:
+            return problem, now + 300, False
         h = model_hold("claude", run.get("model"))
         return (h["reason"], float(h["until"]), False) if h else None
     if not windows:
@@ -5610,7 +5625,7 @@ def tool_install_cmd(name, nt=None):
         return ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command",
                 "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $ProgressPreference = 'SilentlyContinue'; " + TOOL_INSTALL[name]["nt"]]
     return ["bash", "-c", TOOL_INSTALL[name]["posix"]]
-TOOL_LOGIN = {"claude": ["claude", "auth", "login"], "codex": ["codex", "login"]}
+TOOL_LOGIN = {"claude": ["claude", "auth", "login", "--claudeai"], "codex": ["codex", "login"]}
 
 
 def tool_signed_in(name):
