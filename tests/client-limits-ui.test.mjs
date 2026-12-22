@@ -48,6 +48,7 @@ const loadClient = async (prefs, code) => {
   fs.writeFileSync(path.join(home, 'prefs.json'), JSON.stringify(prefs));
   const r = spawnSync('python3', ['-c', `import importlib.util, json, sys
 spec = importlib.util.spec_from_file_location("oq", "client/oq.py"); oq = importlib.util.module_from_spec(spec); spec.loader.exec_module(oq)
+oq.claude_code_version = lambda: ()  # whichever Claude Code this computer has
 oq.codex_models = lambda wait=False: [{"id": "gpt-6.2-astra", "label": "GPT-6.2-Astra", "default": True}, {"id": "gpt-6.1-sol", "label": "GPT-6.1-Sol", "default": False}]
 ${code}`], { encoding: 'utf8', env: { ...process.env, OQ_CONFIG_DIR: home, HOME: home } });
   fs.rmSync(home, { recursive: true, force: true });
@@ -60,15 +61,15 @@ test('Claude models name the version each alias runs now, and an older fixed ver
   const prefs = { model_aliases: { fable: { id: 'claude-fable-5-3', at: old } }, models: { claude: { consolidate: 'claude-opus-5', review: 'claude-fable-5-3' } } };
   const m = await loadClient(prefs, 'print(json.dumps(oq.models_public()))');
   const list = m.suggest.claude;
-  assert.deepEqual(list.map((x) => [x.id, x.label]), [['auto', 'Automatic'], ['fable', 'Fable, newest (now 5.3)'], ['opus', 'Opus, newest (now 5.5)'],
-    ['sonnet', 'Sonnet, newest (now 5.5)'], ['haiku', 'Haiku, newest (now 5.5)']], 'no fixed version is offered');
-  assert.deepEqual(m.names, { 'claude-opus-5': 'Opus 5, an older version (newest: 5.5)', 'claude-fable-5-3': 'Fable 5.3, this version only' });
+  assert.deepEqual(list.map((x) => [x.id, x.label]), [['auto', 'Automatic'], ['fable', 'Fable, newest (now 5.3)'], ['opus', 'Opus, newest (now 5.6)'],
+    ['sonnet', 'Sonnet, newest (now 5.6)'], ['haiku', 'Haiku, newest (now 5.5)']], 'no fixed version is offered');
+  assert.deepEqual(m.names, { 'claude-opus-5': 'Opus 5, an older version (newest: 5.6)', 'claude-fable-5-3': 'Fable 5.3, this version only' });
   const S = { models: { ...m, auto: { claude: { review: 'opus' }, codex: {} }, codex_auto: null } };
-  assert.equal(labels(S)('claude', 'review'), 'Automatic · Opus 5.5');
+  assert.equal(labels(S)('claude', 'review'), 'Automatic · Opus 5.6');
   const pick = new Function('S', 'MO', 'e', `${grab('toolName')}\n${grab('short')}\n${grab('autoLabel')}\n${grab('optsHtml')}\n${grab('pickModel')}\nreturn pickModel;`)(S, {}, (x) => String(x));
   const html = pick('consolidate', 'claude-opus-5', list, 'claude', false);
-  assert.match(html, /<option value="claude-opus-5" selected>Opus 5, an older version \(newest: 5\.5\)<\/option><option value="__other" >Other model…<\/option><\/select>$/);
-  assert.match(html, /<option value="opus" >Opus, newest \(now 5\.5\)<\/option>/);
+  assert.match(html, /<option value="claude-opus-5" selected>Opus 5, an older version \(newest: 5\.6\)<\/option><option value="__other" >Other model…<\/option><\/select>$/);
+  assert.match(html, /<option value="opus" >Opus, newest \(now 5\.6\)<\/option>/);
 });
 
 test('Work offers its own AI’s models and leaves prover models to the proof search form', () => {

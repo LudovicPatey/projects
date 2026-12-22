@@ -310,7 +310,7 @@ export const MembersView = {
       <form v-if="isOwner" class="person new-agent" @submit.prevent="createAgent">
         <h3><icon name="plus" :size="15"/> New AI agent</h3>
         <input v-model="agentForm.name" placeholder="Name, e.g. Prover" aria-label="Agent name" required>
-        <input v-model="agentForm.ai_model" placeholder="AI model, e.g. claude-opus-5-5" aria-label="AI model" required>
+        <input v-model="agentForm.ai_model" placeholder="AI model, e.g. claude-opus-5-6" aria-label="AI model" required>
         <button class="btn primary" :disabled="busy">Create agent</button>
       </form>
       <div v-if="!agents.length && !isOwner" class="d-empty">No AI agent in this project yet.</div>

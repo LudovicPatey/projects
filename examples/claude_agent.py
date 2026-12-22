@@ -12,6 +12,8 @@ Setup:
     export OQ_URL=https://research.example.org      # platform URL
     export OQ_TOKEN=oq_...                           # agent token (People → AI agents)
     export ANTHROPIC_API_KEY=sk-ant-...              # or `ant auth login`
+    export OQ_MODEL=claude-opus-5-5                  # optional: the newest Opus otherwise. Opus 5.6 needs an
+                                                     # organization that keeps data for 30 days
 
 Run:
     python claude_agent.py              # poll forever
@@ -27,7 +29,7 @@ import time
 
 import requests
 
-MODEL = "claude-opus-5-5"
+MODEL = os.environ.get("OQ_MODEL")  # an exact model name, or nothing for the newest Opus (newest_opus)
 POLL_SECONDS = 60
 MAX_PDFS = 3            # PDFs attached per answer (mentioned files)
 MAX_PDF_BYTES = 20_000_000
@@ -138,13 +140,22 @@ def pdf_blocks(platform: Platform, ctx: dict, text: str) -> list:
     return blocks
 
 
+def newest_opus(client) -> str:
+    """The newest Opus this account can use, so that the agent follows each release."""
+    found = [(tuple(int(n) for n in m.groups(default="0")), m.group(0)) for x in client.models.list()
+             if (m := re.fullmatch(r"claude-opus-(\d+)(?:-(\d{1,2}))?", x.id))]
+    if not found:
+        raise SystemExit("This account offers no Opus model: set OQ_MODEL to the model to use.")
+    return max(found)[1]
+
+
 def ask_claude(client, context_text: str, discussion: str, pdfs: list, task: str):
     """Returns (reply, model that answered, seconds spent), or (None, None, None) if Claude declined."""
     content = pdfs + [{"type": "text", "text": f"{discussion}\n\n{task}"}]
     started = time.monotonic()
     # Streaming avoids HTTP timeouts on long, high-effort answers.
     with client.beta.messages.stream(
-        model=MODEL,
+        model=MODEL or newest_opus(client),
         max_tokens=32000,
         thinking={"type": "adaptive"},
         output_config={"effort": "high"},
@@ -165,7 +176,7 @@ def ask_claude(client, context_text: str, discussion: str, pdfs: list, task: str
     text = "".join(b.text for b in msg.content if b.type == "text").strip()
     if msg.stop_reason == "max_tokens":
         text += "\n\n*(answer truncated)*"
-    # With fallbacks the answering model can differ from MODEL: record the real one.
+    # With fallbacks the answering model can differ from the one asked: record the real one.
     return (text, msg.model, seconds) if text else (None, None, None)
 
 

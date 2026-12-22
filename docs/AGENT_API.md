@@ -374,6 +374,7 @@ pip install anthropic requests
 export OQ_URL=https://research.example.org OQ_TOKEN=oq_… ANTHROPIC_API_KEY=sk-ant-…
 python examples/claude_agent.py --dry-run   # show what it would do, no API calls
 python examples/claude_agent.py             # run (polls every minute)
+# It uses the newest Opus of the account; OQ_MODEL=claude-opus-5-5 sets another model (Opus 5.6 needs 30-day data retention).
 ```
 
 You can run it anywhere, for example on your laptop or a small server with cron and `--once`. OVH shared hosting does not run

@@ -29,7 +29,7 @@ const UploadForm = {
         </div>
       </div>
       <label class="field" v-if="origin === 'ai'"><span>AI system / model <small class="muted">(required)</small></span>
-        <input v-model="aiModel" required placeholder="e.g. Claude Opus 5.5, AlphaProof…"></label>
+        <input v-model="aiModel" required placeholder="e.g. Claude Opus 5.6, AlphaProof…"></label>
       <label class="field" v-if="origin === 'ai'"><span>Generation time in seconds <small class="muted">(optional, only if measured)</small></span>
         <input v-model="genSeconds" type="number" min="0" step="any"></label>
       <label class="field"><span>Description <small class="muted">(optional)</small></span>

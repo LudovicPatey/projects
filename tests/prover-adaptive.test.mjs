@@ -131,7 +131,7 @@ for provider, saved in (("claude", {"model": "${STRONG}", "worker_effort": "max"
     oq.save_prefs(prover_models={provider: saved})
     out.append(oq.saved_prover_models(provider))
 print(json.dumps(out))`);
-  assert.deepEqual(r, [{ model: '', worker_effort: 'max' }, { model: '' }, { model: '' }, { model: 'sonnet' }, { model: STRONG }, {}]);
+  assert.deepEqual(r, [{ model: '', worker_effort: 'max' }, { model: '' }, { model: '' }, { model: 'sonnet' }, { model: 'fable' }, {}], 'a fixed version saved for one search follows its family in the next ones');
 });
 
 test('the stronger model is asked for only while it can be used, and comes back after its limit', () => {

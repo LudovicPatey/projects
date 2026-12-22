@@ -203,8 +203,9 @@ platform's view of the run are the same:
   read-only sandbox, which can read the account's files.
 - On Windows, a Codex worker gets its problem in the prompt, since Codex's sandbox there could not read its folder.
 - Set the two models and their reasoning efforts on **Prove new facts**, under **Advanced**, before starting. Each model is chosen in a
-  list of the models of the run's AI; **Other model…** takes an exact name (client 1.26.45). The main agent defaults to Claude Opus
-  or the strongest ChatGPT Sol the account offers. The sub-agents are adaptive by default (below). Both default to High effort. A ChatGPT sign-in needs Codex CLI 0.177.1 or later for GPT-6.3 Astra.
+  list of the models of the run's AI; **Other model…** takes an exact name (client 1.26.45), for that search only: the next form starts
+  from its family, so that no default is a fixed version (client 1.26.49). The main agent defaults to Claude Opus
+  or ChatGPT Sol, at the newest version the account offers. The sub-agents are adaptive by default (below). Both default to High effort. A ChatGPT sign-in needs Codex CLI 0.177.1 or later for GPT-6.3 Astra.
   The verifier still uses the **Independent review** setting, with Opus or Sol on Automatic.
 - **Adaptive sub-agents** (client 1.26.47, the default). Their usual model is Opus (or Sol); the stronger one, Fable (or the strongest
   Astra the account offers), takes a round only when the search shows that its lane is hard. The client sends both when it claims a round

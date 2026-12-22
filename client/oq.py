@@ -58,7 +58,7 @@ import webbrowser
 import zipfile
 import zlib
 
-VERSION = "1.26.48"
+VERSION = "1.26.49"
 # The oldest desktop app this engine runs in. Raise it, with the app's version, only when the app itself must change (main.js,
 # engine.js, or a module the packaged build lacks): its users then get the full installer instead of an engine update.
 MIN_SHELL_VERSION = "1.26.0"
@@ -619,7 +619,8 @@ def codex_default_model():
 
 # ----- which model does which work -----
 
-# Aliases follow each new Claude release. Codex uses the model configured in the user's Codex.
+# No default is a fixed version (asked on 22 December 2026): each names a family, and runs its newest version. Claude Code resolves its
+# own aliases; the client resolves ChatGPT's families (Sol, Astra, Terra, Luna) among the models the account offers (codex_newest).
 # Extraction and references on Opus (asked on 11 December 2026): they decide what enters the project's facts and bibliography.
 MODEL_AUTO = {"claude": {"extract": "opus", "ask": "sonnet", "bib": "opus", "derive": "opus", "review": "opus", "lean": "opus", "notation": "opus", "consolidate": "opus"}, "codex": {}}
 MODEL_ALIASES = ("fable", "opus", "sonnet", "haiku")
@@ -629,12 +630,65 @@ ALIAS_MEMORY_SECONDS = 86400
 
 TIER_MODEL = {"claude": {"strong": "opus", "fast": "sonnet"}, "codex": {}}
 
-# The versions of each Claude family, newest first, each accepted by Claude Code on 10 December 2026. The Work page offers each family by
+# The versions of each Claude family, newest first (Opus 5.6 and Sonnet 5.6 added on 22 December 2026). The Work page offers each family by
 # its alias, named with the version it runs now: it showed only "Fable", "Opus"..., so a member could not tell which version ran (asked
 # on 10 December 2026). A fixed version is not offered, since it would stay behind when a newer one comes out (asked the same day); one
 # chosen earlier, or typed under "Other model", is named and marked when a newer version exists.
-CLAUDE_VERSIONS = {"fable": ("claude-fable-5-2", "claude-fable-5-1", "claude-fable-5"), "opus": ("claude-opus-5-5", "claude-opus-5", "claude-opus-4-8"),
-                   "sonnet": ("claude-sonnet-5-5", "claude-sonnet-5"), "haiku": ("claude-haiku-5-5",)}
+CLAUDE_VERSIONS = {"fable": ("claude-fable-5-2", "claude-fable-5-1", "claude-fable-5"), "opus": ("claude-opus-5-6", "claude-opus-5-5", "claude-opus-5", "claude-opus-4-8"),
+                   "sonnet": ("claude-sonnet-5-6", "claude-sonnet-5-5", "claude-sonnet-5"), "haiku": ("claude-haiku-5-5",)}
+# The first Claude Code whose alias runs a version. An older one goes on with the version before, without a word (22 December 2026:
+# 2.1.330 still ran Opus 5.5 for "opus"), so the client says which version runs and offers the update.
+CLAUDE_CODE_SINCE = {"claude-opus-5-6": (2, 1, 354), "claude-sonnet-5-6": (2, 1, 354)}
+CLAUDE_CODE_SEEN = {}
+
+
+def claude_code_version():
+    """The version of the installed Claude Code, such as (2, 1, 354), or () when it is absent or does not say. Asked once per program."""
+    path = shutil.which("claude")
+    if not path:
+        return ()
+    try:
+        real = os.path.realpath(path)
+        st = os.stat(real)
+        mark = (real, st.st_mtime, st.st_size)
+        if mark not in CLAUDE_CODE_SEEN:
+            out = subprocess.run([path, "--version"], stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=15, env=safe_env("claude")).stdout
+            m = re.match(r"\s*(\d+)\.(\d+)\.(\d+)\b", out or "")
+            CLAUDE_CODE_SEEN[mark] = tuple(int(x) for x in m.groups()) if m else ()
+        return CLAUDE_CODE_SEEN[mark]
+    except (OSError, subprocess.SubprocessError):
+        return ()
+
+
+def dotted(version):
+    return ".".join(str(x) for x in version)
+
+
+def claude_supported(alias):
+    """The newest version of a family that the installed Claude Code runs under its alias. An unknown Claude Code is taken as recent."""
+    have = claude_code_version()
+    versions = CLAUDE_VERSIONS.get(alias, (alias,))
+    return next((v for v in versions if not have or have >= CLAUDE_CODE_SINCE.get(v, ())), versions[-1])
+
+
+def claude_outdated():
+    """What an update of Claude Code would bring: {"version", "needs", "new": ["Opus 5.6"...], "now": ["Opus 5.5"...]}, or None."""
+    late = [(v[0], claude_supported(a)) for a, v in CLAUDE_VERSIONS.items() if claude_supported(a) != v[0]]
+    if not late:
+        return None
+    return {"version": dotted(claude_code_version()), "needs": dotted(max(CLAUDE_CODE_SINCE[new] for new, _ in late)),
+            "new": [claude_version_name(new) for new, _ in late], "now": [claude_version_name(old) for _, old in late]}
+
+
+def update_claude_code():
+    """Updates Claude Code with its own updater, which knows how it was installed, and says so when that did not bring the new models."""
+    check_run([shutil.which("claude") or "claude", "update"], "Updating Claude Code", "claude")
+    CLAUDE_CODE_SEEN.clear()
+    late = claude_outdated()
+    if late:
+        raise Stop(f"Claude Code is still at version {late['version']}; {' and '.join(late['new'])} need {late['needs']}. Its update channel may "
+                   "offer that version later, or another copy of Claude Code comes first on this computer. Work goes on with "
+                   f"{' and '.join(late['now'])}.")
 
 
 def claude_version_name(model_id):
@@ -645,8 +699,13 @@ def claude_version_name(model_id):
 
 def claude_newest(alias):
     """The version an alias runs now: the one it last resolved to, or else the newest known."""
-    seen = ((load_prefs().get("model_aliases") or {}).get(alias) or {}).get("id")
-    return seen if seen and str(seen).startswith("claude-") else CLAUDE_VERSIONS.get(alias, (alias,))[0]
+    seen = (load_prefs().get("model_aliases") or {}).get(alias) or {}
+    used, supported = str(seen.get("id") or ""), claude_supported(alias)
+    if not used.startswith("claude-"):
+        return supported
+    if seen.get("tool") == dotted(claude_code_version()):
+        return used  # what this very Claude Code ran: a plan may keep an alias on an older version
+    return max(used, supported, key=model_number)  # seen with another Claude Code: an update moves the alias forward
 
 
 def claude_choices():
@@ -675,25 +734,117 @@ def claude_fixed_name(model_id):
 REWRITE_AUTO = {"claude": "sonnet"}
 
 
+CODEX_FAMILY = re.compile(r"gpt-\d+(?:\.\d+)?-([a-z]+)")
+
+
+def codex_family(model):
+    """"sol" for gpt-6.1-sol. None for a model of no family, such as gpt-5.5."""
+    m = CODEX_FAMILY.fullmatch(str(model or ""))
+    return m.group(1) if m else None
+
+
+def model_number(model):
+    return [int(n) for n in re.findall(r"\d+", str(model))][:2]
+
+
+def codex_newest(family, wait=False):
+    """The newest version of a ChatGPT family that the account offers. While the account's list is unknown, the last one seen; else None."""
+    seen = load_prefs().get("codex_families") or {}
+    rows = codex_models(wait)
+    if not rows:
+        return seen.get(family)
+    newest = max((x["id"] for x in rows if codex_family(x["id"]) == family), key=model_number, default=None)
+    if newest and seen.get(family) != newest:
+        save_prefs(codex_families={**seen, family: newest})
+    return newest
+
+
+def codex_auto_model(wait=False):
+    """What "Automatic" runs with ChatGPT: the newest version of the family set in Codex, or else the account's own default."""
+    configured = codex_default_model()
+    if not configured:
+        return next((x["id"] for x in codex_models(wait) if x["default"]), None)
+    newest = codex_newest(codex_family(configured), wait) if codex_family(configured) else None
+    return max(newest, configured, key=model_number) if newest else configured
+
+
+def is_codex_family(model):
+    return bool(re.fullmatch(r"[a-z]+", str(model or ""))) and model not in MODEL_ALIASES
+
+
+def following(provider, model):
+    """The family a fixed version belongs to, for a choice that must follow new versions; the model itself when it has none."""
+    if provider == "claude":
+        m = re.fullmatch(r"claude-([a-z]+)-\d+(?:-\d+)?", str(model or ""))
+        return m.group(1) if m and m.group(1) in CLAUDE_VERSIONS else model
+    family = codex_family(model)
+    return family if family and codex_newest(family) else model
+
+
+def saved_models(provider):
+    """The models chosen on the Work page. Until client 1.26.48 its ChatGPT menus offered fixed versions only: a choice made there
+    follows its family now. A version typed since, under "Other model", stays."""
+    prefs = load_prefs()
+    chosen = (prefs.get("models") or {}).get(provider) or {}
+    if provider == "codex" and not prefs.get("codex_choices_follow"):
+        return {k: following(provider, v) for k, v in chosen.items()}
+    return dict(chosen)
+
+
+def codex_choices():
+    """The ChatGPT models of the menus: each family at its newest version, then the models of no family."""
+    out, seen = [{"id": "auto", "label": "Automatic"}], set()
+    for x in codex_models():
+        family = codex_family(x["id"])
+        if not family:
+            out.append({"id": x["id"], "label": x["label"]})
+        elif family not in seen:
+            seen.add(family)
+            now = codex_newest(family)
+            label = next(y["label"] for y in codex_models() if y["id"] == now)
+            out.append({"id": family, "label": f"{family.capitalize()}, newest (now {'.'.join(map(str, model_number(now)))})", "short": label})
+    return out
+
+
+def codex_fixed_name(model):
+    family, newest = codex_family(model), codex_newest(codex_family(model)) if codex_family(model) else None
+    if not newest:
+        return None
+    name = f"GPT-{'.'.join(map(str, model_number(model)))}-{family.capitalize()}"
+    if model_number(newest) > model_number(model):
+        return f"{name}, an older version (newest: {'.'.join(map(str, model_number(newest)))})"
+    return f"{name}, this version only"
+
+
 def codex_light_model(wait=False):
     """The newest Luna model the ChatGPT account offers, OpenAI's model for focused, high-volume work, or None."""
-    luna = [x["id"] for x in codex_models(wait) if re.fullmatch(r"gpt-\d+(?:\.\d+)?-luna", str(x["id"]))]
-    return max(luna, key=lambda m: [int(n) for n in re.findall(r"\d+", m)], default=None)
+    return codex_newest("luna", wait)
 
 
 def rewrite_model(provider):
     """The model that rewrites facts in the project notation: the one chosen for the project notation, or else a lighter one."""
-    value = ((load_prefs().get("models") or {}).get(provider) or {}).get("notation")
-    if value and value != "auto":
-        return value
+    if saved_models(provider).get("notation", "auto") not in ("", "auto"):
+        return chosen_model(provider, "notation")
     return REWRITE_AUTO.get(provider) or (codex_light_model(True) if provider == "codex" else None) or chosen_model(provider, "notation")
+
+
+def picked_model(provider, kind):
+    """The model a member chose for this work, a ChatGPT family at its newest version. None on Automatic."""
+    value = saved_models(provider).get(kind)
+    if not value or value == "auto":
+        return None
+    return codex_newest(value, True) if provider == "codex" and is_codex_family(value) else value
 
 
 def chosen_model(provider, kind):
     """The model set for this work, or None to let the AI tool decide."""
-    value = ((load_prefs().get("models") or {}).get(provider) or {}).get(kind)
-    if value and value != "auto":
+    value = picked_model(provider, kind)
+    if value:
         return value
+    if provider == "codex":  # Automatic: the family Codex is set to, at its newest version
+        configured = codex_default_model()
+        now = codex_auto_model(True) if configured else None
+        return now if now != configured else None
     if kind in MODEL_AUTO.get(provider, {}):
         return MODEL_AUTO[provider][kind]
     tier = next((x["tier"] for x in cached_procedures() if x["id"] == kind), None)  # a procedure of the platform
@@ -775,7 +926,7 @@ def procedure_label(kind):
 def remember_alias(alias, used):
     if alias in MODEL_ALIASES and str(used).startswith("claude-"):
         known = load_prefs().get("model_aliases") or {}
-        save_prefs(model_aliases={**known, alias: {"id": used, "at": int(time.time())}})
+        save_prefs(model_aliases={**known, alias: {"id": used, "at": int(time.time()), "tool": dotted(claude_code_version())}})
 
 
 def known_model(provider, model):
@@ -783,7 +934,9 @@ def known_model(provider, model):
     if not model:
         return codex_default_model() if provider == "codex" else None
     seen = (load_prefs().get("model_aliases") or {}).get(model) or {}
-    return seen["id"] if seen.get("id") and time.time() - seen.get("at", 0) < ALIAS_MEMORY_SECONDS else model
+    # Seen with another Claude Code, it may be the version before: a proof search was then held on it for its whole run.
+    fresh = seen.get("id") and time.time() - seen.get("at", 0) < ALIAS_MEMORY_SECONDS and seen.get("tool") == dotted(claude_code_version())
+    return seen["id"] if fresh else model
 
 
 def claim_models(opts, kinds):
@@ -809,7 +962,7 @@ def save_models(provider, choices):
                 raise Stop(f"{value} is not a model of {'Claude' if provider == 'claude' else 'ChatGPT'}.")
             clean[kind] = value
     all_models = load_prefs().get("models") or {}
-    save_prefs(models={**all_models, provider: clean})
+    save_prefs(models={**all_models, provider: clean}, **({"codex_choices_follow": True} if provider == "codex" else {}))
 
 
 CODEX_MODELS = {"at": 0, "rows": [], "busy": False}
@@ -869,22 +1022,21 @@ def codex_models(wait=False):
 
 
 # The models a proof search uses when the member chose none: the strongest of each AI. Proving new results is the hardest work the
-# client does. With ChatGPT, the first of these that the account offers, or else its default model ("gpt-6.2-astra is not supported
+# client does. With ChatGPT, the newest Astra that the account offers, or else its default model ("gpt-6.2-astra is not supported
 # when using Codex with a ChatGPT account" on some accounts, December 2026).
-PROVER_MODELS = {"claude": ("fable",), "codex": ("gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.1-astra", "gpt-6-astra")}
+PROVER_MODELS = {"claude": ("fable",), "codex": ("astra",)}
 
 
 # Checking a proof takes less than finding one (asked on 8 December 2026): the verifier's default is the next model down, Sol for
 # ChatGPT and Opus for Claude, which leaves more of the plan to the agents. A model chosen for proof reviews still comes first.
-VERIFIER_MODELS = {"claude": ("opus",), "codex": ("gpt-6.2-sol", "gpt-6.1-sol", "gpt-6-sol")}
+VERIFIER_MODELS = {"claude": ("opus",), "codex": ("sol",)}
 
 
 def prover_default_model(provider, wait=False, verifier=False):
     models = (VERIFIER_MODELS if verifier else PROVER_MODELS)[provider]
     if provider == "claude":
         return models[0]
-    offered = {x["id"] for x in codex_models(wait)}
-    return next((m for m in models if m in offered), None) or codex_fallback(wait)
+    return codex_newest(models[0], wait) or codex_fallback(wait) or models[0]
 
 
 def prover_settings(provider, raw=None, wait=False):
@@ -903,6 +1055,10 @@ def prover_settings(provider, raw=None, wait=False):
         model = str(raw.get(key) or default)
         if not MODEL_NAME.fullmatch(model) or not model_fits(provider, model):
             raise Stop("Choose a model from the proof search's AI provider.")
+        if provider == "codex" and is_codex_family(model):
+            model = codex_newest(model, wait) or codex_fallback(wait) or model
+            if wait and is_codex_family(model):
+                raise Stop("ChatGPT did not say which models your account offers. Check its sign-in on the Accounts page and your connection, then start again.")
         settings[key] = model
     for key in ("lead_effort", "worker_effort"):
         effort = str(raw.get(key) or "high")
@@ -919,8 +1075,10 @@ def saved_prover_models(provider):
     """The models and efforts a member chose for proof searches. Until client 1.26.46 the strongest model was the sub-agents' default:
     saved then, it is read once more as the default, now adaptive. Any other choice stays."""
     c = dict((load_prefs().get("prover_models") or {}).get(provider) or {})
-    m = c.get("model")
-    if not c.pop("adaptive", False) and m and (m in PROVER_MODELS[provider] or model_family(provider, m) in PROVER_MODELS[provider]):
+    for key in ("lead_model", "model"):  # an exact version typed for one search is not the default of the next ones
+        if c.get(key):
+            c[key] = following(provider, c[key])
+    if not c.pop("adaptive", False) and (codex_family(c.get("model")) or c.get("model")) in PROVER_MODELS[provider]:
         c["model"] = ""
     return c
 
@@ -991,15 +1149,14 @@ def require_prover_api(api):
 def verifier_model_for(verifier):
     """The model of `verifier` that checks a search's proofs: the one chosen for proof reviews, or the verifier's default, also when the
     same AI checks its own agents (before, it used the agents' model then)."""
-    return chosen_model(verifier, "review") or prover_default_model(verifier, True, verifier=True)
+    return picked_model(verifier, "review") or prover_default_model(verifier, True, verifier=True)
 
 
 def codex_fallback(wait=False):
-    return codex_default_model() or next((x["id"] for x in codex_models(wait) if x["default"]), None) or "gpt-5.6-sol"
+    return codex_auto_model(wait) or codex_newest("sol", wait)
 
 
 def models_public():
-    prefs = load_prefs().get("models") or {}
     claude = danus_engine() == "claude"
     extra = [x for x in new_procedures() if x["runnable"]]
     provider = "claude" if claude else "codex"
@@ -1007,11 +1164,14 @@ def models_public():
               "efforts": PROVER_EFFORTS[provider]}
     auto = {tool: {**MODEL_AUTO[tool], **{x["id"]: TIER_MODEL[tool].get(x["tier"]) for x in extra if TIER_MODEL[tool].get(x["tier"])}} for tool in MODEL_AUTO}
     # The model "Automatic" stands for with ChatGPT: the one set in Codex, or else the account's default. The page names it.
-    codex_auto = codex_default_model() or next((x["id"] for x in codex_models() if x["default"]), None)
-    rewrite_auto = {"claude": REWRITE_AUTO["claude"], "codex": codex_light_model()}
+    codex_auto = following("codex", codex_auto_model())
+    rewrite_auto = {"claude": REWRITE_AUTO["claude"], "codex": codex_light_model() and "luna"}
+    prover["defaults"] = {k: following(provider, v) if k.endswith("model") else v for k, v in prover["defaults"].items()}
+    prefs = {tool: saved_models(tool) for tool in MODEL_AUTO}
+    fixed = lambda v: claude_fixed_name(v) or codex_fixed_name(v)
     return {"choices": prefs, "prover": prover, "auto": auto, "codex_auto": codex_auto, "rewrite_auto": rewrite_auto, "procedures": [{"id": x["id"], "label": x["label"]} for x in extra], "suggest": {"claude": claude_choices(),
-                        "codex": [{"id": "auto", "label": "Automatic"}, *[{"id": x["id"], "label": x["label"]} for x in codex_models()]]},
-            "names": {v: claude_fixed_name(v) for v in {x for c in (*prefs.values(), prover["choices"]) for x in (c or {}).values()} if claude_fixed_name(v)}}
+                        "codex": codex_choices()},
+            "names": {v: fixed(v) for v in {x for c in (*prefs.values(), prover["choices"]) for x in (c or {}).values()} if fixed(v)}}
 
 
 # ----- independent review and Lean -----
@@ -5800,6 +5960,7 @@ class Service:
             check("claude")
             other.join()
             tools["claude"]["via_app"] = str(shutil.which("claude") or "").startswith(str(claude_app_root()) + os.sep)
+            tools["claude"]["outdated"] = claude_outdated()
             return tools
 
         project_state = ([], None)
@@ -5963,6 +6124,16 @@ def make_handler(service, token, port):
                 cmd = tool_install_cmd(name)
                 service.invalidate("tools", "usage-" + name)
                 service.job(f"install-{name}", lambda: check_run(cmd, f"Installing {name}"))
+            elif path == "/api/tool/update":
+                if b.get("tool") != "claude" or not shutil.which("claude"):
+                    raise Stop("Install Claude Code first.")
+
+                def update():
+                    try:
+                        update_claude_code()
+                    finally:
+                        service.invalidate("tools")  # the page then reads the new version
+                service.job("update-claude", update)
             elif path == "/api/tool/login":
                 name = b.get("tool")
                 if name not in TOOL_LOGIN or not shutil.which(name):
@@ -7640,7 +7811,7 @@ function syncPreset(current=preset(draft)){
 }
 const refreshBar=()=>{const b=document.getElementById('savebar');if(b)b.outerHTML=saveBar()};
 const work=()=>{const m=S.models;if(!m||S.checking_tools)return'<h1>Work</h1><p class=sub role=status>Checking accounts…</p>';const p=modelTool(),both=S.tools?.claude?.signed_in&&S.tools?.codex?.signed_in,other=S.provider==='claude'?'codex':'claude';
- return`<h1>Work</h1><p class=sub>Choose which tasks this computer accepts and which models handle them.${p==='claude'?' <b>Automatic</b> chooses a suitable model for each kind of work and follows new releases.':''}</p>${both?`<div class=seg role=group aria-label="Models for"><span>Models for</span>${['claude','codex'].map(x=>`<button class="${x===p?'on':''}" data-mp=${x} aria-pressed=${x===p}>${toolName(x)}${S.provider===x?' · in use':''}</button>`).join('')}</div><p class=hint>${p===S.provider?`${toolName(p)} handles tasks. ${toolName(other)} reviews the results independently.`:`Work runs on ${toolName(S.provider)}. Here only the models that check its work are used: <b>Independent review</b>${(S.procedures||[]).some(x=>x.independent)?', and '+(S.procedures||[]).filter(x=>x.independent).map(x=>'<b>'+e(x.label)+'</b>').join(', '):''}. The others apply if this computer works on ${toolName(p)} instead.`}${p==='codex'?` <b>Automatic</b> is ${e(short(((S.models.suggest.codex||[]).find(x=>x.id===S.models.codex_auto)||{}).label||S.models.codex_auto||'the default model of your ChatGPT account'))}, the model set in your ChatGPT settings.`:''}</p>`:''}${WORK.map(([g,rows])=>`<section class=panel><h2>${g}</h2>${rows.map(r=>workRow(...r,p)).join('')}${g==='Checking'?leanRow():''}</section>`).join('')}${procSection(p)}${saveBar()}`};
+ return`<h1>Work</h1><p class=sub>Choose which tasks this computer accepts and which models handle them.${p==='claude'?' <b>Automatic</b> chooses a suitable model for each kind of work and follows new releases.':''}</p>${p==='claude'&&S.tools?.claude?.outdated?`<section class="panel row"><div><b>${S.tools.claude.outdated.new.map(e).join(' and ')} need${S.tools.claude.outdated.new.length===1?'s':''} an update of Claude Code</b><small>Until then this computer works with ${S.tools.claude.outdated.now.map(e).join(' and ')}.</small></div><button class=btn data-go=account title="Opens Accounts, where Claude Code is updated">Open Accounts</button></section>`:''}${both?`<div class=seg role=group aria-label="Models for"><span>Models for</span>${['claude','codex'].map(x=>`<button class="${x===p?'on':''}" data-mp=${x} aria-pressed=${x===p}>${toolName(x)}${S.provider===x?' · in use':''}</button>`).join('')}</div><p class=hint>${p===S.provider?`${toolName(p)} handles tasks. ${toolName(other)} reviews the results independently.`:`Work runs on ${toolName(S.provider)}. Here only the models that check its work are used: <b>Independent review</b>${(S.procedures||[]).some(x=>x.independent)?', and '+(S.procedures||[]).filter(x=>x.independent).map(x=>'<b>'+e(x.label)+'</b>').join(', '):''}. The others apply if this computer works on ${toolName(p)} instead.`}${p==='codex'?` <b>Automatic</b> is ${e(short(((S.models.suggest.codex||[]).find(x=>x.id===S.models.codex_auto)||{}).label||S.models.codex_auto||'the default model of your ChatGPT account'))}, the newest version of the model set in your ChatGPT settings.`:''}</p>`:''}${WORK.map(([g,rows])=>`<section class=panel><h2>${g}</h2>${rows.map(r=>workRow(...r,p)).join('')}${g==='Checking'?leanRow():''}</section>`).join('')}${procSection(p)}${saveBar()}`};
 const PRESETS={light:['Light','Leaves most of your subscription to you.',{max_session_percent:30,max_weekly_percent:30,tasks_per_day:10,minutes_per_day:60,tokens_per_day:1000000,task_minutes:20}],balanced:['Balanced','The default for shared use.',{max_session_percent:50,max_weekly_percent:50,tasks_per_day:20,minutes_per_day:120,tokens_per_day:2000000,task_minutes:30}],generous:['Generous','For a computer that works mostly for the projects.',{max_session_percent:80,max_weekly_percent:80,tasks_per_day:0,minutes_per_day:480,tokens_per_day:0,task_minutes:60}]};
 const preset=d=>Object.keys(PRESETS).find(k=>Object.entries(PRESETS[k][2]).every(([f,v])=>d[f]===v))||'custom';
 const bill=t=>{const b=S.limits.ai_billing;return typeof b==='object'&&b?(b[t]||'subscription'):(b||'subscription')};const hourOpts=v=>Array.from({length:24},(_,h)=>`<option value=${h} ${+v===h?'selected':''}>${String(h).padStart(2,'0')}:00</option>`).join('');
@@ -7653,8 +7824,10 @@ const limits=()=>{const cur=preset(draft),codex=S.tools?.codex?.signed_in||S.pro
 <section class="panel schedule"><h2>Working hours</h2><label class=check>${sw('data-hall',!draft.hours,'All day')} <span><b>All day</b></span></label>${draft.hours?`<div class=hours><label class=f>From<select data-h=0>${hourOpts(h1)}</select></label><label class=f>Until<select data-h=1>${hourOpts(h2)}</select></label></div><p class=hint>Overnight works too, for example from 22:00 until 07:00.</p>`:''}</section></div>${saveBar()}`};
 const setupBox=()=>{const n=(draft||S.limits).kinds.length,l=preset(S.limits);return`<section class=panel><h2>This computer</h2><div class=row><div><b>Work</b><small>${n} kind${n===1?'':'s'} of work turned on</small></div><button class=btn data-go=work aria-label="Change work settings">Change</button></div><div class=row><div><b>Limits</b><small>${l==='custom'?'Custom':PRESETS[l][0]} · ${capText(S.limits.tasks_per_day)} tasks and ${S.limits.minutes_per_day?S.limits.minutes_per_day+' minutes':'no time cap'} a day${S.limits.hours?' · '+e(S.limits.hours.replace('-',':00 to '))+':00':''}</small></div><button class=btn data-go=limits aria-label="Change usage limits">Change</button></div></section>`};
 const toolError=(n,x)=>{const j=(x.installed?S.jobs['login-'+n]:S.jobs['install-'+n])||{};return j.running||!j.error?'':`<div class=err role=alert>${e(j.error)}</div>`};
+// An older Claude Code runs the models before the newest ones: what it runs now, what the update brings, and the button.
+const claudeUpdate=()=>{const x=S.tools?.claude||{},o=x.outdated,j=S.jobs['update-claude']||{};if(!o)return'';const and=l=>l.map(e).join(' and ');return`<div class=row><div><b>${and(o.new)} need${o.new.length===1?'s':''} an update</b><small>Claude Code ${e(o.version)} on this computer runs ${and(o.now)}. Version ${e(o.needs)} or later brings ${and(o.new)}.${x.via_app?' It comes with Claude for Mac: update that app.':''}</small>${j.error&&!j.running?`<div class=err role=alert>${e(j.error)}</div>`:''}</div>${x.via_app?'':`<button class="btn primary" data-tool=update data-n=claude ${j.running?'disabled':''} title="Runs Claude Code’s own updater on this computer. Your sign-in, settings and model choices are kept, and work under way goes on; the next task uses the new models.">${j.running?'Updating…':'Update Claude Code'}</button>`}</div>`};
 const account=()=>{const t=n=>{const x=S.tools[n],j=S.jobs['install-'+n]?.running,g=S.jobs['login-'+n]?.running;return`<div class=row><div><b>${toolName(n)}</b><small>${x.installed?(!x.signed_in?'Installed, sign-in needed':signinTool(S.day?.holds?.[n]?.reason)?'Its service refused this login: sign in again':'Installed and signed in'):'Not installed'}${x.via_app?' · from Claude for Mac':''}</small>${toolError(n,x)}${signinHint(n)}</div>${!x.installed?`<button class=btn data-tool=install data-n=${n} ${j?'disabled':''}>${j?'Installing…':'Install'}</button>`:!x.signed_in?`<button class="btn primary" data-tool=login data-n=${n} ${g?'disabled':''}>${g?'Check your browser…':'Sign in'}</button>`:`<div class=row-acts>${bill(n)==='api'?'':`<button class=btn data-tool=login data-n=${n} ${g?'disabled':''} title="Renews ${toolName(n)}’s login before it expires, for instance before a long proof search, or changes the account. Work under way goes on.">${g?'Check your browser…':'Sign in again'}</button>`}<button class=btn data-use=${n} title="Use ${toolName(n)} for background work on this computer" ${S.provider===n?'disabled':''}>${S.provider===n?'In use':'Use '+toolName(n)}</button></div>`}</div>`};
- return`<h1>Accounts</h1><p class=sub>Manage sign-in, billing and updates for this computer.</p><section class=panel><h2>1. Choose your AI</h2>${S.checking_tools?'<div class=empty role=status>Checking sign-in…</div>':t('claude')+t('codex')}</section><section class=panel><h2>2. Platform connection</h2>${S.connected?`<div class=row><div><b>Connected</b><small>${e(S.url)}</small></div><button class="btn danger" data-a=disconnect>Disconnect</button></div>`:`<label class=f>Platform address<input type=text id=url data-c=url value="${e(CF.url??(S.url||'https://projects.ludovicpatey.com'))}"></label><label class=f>Personal key<small>Create it on your profile page on the platform, then paste it here.</small><input type=password id=key data-c=key autocomplete=off placeholder="ouk_…" value="${e(CF.key||'')}"></label>${connectErr||S.error?`<div class=err id=cerr role=alert>${e(connectErr||S.error)}</div>`:''}<button class="btn primary" data-a=connect ${connecting?'disabled':''}>${connecting?'Connecting…':'Connect'}</button>`}</section><section class=panel><h2>3. Billing</h2><p class=hint>Choose how each provider charges for work on this computer.</p>${claudeBilling()}${(()=>{const v=bill('codex');return`<fieldset class=billing><legend>ChatGPT</legend><label class=check><input type=radio name=billing-codex data-billing="codex:subscription" ${v==='subscription'?'checked':''}> <span><b>My subscription only</b> (recommended). ChatGPT API keys on this computer are ignored.</span></label><label class=check><input type=radio name=billing-codex data-billing="codex:api" ${v==='api'?'checked':''}> <span><b>Allow a paid API key.</b> The provider charges each use of ChatGPT.</span></label></fieldset>`})()}<div class=note>If you turned on <b>usage credits</b> in your Claude settings, background work can spend them after your plan limit. Keep them off, or set a monthly cap.</div></section>${updatesPanel()}${debugPanel()}`};
+ return`<h1>Accounts</h1><p class=sub>Manage sign-in, billing and updates for this computer.</p><section class=panel><h2>1. Choose your AI</h2>${S.checking_tools?'<div class=empty role=status>Checking sign-in…</div>':t('claude')+claudeUpdate()+t('codex')}</section><section class=panel><h2>2. Platform connection</h2>${S.connected?`<div class=row><div><b>Connected</b><small>${e(S.url)}</small></div><button class="btn danger" data-a=disconnect>Disconnect</button></div>`:`<label class=f>Platform address<input type=text id=url data-c=url value="${e(CF.url??(S.url||'https://projects.ludovicpatey.com'))}"></label><label class=f>Personal key<small>Create it on your profile page on the platform, then paste it here.</small><input type=password id=key data-c=key autocomplete=off placeholder="ouk_…" value="${e(CF.key||'')}"></label>${connectErr||S.error?`<div class=err id=cerr role=alert>${e(connectErr||S.error)}</div>`:''}<button class="btn primary" data-a=connect ${connecting?'disabled':''}>${connecting?'Connecting…':'Connect'}</button>`}</section><section class=panel><h2>3. Billing</h2><p class=hint>Choose how each provider charges for work on this computer.</p>${claudeBilling()}${(()=>{const v=bill('codex');return`<fieldset class=billing><legend>ChatGPT</legend><label class=check><input type=radio name=billing-codex data-billing="codex:subscription" ${v==='subscription'?'checked':''}> <span><b>My subscription only</b> (recommended). ChatGPT API keys on this computer are ignored.</span></label><label class=check><input type=radio name=billing-codex data-billing="codex:api" ${v==='api'?'checked':''}> <span><b>Allow a paid API key.</b> The provider charges each use of ChatGPT.</span></label></fieldset>`})()}<div class=note>If you turned on <b>usage credits</b> in your Claude settings, background work can spend them after your plan limit. Keep them off, or set a monthly cap.</div></section>${updatesPanel()}${debugPanel()}`};
 // Updates: the version, its check, and whether the engine updates itself. The installer of the app is never run by itself.
 const DEBUG_TEXT='Each AI process this computer runs (its prompt, its whole output, its exit code and time), each call to the platform, the log and each task\'s outcome are sent to the platform, with keys, tokens, e-mail addresses and account ids removed. The owners of a project read those of its tasks through an audit key, for 30 days; private conversations stay hidden. It uses disk space and bandwidth: turn it off once the problem is understood.';
 const bytes=b=>b<1e6?Math.max(1,Math.ceil(b/1e3))+' KB':(b/1e6).toFixed(1)+' MB';
