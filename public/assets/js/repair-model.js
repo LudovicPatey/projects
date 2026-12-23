@@ -42,6 +42,12 @@ export function repairView(r, proofNumber) {
     steps: (r.steps || []).map((s) => repairStep(s, proofNumber)) };
 }
 
+/** What a member may do with the facts a proof search submitted to repair this one: nothing settled it, so say what is missing. */
+export function repairNote(repairs) {
+  const checked = (repairs || []).some((x) => ['human_checked', 'ai_checked', 'double_checked', 'accepted'].includes(x.status) && !['broken', 'unproved'].includes(x.chain));
+  return `${checked ? 'An independent check accepted a repair: use that one.' : 'No independent check accepted a repair yet.'} This fact stays as it is until a member retracts it.`;
+}
+
 /** Where a correction of the statement stands (src/StatementFix.php). */
 export const CORRECTION_STATE = {
   revise: { icon: 'clock', tone: 'ai', head: 'Waits for proposals', text: 'An AI checks the request against the source and proposes corrected statements, each with a proof, or says the statement is right as it is. Nothing changes yet.' },

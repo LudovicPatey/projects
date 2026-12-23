@@ -25,7 +25,8 @@ a = sys.argv[1:]
 prompt = sys.stdin.read()
 log = open(os.environ["HOME"] + "/claude.log", "a")
 def out(structured=None, result=""):
-    print(json.dumps({"is_error": False, "result": result, "structured_output": structured, "modelUsage": {"claude-opus-5-5" if "--mcp-config" in a or "lanes" in prompt else "claude-sonnet-5-5": {"inputTokens": 5, "outputTokens": 5}}}))
+    moved = {"claude-opus-5-1": {"outputTokens": 9}} if os.environ.get("FAKE_MOVED") and ("--mcp-config" in a or "lanes" in prompt) else {}
+    print(json.dumps({"is_error": False, "result": result, "structured_output": structured, "modelUsage": {**moved, "claude-opus-5-5" if "--mcp-config" in a or "lanes" in prompt else "claude-sonnet-5-5": {"inputTokens": 5, "outputTokens": 5}}}))
 no_tools = os.environ.get("FAKE_NO_TOOLS") if "--mcp-config" in a else None
 if no_tools:
     open(os.environ["HOME"] + "/untouched.log", "a").write(json.dumps(prompt) + "\\n")
@@ -202,6 +203,44 @@ print(json.dumps([p.returncode, p.stdout.splitlines(), p.stderr[-300:]]))
   assert.deepEqual(JSON.parse(JSON.parse(lines[1]).result.content[0].text), { ok: 1 }, 'the call reaches the gateway with the token');
 });
 
+// Regression (23 December 2026): the client knew that Claude Code had moved a session, and told the platform only in the summary's words.
+test('the client sends the models that really worked, for a round of the lead and of a worker, even cut short', () => {
+  const r = python(`${LOAD}
+u = lambda **k: {n.replace("_", "-"): {"outputTokens": v} for n, v in k.items()}
+print(json.dumps([
+  oq.models_that_worked("opus", u(claude_opus_5_5=900, claude_opus_5_6=10, claude_haiku_5_5=5000)),
+  oq.models_that_worked("claude-opus-5-6", u(claude_opus_5_6=10, claude_haiku_5_5=5)),
+  oq.models_that_worked("opus", u(claude_opus_5_6=10, claude_opus_5_5=0)),
+  oq.models_that_worked("opus", {}), oq.models_that_worked("opus", None),
+  len(oq.models_that_worked("opus", {f"claude-opus-{i}-{'x' * 30}": {"outputTokens": 1} for i in range(1, 9)})) <= 120,
+  oq.session_usage(""), oq.session_usage("[1]"), oq.session_usage('{"modelUsage": 3}'), oq.session_usage('{"modelUsage": {"a": 1}}'),
+  oq.round_model({"id": 1}), oq.round_model({"ran": "a or b"})]))
+`);
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(JSON.parse(r.stdout), ['claude-opus-5-6 or claude-opus-5-5', 'claude-opus-5-6', 'claude-opus-5-6', null, null, true, {}, {}, {}, { a: 1 }, {}, { ai_model: 'a or b' }]);
+});
+
+test('the prover names the refused fact it repairs, and a wrong one costs no verifier', () => {
+  const r = python(`${LOAD}
+from argparse import Namespace
+b = oq.ProverToolbox.__new__(oq.ProverToolbox)
+b.facts = {1: {"id": 1, "status": "disputed", "chain": "ok", "label": "a", "title": "A", "kind": "lemma", "statement": "S", "repaired_by": [9]}, 2: {"id": 2, "status": "ai_checked", "chain": "ok"}, 3: {"id": 3, "status": "unchecked", "chain": "broken"}}
+b.refresh = lambda **k: None; b.saw = lambda *a: None; b.unusable = lambda ids: []; b.round = {"id": 5}; b.opts = Namespace(model_used="m")
+calls = []
+b.verify = lambda *a, **k: calls.append("v") or {"verdict": "correct", "report": "ok", "model": "s", "seconds": 1}
+class Api:
+    def post(self, path, body): calls.append(body); return {"id": 7, "label": "L", "repairs": body.get("repairs")}
+b.api = Api()
+proof = "By the definition, applied to each element of S in turn, we get the claim in full."
+print(json.dumps([b.tool_fact_submit("T", "S.", proof, repairs=[2]), len(calls), b.tool_fact_submit("T", "S.", proof, repairs=[42])["error"], b.not_repairable([1, 3]), b.brief(b.facts[1])["repaired_by"],
+  b.not_repairable([1] * 6), "repairs" in [t for t in oq.PROVER_TOOLS if t["name"] == "fact_submit"][0]["inputSchema"]["properties"]]))
+`);
+  assert.equal(r.status, 0, r.stderr);
+  const [wrong, n, missing, ok, by, many, schema] = JSON.parse(r.stdout);
+  assert.equal(wrong.accepted, false); assert.match(wrong.error, /nothing to repair.*verifier was not called/); assert.equal(n, 0);
+  assert.match(missing, /not in this project/); assert.equal(ok, null); assert.deepEqual(by, [9]); assert.match(many, /at most 5/); assert.equal(schema, true);
+});
+
 const untouched = path_ => fs.existsSync(path_) ? fs.readFileSync(path_, 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : [];
 const roundWithout = async (mode) => {
   const log = path.join(env().HOME, 'untouched.log'); fs.rmSync(log, { force: true });
@@ -288,4 +327,16 @@ print(json.dumps(oq.provider_command("claude", None, {"type": "object"}, None, p
   const cmd = JSON.parse(r.stdout.trim().split('\n').at(-1));
   assert.ok(cmd.includes('--strict-mcp-config'));
   assert.ok(!cmd.includes('--mcp-config'), 'and none of its own');
+});
+
+// Last: the tests above read the newest campaign.
+test('rounds moved on the way are recorded under both models', async () => {
+  const q2 = (await app.call(ann, 'POST', `/api/projects/${pid}/questions`, { title: 'Moved?' })).data.id;
+  for (let i = 0; i < 2; i += 1) {
+    const r = spawnSync('python3', [CLIENT, 'prove', 'run', '--project', String(pid), '--question', String(q2), '--workers', '1', '--once', '--provider', 'claude', '--model', 'claude-opus-5-5', '--verifier', 'claude', '--verifier-model', 'claude-sonnet-5-5'], { encoding: 'utf8', env: { ...env(), FAKE_MOVED: '1', FAKE_NO_TOOLS: i ? 'once' : '' }, timeout: 120000 });
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+  }
+  const c = (await app.call(ann, 'GET', `/api/projects/${pid}/prover/campaigns`)).data.campaigns.find((x) => x.question_id === q2);
+  const rounds = (await app.call(ann, 'GET', `/api/prover/campaigns/${c.id}`)).data.recent_rounds;
+  assert.deepEqual(rounds.map((x) => [x.kind, x.ai_model]), [['worker', 'claude-opus-5-5 or claude-opus-5-1'], ['lead', 'claude-opus-5-5 or claude-opus-5-1']]);
 });

@@ -452,6 +452,9 @@ final class FactController
         };
         $order = $only === null ? array_keys($byId) : array_values(array_filter(array_map('intval', $only), fn($id) => isset($byId[$id])));
         $currentIds = NotationController::currentIds($pid);
+        $repaired = [];
+        foreach (Db::all("SELECT s.old_fact_id, s.new_fact_id FROM fact_supersessions s JOIN facts n ON n.id = s.new_fact_id
+                          WHERE s.project_id = ? AND s.relation = 'repairs' AND s.undone_at IS NULL AND n.retracted_at IS NULL AND n.deleted_at IS NULL ORDER BY s.id", [$pid]) as $x) $repaired[(int)$x['old_fact_id']][] = (int)$x['new_fact_id'];
         foreach (array_chunk($order, 250) as $ids) {
             [$in, $args] = Db::in($ids);
             $rev = [];
@@ -465,7 +468,8 @@ final class FactController
                 $head = ['id' => $id, 'label' => $f['label'], 'title' => $n['title'] ?? $f['title'], 'kind' => $f['display_kind'], 'revision' => (int)$x['revision_no'],
                     'text_key' => $x['revision_no'] . '.' . ($currentIds[$id] ?? 0),
                     'basis' => $f['basis'], 'status' => $f['status'], 'chain' => $f['chain'], 'incomplete' => $f['incomplete'], 'trusted' => $ok($id), 'usable' => $use($id),
-                    'ai_model' => $f['ai_model'], 'tool' => $f['tool'], 'external_id' => $f['external_id'], 'deps' => array_map('intval', $f['deps'])];
+                    'ai_model' => $f['ai_model'], 'tool' => $f['tool'], 'external_id' => $f['external_id'], 'deps' => array_map('intval', $f['deps'])]
+                    + (isset($repaired[$id]) ? ['repaired_by' => $repaired[$id]] : []);
                 if (!$texts) {
                     yield $head;
                     continue;
@@ -542,7 +546,7 @@ final class FactController
             if (array_filter($rows, fn($v) => $v['verdict'] !== 'correct')) { $flawed = true; continue; }
             foreach ($rows as $v) {
                 if ($v['reviewer_kind'] === 'human') $human = true;
-                elseif ($model === '' || mb_strtolower(trim($model)) !== mb_strtolower(trim((string)$v['ai_model']))) $ai = true;
+                elseif ($model === '' || !\App\Verification::shareName($model, (string)$v['ai_model'])) $ai = true;
             }
         }
         if ($human || $ai) return $human && $ai ? 'double_checked' : ($human ? 'human_checked' : 'ai_checked');
@@ -560,7 +564,8 @@ final class FactController
 
     public static function sameModel(array $f, ?string $model): bool
     {
-        return (string)$f['ai_model'] !== '' && mb_strtolower(trim((string)$f['ai_model'])) === mb_strtolower(trim((string)$model));
+        // Work by "one model or another" (Verification::models) is checked independently by neither.
+        return \App\Verification::shareName((string)$f['ai_model'], $model);
     }
 
     /** compiled: a whole Lean proof compiles; relative: one compiles that takes some dependencies as hypotheses. */
@@ -944,7 +949,8 @@ final class FactController
 
     /**
      * What superseded a fact and what it superseded, and its variants and what it is a variant of: {superseded_by, supersedes, variants,
-     * variant_of}, each a list of {id, label, title, from_source, retracted}.
+     * variant_of}, each a list of {id, label, title, from_source, retracted}. And the facts a proof search submitted to repair it
+     * (repaired_by), or that it repairs (repair_of): the link says so and settles nothing, both facts stay as they are.
      */
     public static function supersessions(int $fid): array
     {
@@ -952,7 +958,8 @@ final class FactController
         $q = fn(string $mine, string $other, string $relation) => array_map(fn($x) => ['id' => (int)$x['id'], 'label' => $x['label'], 'title' => $x['title'], 'from_source' => (bool)$x['from_source'], 'retracted' => $x['retracted_at'] !== null, 'asked' => $x['correction_id'] !== null],
             Db::all("SELECT f.id, f.label, f.title, f.retracted_at, s.from_source, s.correction_id FROM fact_supersessions s JOIN facts f ON f.id = s.$other WHERE s.$mine = ? AND s.relation = ? AND s.undone_at IS NULL ORDER BY s.from_source DESC, s.id", [$fid, $relation]));
         return ['superseded_by' => $q('old_fact_id', 'new_fact_id', 'supersedes'), 'supersedes' => $q('new_fact_id', 'old_fact_id', 'supersedes'),
-            'variants' => $q('old_fact_id', 'new_fact_id', 'variant'), 'variant_of' => $q('new_fact_id', 'old_fact_id', 'variant')];
+            'variants' => $q('old_fact_id', 'new_fact_id', 'variant'), 'variant_of' => $q('new_fact_id', 'old_fact_id', 'variant'),
+            'repaired_by' => array_values(array_filter($q('old_fact_id', 'new_fact_id', 'repairs'), fn($x) => !$x['retracted'])), 'repair_of' => $q('new_fact_id', 'old_fact_id', 'repairs')];
     }
 
     public static function delete(Request $r): never
@@ -1352,7 +1359,7 @@ final class FactController
         if ((int)$p['author_id'] === Auth::id() && $kind === $p['author_kind'] && ($kind === 'human' || mb_strtolower((string)$p['ai_model']) === mb_strtolower((string)$model))) {
             throw new HttpError(403, 'You wrote this proof: someone else has to check it.');
         }
-        if ($kind === 'agent' && $p['ai_model'] && mb_strtolower(trim((string)$p['ai_model'])) === mb_strtolower(trim((string)$model))) throw new HttpError(403, 'This model wrote this proof: another model or a human has to check it.');
+        if ($kind === 'agent' && \App\Verification::shareName((string)$p['ai_model'], $model)) throw new HttpError(403, 'This model wrote this proof: another model or a human has to check it.');
         $body = Sanitizer::fromRequest($r, (int)$f['project_id']);
         if ($verdict !== 'correct' && (!$body || ($body['text'] === '' && !$body['mentions']))) throw new HttpError(422, 'Please explain the gap or the error.');
         $now = Db::now();
@@ -2154,7 +2161,7 @@ final class FactController
             $p['reviews'] = $proofReviews[(int)$p['id']] ?? [];
             $p['body_text'] = Sanitizer::toText((string)$p['body_html']);
             $bad = array_filter($p['reviews'], fn($v) => $v['verdict'] !== 'correct');
-            $p['state'] = $bad ? 'flawed' : (array_filter($p['reviews'], fn($v) => $v['reviewer_kind'] === 'human' || mb_strtolower((string)$v['ai_model']) !== mb_strtolower((string)$p['ai_model'])) ? 'accepted' : 'unchecked');
+            $p['state'] = $bad ? 'flawed' : (array_filter($p['reviews'], fn($v) => $v['reviewer_kind'] === 'human' || !\App\Verification::shareName((string)$v['ai_model'], (string)$p['ai_model'])) ? 'accepted' : 'unchecked');
             return $p;
         }, Db::all('SELECT p.*, u.name AS author_name, au.name AS ai_user_name FROM fact_proofs p JOIN users u ON u.id = p.author_id LEFT JOIN users au ON au.id = p.ai_user_id
                     WHERE p.fact_id = ? ORDER BY p.revision_no DESC, p.id', [$id]));
@@ -2182,6 +2189,9 @@ final class FactController
         $out['corrections'] = \App\StatementFix::forFact($id);
         $out['relinks'] = \App\Relink::forFact($id);
         $out += self::supersessions($id); // superseded_by, supersedes
+        // Where each repair stands: a refused fact is settled by a repair only once somebody independent checked that one.
+        foreach ($out['repaired_by'] as &$x) $x += ['status' => $byId[$x['id']]['status'] ?? 'unchecked', 'chain' => $byId[$x['id']]['chain'] ?? 'ok'];
+        unset($x);
         // And what it waits for from a person: a question the AI asked about its rewrite or its check of the source.
         $out['ai_questions'] = self::aiQuestions($pid, $id);
         $out['worth_reading'] = $f['highlight_at'] ? ['reason' => $f['highlight_reason'], 'at' => $f['highlight_at'], 'model' => $f['highlight_model']] : null;

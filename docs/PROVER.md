@@ -167,7 +167,7 @@ and fact graph and redesigns the main agent. Its first improvements are adapted 
 | `fact_read(id)` | Statement, proof, dependencies, the facts built on it (`used_by`, the 20 newest), status, `usable` |
 | `note_search(query, kinds)` | Ranked notes of the campaign |
 | `note_add(kind, claim, evidence)` | Shares a finding |
-| `fact_submit(title, kind, statement, proof, depends_on, glossary)` | Refuses an empty proof; otherwise runs the verifier; accepted, the fact is created on the platform with its review |
+| `fact_submit(title, kind, statement, proof, depends_on, glossary, repairs?)` | Refuses an empty proof; otherwise runs the verifier; accepted, the fact is created on the platform with its review. `repairs` (client 1.26.52) names at most 5 refused facts, or facts resting on one, whose place it takes: both are linked and nothing else changes. `fact_search` and `fact_read` then give `repaired_by` on the refused fact |
 | `fact_verify(id)` | Runs the verifier on an existing fact that is not usable yet; its verdict becomes a review |
 | `lane_done(report)` | Says that the round's lane is finished, with the outcome of each part: the platform marks it on the plan the worker read and hands it out no more |
 | `cite_result(title, statement, reference, quote, new)` | Records a result of the literature as a cited result, and checks it against its source. When facts of the project already state something close (`close_statements`: 70% of its words), it returns them and records nothing, unless the worker calls again with `new: true` |
@@ -208,7 +208,9 @@ platform's view of the run are the same:
   or ChatGPT Sol, at the newest version the account offers. The sub-agents are adaptive by default (below). Both default to High effort. A ChatGPT sign-in needs Codex CLI 0.177.1 or later for GPT-6.3 Astra.
   A choice that differs from the default is marked, and **Reset to defaults** puts the defaults back in the form; only differences are saved
   for the next search (client 1.26.51). When Claude Code moves a round to an earlier model after its safety check, the round's summary says so,
-  and the next rounds ask for the newest model again.
+  and the next rounds ask for the newest model again. From client 1.26.52, the round, its facts and its notes are recorded under every model that worked in it,
+  such as `claude-opus-5-6 or claude-opus-5-5`: Claude Code does not tell which one wrote what, so neither counts as an independent check of them
+  (`ProverController::ran`, `Verification::models`). A session killed at its time limit prints nothing, and its round keeps the model planned.
   The verifier uses the model and effort of **Independent review**, with Opus or Sol on Automatic.
 - **Adaptive sub-agents** (client 1.26.47, the default). Their usual model is Opus (or Sol); the stronger one, Fable (or the strongest
   Astra the account offers), takes a round only when the search shows that its lane is hard. The client sends both when it claims a round

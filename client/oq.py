@@ -58,7 +58,7 @@ import webbrowser
 import zipfile
 import zlib
 
-VERSION = "1.26.51"
+VERSION = "1.26.52"
 # The oldest desktop app this engine runs in. Raise it, with the app's version, only when the app itself must change (main.js,
 # engine.js, or a module the packaged build lacks): its users then get the full installer instead of an engine update.
 MIN_SHELL_VERSION = "1.26.0"
@@ -2338,6 +2338,7 @@ def run_ai_once(provider, prompt, schema, workdir, model, web, timeout, effort=N
         # What actually ran: a requested alias such as "sonnet" must not be recorded as the model.
         used = model_that_ran(model, outer.get("modelUsage") or {}) or used
         LAST_RUN.redirect = redirected(model, outer.get("modelUsage") or {})
+        LAST_RUN.models = models_that_worked(model, outer.get("modelUsage") or {})
         if LAST_RUN.redirect:
             say(f"          {LAST_RUN.redirect}")
     else:
@@ -2365,6 +2366,32 @@ def model_that_ran(requested, usage):
 def models_asked(requested, usage):
     want = str(requested or "").lower()
     return [k for k in usage if want and (k.lower() == want or (want in MODEL_ALIASES and f"-{want}-" in f"-{k.lower()}-"))]
+
+
+def models_that_worked(requested, usage):
+    """Every model that wrote in a session, as the platform records it: "claude-opus-5-6", or "claude-opus-5-6 or claude-opus-5-5" when
+    Claude Code moved it on the way, since its totals do not tell which one wrote what. None when it does not say. The small model it
+    runs beside (Haiku) counts only when it was the one asked for."""
+    asked = models_asked(requested, usage or {})
+    ran = [k for k, v in (usage or {}).items() if isinstance(v, dict) and v.get("outputTokens") and (k in asked or "haiku" not in k.lower())]
+    ran.sort(key=lambda k: (k not in asked, [-n for n in model_number(k)] if k in asked else -usage[k]["outputTokens"]))
+    while len(" or ".join(ran)) > 120:  # the platform's limit for a model's name
+        ran.pop()
+    return " or ".join(ran) or None
+
+
+def session_usage(out):
+    """The models of a Claude session, from what it printed; {} when it was cut before saying."""
+    try:
+        usage = json.loads(out or "").get("modelUsage")
+        return usage if isinstance(usage, dict) else {}
+    except (ValueError, AttributeError):
+        return {}
+
+
+def round_model(round_):
+    """What the end of a round says of the models that worked in it (prover_round notes them), for the platform to record."""
+    return {"ai_model": round_["ran"]} if round_.get("ran") else {}
 
 
 def redirected(requested, usage):
@@ -4210,7 +4237,7 @@ class DanusRun:
                     open_rounds[n] = r["id"]
                     try:
                         seconds, said = prover_round(api, camp, r, opts)
-                        finish_round(api, r["id"], {"seconds": seconds, "summary": said})
+                        finish_round(api, r["id"], {"seconds": seconds, "summary": said, **round_model(r)})
                         self.step("done", f"Round {r['id']} done in {seconds // 60} min. {said}", role)
                         self.agent(n, state="idle")
                     except LimitReached as e:
@@ -4218,14 +4245,14 @@ class DanusRun:
                         why = "by an expired login" if signin_needed(e) else "at a usage limit"
                         # Cut by the AI's limit, a round is not a failure: its facts and notes are kept. Rounds 29 and 30 of
                         # 8 December 2026 added three facts and were recorded as failed.
-                        self.close_round(api, r["id"], {"seconds": round(time.time() - began), "summary": f"Stopped {why} ({str(e).rstrip('.')}); its facts and notes are kept."})
+                        self.close_round(api, r["id"], {"seconds": round(time.time() - began), "summary": f"Stopped {why} ({str(e).rstrip('.')}); its facts and notes are kept.", **round_model(r)})
                         self.step("text", f"Round {r['id']} stopped {why}. Its facts and notes are kept.", role)
                         self.agent(n, state="idle")
                     except Exception as e:  # noqa: BLE001 - a failed round is recorded, and the agent goes on
                         if procs.stopped or self.wants_stop() or (state["time_up"] and not self.read().get("finish_round", True)):
                             # Stopped on purpose: the AI's process was killed, which is not a failure (8 December 2026, Windows: Stop
                             # now showed each round in progress as "failed: codex stopped with an error").
-                            self.close_round(api, r["id"], {"seconds": round(time.time() - began), "summary": STOPPED_ROUND})
+                            self.close_round(api, r["id"], {"seconds": round(time.time() - began), "summary": STOPPED_ROUND, **round_model(r)})
                             self.step("text", f"Round {r['id']} stopped, as asked. Its facts and notes are kept.", role)
                             self.agent(n, state="idle")
                             return
@@ -4308,7 +4335,7 @@ class DanusRun:
                 pass
 
     def safe_round_end(self, api, r, error):
-        self.close_round(api, r["id"], {"error": error[:900] or "failed"})
+        self.close_round(api, r["id"], {"error": error[:900] or "failed", **round_model(r)})
 
     def close_round(self, api, rid, body):
         return close_round(api, rid, body)
@@ -4514,7 +4541,9 @@ How to work, adaptively:
 3. Aim for one mathematically deep result per round: a lemma, a construction or a counterexample that removes a real obstacle. Do not
    submit routine steps as facts on their own; keep them inside the proof of the result they serve.
 4. fact_submit each self-contained result you will use: a fresh verifier judges it. If it is rejected, use its repair hints, fix the
-   critical errors first, and change strategy when the fix is not local. Cite the returned fact id afterwards.
+   critical errors first, and change strategy when the fix is not local. Cite the returned fact id afterwards. When the result takes
+   the place of a refused fact, or of one that rests on it, name those facts in "repairs". A fact with "repaired_by" has such a
+   repair already: read that one instead.
 5. Share with note_add: plans, directions, obstacles and dead ends (with the concrete reason), examples and counterexamples.
 6. The lead may change the guidance and your lane while you work: call guidance_read after each fact_submit and at least every
    20 minutes, and switch to your new lane when it changed.
@@ -4677,10 +4706,10 @@ PROVER_TOOLS = [
      "inputSchema": {"type": "object", "properties": {"query": {"type": "string"}, "kinds": {"type": "array", "items": {"type": "string"}}, "limit": {"type": "integer"}}, "required": ["query"]}},
     {"name": "note_add", "description": "Share a note: kind is conclusion, example, counterexample, proof_attempt, plan, dead_end, direction or obstacle. Verifiable kinds need their evidence.",
      "inputSchema": {"type": "object", "properties": {"kind": {"type": "string"}, "claim": {"type": "string"}, "evidence": {"type": "string"}}, "required": ["kind", "claim"]}},
-    {"name": "fact_submit", "description": "Submit a self-contained result with its complete proof. A fresh verifier judges it; if it is correct, it becomes a fact of the project and its id is returned, otherwise you get repair hints. depends_on lists the ids of the usable facts the proof cites.",
+    {"name": "fact_submit", "description": "Submit a self-contained result with its complete proof. A fresh verifier judges it; if it is correct, it becomes a fact of the project and its id is returned, otherwise you get repair hints. depends_on lists the ids of the usable facts the proof cites. repairs lists the refused facts (disputed, or resting on a disputed fact) whose place this result takes: they stay as they are, linked to it.",
      "inputSchema": {"type": "object", "properties": {"title": {"type": "string"}, "kind": {"type": "string", "enum": ["lemma", "proposition", "theorem", "corollary", "observation", "counterexample"]},
                      "statement": {"type": "string"}, "proof": {"type": "string"}, "depends_on": {"type": "array", "items": {"type": "integer"}},
-                     "glossary": {"type": "object", "additionalProperties": {"type": "string"}}}, "required": ["title", "statement", "proof"]}},
+                     "glossary": {"type": "object", "additionalProperties": {"type": "string"}}, "repairs": {"type": "array", "items": {"type": "integer"}}}, "required": ["title", "statement", "proof"]}},
     {"name": "fact_verify", "description": "Ask the verifier to check an existing fact that is not usable yet. If it accepts it, you may build on it.",
      "inputSchema": {"type": "object", "properties": {"id": {"type": "integer"}}, "required": ["id"]}},
     {"name": "guidance_read", "description": "The lead's current guidance and your lane: read it again after each submission and at least every 20 minutes.",
@@ -4972,7 +5001,7 @@ class ProverToolbox:
 
     def brief(self, f):
         return {"id": f["id"], "label": f["label"], "title": f["title"], "kind": f["kind"], "status": f["status"], "usable": f.get("usable", False),
-                "statement": f["statement"][:600]}
+                "statement": f["statement"][:600], **({"repaired_by": f["repaired_by"]} if f.get("repaired_by") else {})}
 
     def call(self, name, args):
         if name not in PROVER_ROLES[self.role]:
@@ -5147,11 +5176,26 @@ class ProverToolbox:
             answer, model, seconds = self.checked_by_verifier(prompt, PROVER_SCHEMAS["verify"], folder, self.opts.verifier_model, False, self.opts.verify_timeout)
         return answer, model, seconds
 
-    def tool_fact_submit(self, title, statement, proof, kind="lemma", depends_on=None, glossary=None):
-        deps = sorted({int(x) for x in depends_on or []})
+    def not_repairable(self, ids):
+        """Why a fact cannot be named as repaired, before the verifier is spent on the proof. The platform decides again."""
+        for i in ids:
+            f = self.facts.get(i)
+            if not f:
+                return f"Fact {i} is not in this project."
+            if f["status"] not in ("disputed", "proof_disputed") and f.get("chain") not in ("broken", "unproved"):
+                return f"Fact {i} is neither refused nor resting on a refused fact: there is nothing to repair. Leave it out of repairs."
+        return f"One fact repairs at most {self.REPAIRS_MAX} others." if len(ids) > self.REPAIRS_MAX else None
+
+    REPAIRS_MAX = 5
+
+    def tool_fact_submit(self, title, statement, proof, kind="lemma", depends_on=None, glossary=None, repairs=None):
+        deps, repairs = sorted({int(x) for x in depends_on or []}), sorted({int(x) for x in repairs or []})
         bad = self.unusable(deps)
         if bad:
             return {"accepted": False, "error": f"Facts {bad} are not usable yet: verify them with fact_verify, or do without them."}
+        bad = self.not_repairable(repairs)
+        if bad:
+            return {"accepted": False, "error": bad + " The verifier was not called."}
         self.saw("cited", deps)
         empty = proof_precheck(statement, proof)
         if empty:
@@ -5161,12 +5205,12 @@ class ProverToolbox:
             self.api.post(f"/api/prover/rounds/{self.round['id']}/rejected", {"statement": statement, "hints": f"{answer.get('repair_hints') or ''}\n\n{answer.get('report') or ''}"})
             return {"accepted": False, "repair_hints": answer.get("repair_hints"), "report": answer.get("report")}
         r = self.api.post(f"/api/prover/rounds/{self.round['id']}/facts", {"title": title, "kind": kind, "statement": statement, "proof": proof, "depends_on": deps,
-                                                                           "glossary": glossary or {}, "ai_model": self.opts.model_used,
+                                                                           "glossary": glossary or {}, "ai_model": self.opts.model_used, **({"repairs": repairs} if repairs else {}),
                                                                            "verifier": {"model": model, "report": answer.get("report") or "", "seconds": seconds}})
         self.refresh(force=True)
         if getattr(self.opts, "on_fact", None):
             self.opts.on_fact(r["id"])
-        return {"accepted": True, "fact_id": r["id"], "label": r["label"]}
+        return {"accepted": True, "fact_id": r["id"], "label": r["label"], **{k: r[k] for k in ("repairs", "repairs_refused") if r.get(k)}}
 
     def tool_fact_verify(self, id):
         self.refresh()
@@ -5562,11 +5606,12 @@ def prover_round(api, campaign, round_, opts):
                                                           ensure_ascii=False, indent=1), encoding="utf-8")
             prompt = f"{SAFETY}\n\n" + PROVER_LEAD.format(minutes=max(1, round(lead_answer / 60)), lanes=max(1, opts.workers * 2), rules=PROVER_RULES, strategy=PROVER_STRATEGY) + "\n\nRead lead.json in the current folder to begin."
             answer, model, seconds = run_ai(opts.provider, prompt, PROVER_SCHEMAS["lead"], workdir, model, True, lead_answer, **ai_options(effort, getattr(opts, "procs", None)))
+            round_["ran"] = getattr(LAST_RUN, "models", None) if opts.provider == "claude" else None
             box.saw("cited", box.named(answer.get("summary"), answer.get("elaboration"), answer.get("guidance"), json.dumps(answer.get("lanes") or [], ensure_ascii=False)))
             box.flush(force=True)
             # Up to 45 minutes of work, lost when the network failed at that moment. Sent again, the platform records it once.
             api.post_result(f"/api/prover/rounds/{round_['id']}/lead", {**answer, "instructions": [i for i in answer.get("instructions") or [] if str(i.get("response") or "").strip()],
-                                                                "worker_model": workers_name(opts), "generation_seconds": seconds})
+                                                                "worker_model": workers_name(opts), "generation_seconds": seconds, **round_model(round_)})
             return round(seconds), str(answer.get("summary") or "")[:500]
         if not lead and round_.get("lane") is not None and "recent_rounds" not in campaign:
             try:
@@ -5587,7 +5632,7 @@ def prover_round(api, campaign, round_, opts):
             if opts.provider == "codex" and (os.name == "nt" or "codex" in INLINE_INPUT) and prompt_fits("codex", inline):
                 # Codex's Windows sandbox could not read its own folder (7 December 2026): the problem comes in the prompt, when it fits.
                 prompt = inline
-            said, active, again = "", 0.0, False
+            said, active, again, worked = "", 0.0, False, {}
             def untouched():
                 tools = "they had loaded, and it called none" if gate.listed else "they never loaded"
                 return f"{opts.provider} never reached the prover's tools ({tools}{', even when started a second time' if again else ''}), so nothing it did was checked or kept. It said: {said[:400]}"
@@ -5598,6 +5643,12 @@ def prover_round(api, campaign, round_, opts):
                     p = run_tree(cmd, input=prompt, text=True, encoding="utf-8", errors="replace", cwd=str(workdir), env=env, timeout=max(30, left), procs=getattr(opts, "procs", None))
                     out = p.stdout
                     active += time.time() - began
+                    if opts.provider == "claude":
+                        # Noted before anything below can end the round: a round cut by a limit keeps its facts, under their author.
+                        for k, v in session_usage(out).items():
+                            if isinstance(v, dict):
+                                worked[k] = {"outputTokens": (worked.get(k) or {}).get("outputTokens", 0) + (v.get("outputTokens") or 0)}
+                        round_["ran"] = models_that_worked(model, worked)
                     Ledger().add(seconds=time.time() - began, tokens=count_tokens(opts.provider, out))
                     if paid:
                         ApiSpend().add(claude_cost(out))
@@ -5787,16 +5838,16 @@ class ProverRun:
             began = time.time()
             try:
                 seconds, said = prover_round(self.api, c, r, self.opts)
-                finish_round(self.api, r["id"], {"seconds": seconds, "summary": said})
+                finish_round(self.api, r["id"], {"seconds": seconds, "summary": said, **round_model(r)})
                 say(f"{time.strftime('%H:%M:%S')}  Worker {n}: round {r['id']} done in {seconds // 60} min. {said[:200]}")
             except LimitReached as e:
                 hold_limit(e, self.opts.provider)
                 # Cut by the AI's limit or an expired login, a round is not a failure: as in the app, its facts and notes are kept.
                 why = "by an expired login" if signin_needed(e) else "at a usage limit"
-                close_round(self.api, r["id"], {"seconds": round(time.time() - began), "summary": f"Stopped {why} ({str(e).rstrip('.')}); its facts and notes are kept."})
+                close_round(self.api, r["id"], {"seconds": round(time.time() - began), "summary": f"Stopped {why} ({str(e).rstrip('.')}); its facts and notes are kept.", **round_model(r)})
                 say(f"{time.strftime('%H:%M:%S')}  Worker {n}: round {r['id']} stopped {why}. Its facts and notes are kept.")
             except Exception as e:  # noqa: BLE001 - a round that fails is recorded as failed, and the worker goes on
-                close_round(self.api, r["id"], {"error": f"{type(e).__name__}: {e}"[:900]})
+                close_round(self.api, r["id"], {"error": f"{type(e).__name__}: {e}"[:900], **round_model(r)})
                 say(f"{time.strftime('%H:%M:%S')}  Worker {n}: round {r['id']} failed: {str(e)[:300]}")
             if self.opts.once:
                 return

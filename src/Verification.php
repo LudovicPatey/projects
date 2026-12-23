@@ -35,10 +35,33 @@ final class Verification
     /** Short names a client may send for a model, standing for any of its versions: "opus" is claude-opus-5-5 as well. */
     private const ALIASES = ['opus', 'sonnet', 'haiku', 'fable'];
 
-    /** Whether two names may be the same model: equal, or one an alias and the other a version of it. */
+    /**
+     * The models a name stands for. One, except for a round that the AI tool moved to another model on the way: what it wrote is by
+     * "claude-opus-5-6 or claude-opus-5-5", since nothing tells which of the two wrote what (ProverController::ran).
+     * @return list<string>
+     */
+    public static function models(?string $name): array
+    {
+        return array_values(array_filter(array_map('trim', explode(' or ', (string)$name)), fn($m) => $m !== ''));
+    }
+
+    /** Whether two recorded names share a model, to the letter: a check by a model that may have written the work is not independent. */
+    public static function shareName(?string $a, ?string $b): bool
+    {
+        $names = fn(?string $m) => array_map('mb_strtolower', self::models($m));
+        return (bool)array_intersect($names($a), $names($b));
+    }
+
+    /** Whether two names may be the same model: one that either stands for is, equal or an alias of the other's version. */
     public static function sameModel(?string $a, ?string $b): bool
     {
-        $a = mb_strtolower(trim((string)$a)); $b = mb_strtolower(trim((string)$b));
+        foreach (self::models($a) as $x) foreach (self::models($b) as $y) if (self::sameOne($x, $y)) return true;
+        return false;
+    }
+
+    private static function sameOne(string $a, string $b): bool
+    {
+        $a = mb_strtolower($a); $b = mb_strtolower($b);
         if ($a === '' || $b === '') return false;
         if ($a === $b) return true;
         foreach ([[$a, $b], [$b, $a]] as [$x, $y]) if (in_array($x, self::ALIASES, true) && preg_match('/(^|[-_])' . preg_quote($x, '/') . '([-_]|$)/', $y)) return true;

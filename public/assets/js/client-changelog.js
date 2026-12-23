@@ -2,6 +2,11 @@
 // improvements, `fixed` lists bugs, each in one sentence a member understands. A version is released only with its entry here
 // (tests/client-changelog.test.mjs compares the first one with VERSION in client/oq.py).
 export const CLIENT_VERSIONS = [
+  { version: '1.26.52', date: '2026-12-23', title: 'Who wrote a fact, and what it repairs', new: [
+    'When a proof search proves again a result that was refused, the new fact names the one it repairs. Both pages link to each other, and the refused fact stays as it is.',
+  ], fixed: [
+    'When Claude Code moved a round of a proof search to an earlier model, its facts and notes kept the name of the model planned. They now name every model that worked in the round, and none of these counts as an independent check of them.',
+  ] },
   { version: '1.26.51', date: '2026-12-22', title: 'Settings you can compare with the defaults', new: [
     'Each setting that differs from its default is marked, with the default beside it, on Work, Limits and in a new proof search. **Reset to defaults** puts them all back.',
     'A setting left at its default follows the default of each new version. The ones earlier versions had saved are moved once.',

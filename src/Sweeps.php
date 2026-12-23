@@ -476,8 +476,8 @@ final class Sweeps
             // Regression: a check by the model that wrote the fact does not count, yet it used to mark the fact as checked for good.
             // It is checked again, by another model; the model that wrote it never takes it.
             $author = mb_strtolower(trim((string)$f['ai_model']));
-            if (array_filter((array)($tried[$f['id'] . ':' . $rev] ?? []), fn($m) => $author === '' || $m !== $author)) continue;
-            if ($model !== null && $author !== '' && mb_strtolower(trim($model)) === $author) continue;
+            if (array_filter((array)($tried[$f['id'] . ':' . $rev] ?? []), fn($m) => !Verification::shareName($m, $author))) continue;
+            if ($model !== null && Verification::shareName($model, $author)) continue;
             // Grouped by what the check reads, so that one task reads one text: the cited work when it has its PDF, else the source.
             $src = isset($works[$f['id']]) ? 'bib:' . $works[$f['id']] : ($first[$f['id']] ?? '');
             $groups[$src][] = [(int)$f['id'], $rev];

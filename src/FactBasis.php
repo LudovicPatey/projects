@@ -94,7 +94,7 @@ final class FactBasis
     /** The verdict of the latest source check by another model than the one that wrote the fact, or null. */
     public static function sourceVerdict(array $checks, ?string $factModel): ?string
     {
-        $same = fn($m) => (string)$factModel !== '' && mb_strtolower(trim((string)$factModel)) === mb_strtolower(trim((string)$m));
+        $same = fn($m) => Verification::shareName($factModel, $m);
         return (array_values(array_filter($checks, fn($c) => !$same($c['ai_model'])))[0] ?? null)['verdict'] ?? null;
     }
 

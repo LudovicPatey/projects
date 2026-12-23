@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { after, before, test } from 'node:test';
 import { startApp } from './harness.mjs';
-import { correctionView, repairStep, repairView } from '../public/assets/js/repair-model.js';
+import { correctionView, repairNote, repairStep, repairView } from '../public/assets/js/repair-model.js';
 import { proofDisputed } from '../public/assets/js/fact-proofs.js';
 
 const ANN = '0000-0002-1825-0097';
@@ -469,4 +469,10 @@ test('a fact taken from a paper is refereed with the paper; a flaw found without
   assert.equal(proofDisputed(f.reviews), false);
   assert.equal(proofDisputed([old]), false); assert.equal(proofDisputed([{ ...old, replaced_by_paper: false }]), true);
   assert.equal(f.repairs[0].state, 'closed', 'the repair of the replaced review closes');
+});
+
+test('a fact a proof search repaired says whether the repair was checked', () => {
+  assert.match(repairNote([{ status: 'unchecked', chain: 'ok' }]), /^No independent check accepted a repair yet\. This fact stays/);
+  assert.match(repairNote([{ status: 'unchecked', chain: 'ok' }, { status: 'ai_checked', chain: 'ok' }]), /^An independent check accepted a repair/);
+  assert.match(repairNote([{ status: 'ai_checked', chain: 'broken' }]), /^No independent/, 'one that rests on a refused fact is no way out');
 });

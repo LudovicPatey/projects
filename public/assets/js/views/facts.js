@@ -3,7 +3,7 @@ import { store, go, link, attempt, toast, refreshMentionables, refreshProject, u
 import { timeAgo, fullDate } from '../util.js';
 import { FactGraph, STATUS, PROOF_LABEL } from '../factgraph.js';
 import { factBadges, quietLabels, statementAddsToTitle, listedAsUnread } from '../fact-badges.js';
-import { correctionView, relinkView, repairView } from '../repair-model.js';
+import { correctionView, relinkView, repairNote, repairView } from '../repair-model.js';
 import { factTitle, formatFactHtml, FACT_KINDS, kindCounts, kindLabel, kindOf, parseExternalRefs, texLine } from '../fact-format.js';
 import { PROOF_STATE, primaryNote, primaryProof, proofDisputed, proofTally, resultOnlyBody, stance } from '../fact-proofs.js';
 import { asMath, checkedByAi, rephrasingState, shownRephrasing } from '../notation-model.js';
@@ -466,6 +466,8 @@ export const FactsView = {
         <p v-if="fact.variant_of?.length" class="fact-note"><icon name="link" :size="13"/><span>A variant of <template v-for="(x, i) in fact.variant_of" :key="x.id"><a :href="factLink(x.id)" :title="x.label"><math-text :text="x.title"/></a><template v-if="i < fact.variant_of.length - 1">, </template></template><template v-if="fact.variant_of.every((x) => x.asked)">, asked by a member</template><template v-else>: a special case or a weaker form of it, both kept</template>.</span></p>
         <p v-if="fact.variants?.length" class="fact-note"><icon name="link" :size="13"/><span>Variants: <template v-for="(x, i) in fact.variants" :key="x.id"><a :href="factLink(x.id)" :title="x.label"><math-text :text="x.title"/></a><template v-if="i < fact.variants.length - 1">, </template></template>.</span></p>
         <p v-if="fact.supersedes?.length" class="fact-note"><icon name="link" :size="13"/><span>Corrects <template v-for="(x, i) in fact.supersedes" :key="x.id"><a :href="factLink(x.id)" :title="x.label"><math-text :text="x.title"/></a><template v-if="i < fact.supersedes.length - 1">, </template></template>, whose statement was wrong.</span></p>
+        <p v-if="fact.repaired_by?.length" class="fact-note t-info"><icon name="link" :size="13"/><span><b>Repaired in</b> <template v-for="(x, i) in fact.repaired_by" :key="x.id"><a :href="factLink(x.id)" :title="x.label"><math-text :text="x.title"/></a> ({{ statuses[x.status]?.label || x.status }})<template v-if="i < fact.repaired_by.length - 1">; </template></template>, by a proof search. {{ repairNote(fact.repaired_by) }}</span></p>
+        <p v-if="fact.repair_of?.length" class="fact-note"><icon name="link" :size="13"/><span>Repairs <template v-for="(x, i) in fact.repair_of" :key="x.id"><a :href="factLink(x.id)" :title="x.label"><math-text :text="x.title"/></a><template v-if="i < fact.repair_of.length - 1">; </template></template>. What it repairs was refused or rests on a refused fact, and stays as it was.</span></p>
         <p v-if="fact.merged_from" class="fact-note"><icon name="layers" :size="13"/><span>{{ fact.merged_from }} was merged into this fact, as the same result.</span></p>
         <p v-else-if="mergedHere.length" class="fact-note"><icon name="layers" :size="13"/><span>{{ mergedHere.map((h) => h.other_label).join(', ') }} {{ mergedHere.length > 1 ? 'were' : 'was' }} merged into this fact, as the same result. <button class="link-btn" @click="openTab('trace')">History</button></span></p>
         <p v-if="fact.status === 'conjecture'" class="fact-note t-info"><icon name="lightbulb" :size="13"/><span>A conjecture: an open statement, not a result. It is not checked like one, and no proof search builds on it; a proof search may try to prove it. Once proved, record it as a theorem or lemma.</span></p>
@@ -827,6 +829,7 @@ export const FactsView = {
 </div>`,
   created() { this.graphViews = GRAPH_VIEWS; this.proofStates = PROOF_STATE; this.basis = BASIS; this.covers = COVERS; this.statuses = STATUS; this.verdicts = VERDICTS; this.leanLabels = LEAN; this.chainLabels = CHAIN; this.chainShort = { broken: 'Rests on a disputed fact', unproved: 'Rests on a disputed proof', unchecked: 'Rests on unchecked facts', incomplete: 'Rests on an outside result', conjectural: 'Rests on a conjecture' }; this.sourceChecks = SOURCE_CHECK; this.confidenceLabels = CONFIDENCE; this.citedVerdicts = { correct: 'Source states it', gap: 'Not as written', incorrect: 'Result is false' }; },
   methods: {
+    repairNote,
     factTitle, texLine, kindOf, kindLabel, stance, asMath, checkedByAi,
     jumpProof(id) { this.$el.querySelector?.(`[data-proof="${id}"]`)?.scrollIntoView({ block: 'start', behavior: 'smooth' }); },
     async askCorrection() {

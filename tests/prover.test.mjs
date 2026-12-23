@@ -202,3 +202,61 @@ test('only an AI client says what a strategy follows; a person\'s edit keeps it'
   q = (await app.call(ann, 'GET', `/api/questions/${q4}`)).data;
   assert.equal(by(ai).current_revision, 3); assert.deepEqual(by(team).followed_by, [], 'it no longer follows it');
 });
+
+// Regression (23 December 2026, rounds 384 and 385): Claude Code moved two sessions from Opus 5.6 to Opus 5.5 on the way, and what they
+// wrote stayed under the model planned, so that a check by the other one would have counted as independent.
+test('a round moved to another model records both, and neither is an independent check of its facts', async () => {
+  const both = 'claude-opus-5-6 or claude-opus-5-5';
+  const w = (await claim(key, { ai_model: 'claude-opus-5-6' })).data.round; assert.equal(w.kind, 'worker');
+  const post = (body) => app.call(key, 'POST', `/api/prover/rounds/${w.id}/facts`, { title: 'Moved', kind: 'lemma', statement: 'S moved.', proof: 'By the checked lemma.', depends_on: [id.checked], verifier: { model: 'claude-opus-5-5', report: 'Fine.' }, ...body });
+  const a = (await post()).data.id; const b = (await post({ statement: 'S moved too.', verifier: { model: 'gpt-5.6-sol', report: 'Fine.' } })).data.id;
+  // One it only verified, by the same model in an earlier batch, is not its work.
+  const old = (await app.call(key, 'POST', `/api/projects/${pid}/facts/batch`, { format: 'native', ai_model: 'claude-opus-5-6', facts: [{ ref: 'theirs', title: 'theirs', kind: 'lemma', labels: ['conclusion'], method: 'deduced', statement_text: 'S theirs.', proof_text: 'P theirs.' }] })).data.created[0].id;
+  await app.call(key, 'POST', `/api/prover/rounds/${w.id}/notes`, { kind: 'dead_end', claim: 'Moved note' });
+  const get = async (x) => (await app.call(ann, 'GET', `/api/facts/${x}`)).data;
+  assert.equal((await get(a)).status, 'ai_checked', 'before the end, Opus 5.5 seems independent');
+  const end = (body) => app.call(key, 'POST', `/api/prover/rounds/${w.id}/finish`, { seconds: 60, summary: 'Done.', ...body });
+  assert.equal((await app.call(bobKey, 'POST', `/api/prover/rounds/${w.id}/finish`, { ai_model: 'gpt-5.6-sol' })).status, 403, 'only its client says so');
+  assert.equal((await end({ ai_model: both })).status, 200);
+  const fa = await get(a); assert.equal(fa.ai_model, both); assert.equal(fa.status, 'unchecked'); assert.equal(fa.reviews[0].independent, false);
+  const fb = await get(b); assert.equal(fb.ai_model, both); assert.equal(fb.status, 'ai_checked', 'another model still checks it');
+  assert.equal((await get(old)).ai_model, 'claude-opus-5-6');
+  assert.equal((await app.call(key, 'GET', `/api/prover/campaigns/${cid}/notes`)).data.notes.find((n) => n.claim === 'Moved note').ai_model, both);
+  assert.equal((await app.call(ann, 'GET', `/api/prover/campaigns/${cid}`)).data.recent_rounds.find((x) => x.id === w.id).ai_model, both);
+  assert.equal((await end({ ai_model: 'gpt-5.6-sol' })).status, 409, 'a finished round is not relabelled');
+});
+
+test('a model name that cannot be one is ignored, and the round still ends', async () => {
+  for (const bad of ['', 'x'.repeat(121), '<b>opus</b>', 'claude-opus-5-6 or ', ['claude-opus-5-5'], 7, null, undefined]) {
+    const w = (await claim(key, { ai_model: 'claude-opus-5-6' })).data.round;
+    assert.equal((await app.call(key, 'POST', `/api/prover/rounds/${w.id}/finish`, { seconds: 1, ai_model: bad })).status, 200, String(bad));
+    assert.equal((await app.call(ann, 'GET', `/api/prover/campaigns/${cid}`)).data.recent_rounds.find((x) => x.id === w.id).ai_model, 'claude-opus-5-6', String(bad));
+  }
+});
+
+// Regression (23 December 2026): the search proved again facts 12197 and 12210, which were disputed, and nothing linked the new facts
+// to them: their pages still showed a refused result with no way to its repair.
+test('a fact that repairs a refused one is linked to it both ways, and the refused one stays', async () => {
+  const F = (ref, deps = []) => ({ ref, title: ref, kind: 'lemma', labels: ['conclusion'], method: 'deduced', statement_text: `S ${ref}.`, proof_text: `P ${ref}.`, depends_on: deps });
+  const made = Object.fromEntries((await app.call(key, 'POST', `/api/projects/${pid}/facts/batch`, { format: 'native', ai_model: 'gpt-5.6-sol', facts: [F('refused'), F('above', ['refused']), F('fine')] })).data.created.map((x) => [x.ref, x.id]));
+  assert.ok((await app.call(ann, 'POST', `/api/facts/${made.refused}/reviews`, { verdict: 'incorrect', body_html: '<p>False step.</p>' })).status < 300);
+  const w = (await claim()).data.round;
+  const post = (body) => app.call(key, 'POST', `/api/prover/rounds/${w.id}/facts`, { title: 'Repair', kind: 'lemma', statement: 'S refused, with a proof.', proof: 'By the checked lemma.', depends_on: [id.checked], verifier: { model: 'claude-opus-5-5', report: 'Fine.' }, ...body });
+  const r = await post({ repairs: [made.refused, made.above, made.fine, 999999] });
+  assert.equal(r.status, 201, JSON.stringify(r.data)); assert.deepEqual(r.data.repairs, [made.refused, made.above]);
+  assert.deepEqual(r.data.repairs_refused.map((x) => x.id), [made.fine, 999999], 'a wrong link never costs the fact');
+  const get = async (x) => (await app.call(ann, 'GET', `/api/facts/${x}`)).data;
+  const refused = await get(made.refused);
+  assert.equal(refused.status, 'disputed'); assert.equal(refused.retracted_at, null); assert.deepEqual(refused.superseded_by, []);
+  assert.deepEqual(refused.repaired_by.map((x) => [x.id, x.status]), [[r.data.id, 'unchecked']]);
+  assert.deepEqual((await get(r.data.id)).repair_of.map((x) => x.id), [made.refused, made.above]);
+  assert.deepEqual((await get(made.fine)).repaired_by, []);
+  const ctx = Object.fromEntries((await app.call(key, 'GET', `/api/projects/${pid}/proving-context`)).data.facts.map((x) => [x.id, x]));
+  assert.deepEqual(ctx[made.refused].repaired_by, [r.data.id], 'the next search finds the repair'); assert.equal(ctx[made.fine].repaired_by, undefined);
+  assert.equal((await post({ statement: 'S many.', repairs: Array.from({ length: 5000 }, (_, i) => i + 500000) })).data.repairs_refused.length, 20, 'the answer stays short');
+  assert.equal((await post({ statement: 'S odd.', repairs: 'x' })).status, 201);
+  // A repair that is retracted is no longer one.
+  assert.ok((await app.call(ann, 'POST', `/api/facts/${r.data.id}/retract`, { reason: 'Wrong.' })).status < 300);
+  assert.deepEqual((await get(made.refused)).repaired_by, []);
+  await app.call(key, 'POST', `/api/prover/rounds/${w.id}/finish`, { seconds: 1 });
+});

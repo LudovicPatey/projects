@@ -638,11 +638,13 @@ final class AiTaskController
         if ($m === '' || in_array($m, ['claude', 'codex'], true) || str_contains($m, 'default model')) return false;
         $f = Db::one('SELECT ai_model, current_revision, retracted_at FROM facts WHERE id = ?', [$t['source_id']]);
         if (!$f || $f['retracted_at']) return false;
-        $author = strtolower(trim((string)$f['ai_model']));
-        if ($author === $m || ModelOrder::atLeast($author, $m)) return false;
-        // An alias names a line whose exact version is not known yet: it cannot review its own line.
-        if (in_array($m, ['opus', 'sonnet', 'haiku'], true) && preg_match('/^claude-(?:\d+(?:-\d+)?-)?(?:opus|sonnet|haiku)/', $author)) return false;
-        if ($m === 'fable' && str_starts_with($author, 'claude-fable')) return false;
+        // Each model that may have written it: a round moved on the way names two (ProverController::ran).
+        foreach (\App\Verification::models(strtolower((string)$f['ai_model'])) as $author) {
+            if ($author === $m || ModelOrder::atLeast($author, $m)) return false;
+            // An alias names a line whose exact version is not known yet: it cannot review its own line.
+            if (in_array($m, ['opus', 'sonnet', 'haiku'], true) && preg_match('/^claude-(?:\d+(?:-\d+)?-)?(?:opus|sonnet|haiku)/', $author)) return false;
+            if ($m === 'fable' && str_starts_with($author, 'claude-fable')) return false;
+        }
         return !Db::value("SELECT 1 FROM fact_reviews WHERE fact_id = ? AND revision_no = ? AND reviewer_kind = 'agent' AND LOWER(ai_model) = ?", [$t['source_id'], $f['current_revision'], $m]);
     }
 

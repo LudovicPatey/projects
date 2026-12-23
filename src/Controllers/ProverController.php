@@ -13,6 +13,7 @@ use App\Request;
 use App\Response;
 use App\RouteBoard;
 use App\Sanitizer;
+use App\Verification;
 
 /**
  * The native prover (docs/PROVER.md): a campaign on a question or a project, which the clients of members work on in rounds.
@@ -37,6 +38,7 @@ final class ProverController
     private const STRONG_SHARE = 5;
     private const STRONG_OF = 10;
     private const MAX_LANES = 8;
+    private const MAX_REPAIRS = 5; // refused facts one new fact may repair
     public const AUDIT_EVERY = 4 * 3600;  // the lead's macro audit, recorded as a checkpoint (after Pharos)
 
     // ----- campaigns -----
@@ -318,7 +320,7 @@ final class ProverController
 
     public static function finish(Request $r): never
     {
-        $x = self::round($r->int('id'), true);
+        $x = self::ran(self::round($r->int('id'), true), $r);
         AiTaskController::seen(Auth::id(), (string)$x['client_name'], $x['ai_model']);
         $failed = $r->input('error') !== null && trim((string)$r->input('error')) !== '';
         Db::update('prover_rounds', ['status' => $failed ? 'failed' : 'done', 'finished_at' => Db::now(), 'seconds' => max(0, min(86400, (int)$r->input('seconds'))),
@@ -364,6 +366,7 @@ final class ProverController
     {
         $x = self::round($r->int('id'), true);
         if ($x['kind'] !== 'lead') throw new HttpError(409, 'This is not a lead round.');
+        $x = self::ran($x, $r);
         $text = fn($k, $n) => mb_substr(trim(is_scalar($r->input($k)) ? (string)$r->input($k) : ''), 0, $n);
         $lanes = [];
         foreach (array_slice((array)$r->input('lanes', []), 0, self::MAX_LANES) as $l) {
@@ -601,8 +604,9 @@ final class ProverController
         self::assertUsable($pid, $deps);
         $kind = in_array($r->str('kind'), ['lemma', 'proposition', 'theorem', 'corollary', 'observation', 'counterexample'], true) ? $r->str('kind') : 'lemma';
         $glossary = array_filter((array)$r->input('glossary', []), fn($v, $k) => is_string($k) && is_string($v), ARRAY_FILTER_USE_BOTH);
+        [$repairs, $refused] = self::repairs($pid, (array)$r->input('repairs', []));
         // The fact, its review, the round's count and the note in one step: a failure halfway left a verified fact with no review.
-        [$fid, $f] = Db::tx(function () use ($r, $x, $pid, $kind, $glossary, $deps, $vModel, $v) {
+        [$fid, $f] = Db::tx(function () use ($r, $x, $pid, $kind, $glossary, $deps, $vModel, $v, $repairs) {
         if (!Db::isSqlite()) Db::value('SELECT id FROM prover_rounds WHERE id = ? FOR UPDATE', [$x['id']]);
         $n = (int)Db::value('SELECT COUNT(*) FROM facts WHERE project_id = ? AND external_id LIKE ?', [$pid, "prover-r{$x['id']}-%"]) + 1;
         $fid = FactController::addFact($pid, ['title' => $r->str('title'), 'kind' => $kind, 'labels' => [$kind === 'counterexample' ? 'counterexample' : 'conclusion'], 'method' => 'deduced',
@@ -615,11 +619,13 @@ final class ProverController
             'body_html' => Sanitizer::clean(Sanitizer::textToHtml('The prover\'s verifier accepted this proof, assuming the facts it relies on. ' . mb_substr((string)($v['report'] ?? ''), 0, 20000), $pid))['html'],
             'created_at' => $now, 'updated_at' => $now]);
         Db::run('UPDATE prover_rounds SET facts = facts + 1 WHERE id = ?', [$x['id']]);
-        self::note($x, 'conclusion', $r->str('statement'), 'Verified and recorded as ' . $f['label'], $fid, false);
+        foreach ($repairs as $old) Db::insert('fact_supersessions', ['project_id' => $pid, 'old_fact_id' => $old, 'new_fact_id' => $fid, 'correction_id' => null,
+            'from_source' => 0, 'relation' => 'repairs', 'created_by' => Auth::id(), 'created_at' => $now]);
+        self::note($x, 'conclusion', $r->str('statement'), 'Verified and recorded as ' . $f['label'] . ($repairs ? '. It repairs fact ' . implode(', ', $repairs) : ''), $fid, false);
         return [$fid, $f];
         });
-        Activity::touch($pid, 'fact', $fid, 'updated');
-        Response::json(['id' => $fid, 'label' => $f['label']], 201);
+        foreach ([$fid, ...$repairs] as $touched) Activity::touch($pid, 'fact', $touched, 'updated');
+        Response::json(['id' => $fid, 'label' => $f['label']] + ($repairs ? ['repairs' => $repairs] : []) + ($refused ? ['repairs_refused' => $refused] : []), 201);
     }
 
     /** A proof the verifier rejected: shared as a verification note, so that no worker repeats it. */
@@ -686,6 +692,58 @@ final class ProverController
 
     // ----- helpers -----
 
+    /**
+     * The round, under the models that really worked in it. A round is claimed for one model, but Claude Code moves some sessions to an
+     * earlier one after its safety check, and what they wrote stayed under the model that was planned (23 December 2026): a check by
+     * the model that had written the proof then counted as independent. The client says at the end which models worked. Nothing tells
+     * which one wrote what, so everything the round recorded is by "one or the other" (Verification::models). A name that cannot be
+     * one is ignored: it must not keep the round from ending.
+     */
+    private static function ran(array $x, Request $r): array
+    {
+        $was = (string)$x['ai_model'];
+        $said = is_string($r->input('ai_model')) ? trim((string)$r->input('ai_model')) : '';
+        if ($said === '' || $said === $was || strlen($said) > 120 || preg_match('/^[\w.:\/\[\]-]+( or [\w.:\/\[\]-]+)*$/D', $said) !== 1) return $x;
+        $facts = array_map('intval', array_column(Db::all('SELECT id FROM facts WHERE project_id = ? AND external_id LIKE ?', [$x['project_id'], "prover-r{$x['id']}-%"]), 'id')); // those it wrote, not those it only verified
+        Db::tx(function () use ($x, $was, $said, $facts) {
+            Db::update('prover_rounds', ['ai_model' => $said], 'id = :id', ['id' => $x['id']]);
+            foreach (['prover_notes', 'prover_checkpoints'] as $t) Db::update($t, ['ai_model' => $said], 'round_id = :id AND ai_model = :was', ['id' => $x['id'], 'was' => $was]);
+            // A text somebody else revised since has its own author.
+            foreach ($facts as $f) {
+                Db::update('facts', ['ai_model' => $said], 'id = :id AND ai_model = :was', ['id' => $f, 'was' => $was]);
+                Db::update('fact_revisions', ['ai_model' => $said], 'fact_id = :id AND revision_no = 1 AND ai_model = :was', ['id' => $f, 'was' => $was]);
+            }
+        });
+        foreach ($facts as $f) Activity::touch((int)$x['project_id'], 'fact', $f, 'updated');
+        return ['ai_model' => $said] + $x;
+    }
+
+    /**
+     * The refused facts a new fact repairs, and those it cannot, with why. A proved fact is never refused for a wrong link: its proof is
+     * checked, and only the link is left out. A repaired fact is one whose proof or statement is disputed, or that rests on such a fact.
+     * @return array{0: list<int>, 1: list<array{id: int, why: string}>}
+     */
+    private static function repairs(int $pid, array $ids): array
+    {
+        $ids = array_values(array_unique(array_map('intval', array_filter($ids, 'is_numeric'))));
+        if (!$ids) return [[], []];
+        $byId = array_column(FactController::graph($pid)['facts'], null, 'id');
+        $good = []; $refused = [];
+        foreach ($ids as $i => $id) {
+            $f = $byId[$id] ?? null;
+            $why = match (true) {
+                $i >= self::MAX_REPAIRS => 'One fact repairs at most ' . self::MAX_REPAIRS . ' others.',
+                !$f => 'It is not in this project.',
+                $f['retracted_at'] !== null => 'It is retracted.',
+                !in_array($f['status'], ['disputed', 'proof_disputed'], true) && !in_array($f['chain'], ['broken', 'unproved'], true) => 'Nothing disputes it or what it rests on.',
+                default => null,
+            };
+            if ($why === null) $good[] = $id;
+            elseif (count($refused) < 20) $refused[] = ['id' => $id, 'why' => $why];
+        }
+        return [$good, $refused];
+    }
+
     /** Every fact a prover fact relies on must be one it may build on. */
     private static function assertUsable(int $pid, array $deps): void
     {
@@ -731,10 +789,10 @@ final class ProverController
      */
     private static function routes(array $x, array $was, mixed $raw, int $lanes, ?string $worker): array
     {
-        $worked = [];
+        $worked = array_fill(0, self::MAX_LANES, []);
         if ($was['routes'] ?? []) {
             foreach (Db::all("SELECT DISTINCT lane, ai_model FROM prover_rounds WHERE campaign_id = ? AND kind = 'worker' AND status <> 'failed' AND started_at >= ? AND lane IS NOT NULL AND ai_model IS NOT NULL",
-                [$x['campaign_id'], (string)($was['at'] ?? '')]) as $w) $worked[(int)$w['lane']][] = (string)$w['ai_model'];
+                [$x['campaign_id'], (string)($was['at'] ?? '')]) as $w) array_push($worked[(int)$w['lane']], ...Verification::models((string)$w['ai_model']));
         }
         $closers = RouteBoard::closers($raw);
         $usable = $closers ? array_intersect_key(FactController::usable(array_column(FactController::graph((int)$x['project_id'])['facts'], null, 'id')), array_flip($closers)) : [];

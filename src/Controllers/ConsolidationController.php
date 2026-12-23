@@ -176,7 +176,7 @@ final class ConsolidationController
     public static function forPeople(array $s): ?string
     {
         if ($s['kind'] !== 'same') return null;
-        $row = Db::one('SELECT new_fact_id, relation, correction_id FROM fact_supersessions WHERE new_fact_id IN (?, ?) AND undone_at IS NULL ORDER BY id LIMIT 1', [(int)$s['fact_id'], (int)$s['other_fact_id']]);
+        $row = Db::one('SELECT new_fact_id, relation, correction_id FROM fact_supersessions WHERE new_fact_id IN (?, ?) AND relation <> \'repairs\' AND undone_at IS NULL ORDER BY id LIMIT 1', [(int)$s['fact_id'], (int)$s['other_fact_id']]);
         if (!$row) return null;
         $f = Db::one('SELECT title, label FROM facts WHERE id = ?', [(int)$row['new_fact_id']]);
         $name = '“' . (string)($f['title'] ?? '' ?: ($f['label'] ?? '#' . $row['new_fact_id'])) . '”';
