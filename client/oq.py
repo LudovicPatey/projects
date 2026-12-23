@@ -58,7 +58,7 @@ import webbrowser
 import zipfile
 import zlib
 
-VERSION = "1.26.52"
+VERSION = "1.26.53"
 # The oldest desktop app this engine runs in. Raise it, with the app's version, only when the app itself must change (main.js,
 # engine.js, or a module the packaged build lacks): its users then get the full installer instead of an engine update.
 MIN_SHELL_VERSION = "1.26.0"
@@ -3838,8 +3838,15 @@ def billing_problem(provider, limits):
     return problem
 
 
-def guard(provider):
-    limits = load_limits()
+def search_limits():
+    """The limits of a proof search. It is started by hand with its own running time: the daily caps of background work (tasks,
+    computing minutes, tokens) do not cut it short. With the Balanced caps (120 minutes, 2 million tokens) two agents stopped within
+    the hour."""
+    return {**load_limits(), "tasks_per_day": 0, "minutes_per_day": 0, "tokens_per_day": 0}
+
+
+def guard(provider, limits=None):
+    limits = limits or load_limits()
     renew_signin_holds()
     problem = billing_problem(provider, limits)
     if problem:
@@ -4484,9 +4491,7 @@ def verifier_block(verifier, provider):
 
 def danus_block(run):
     """(reason, retry_at, reading_failed) when a proof search must not run now. The stricter of the run's and the general limits applies."""
-    # A proof search is started by hand with its own running time: the daily caps of background work (tasks, computing minutes,
-    # tokens) do not cut it short. With the Balanced caps (120 minutes, 2 million tokens) two agents stopped within the hour.
-    limits = {**load_limits(), "tasks_per_day": 0, "minutes_per_day": 0, "tokens_per_day": 0}
+    limits = search_limits()
     renew_signin_holds()
     now = time.time()
     claude = run.get("engine") == "claude"  # no percentage to read: the caps and Claude's own limit messages apply
@@ -4530,6 +4535,8 @@ PROVER_WORKER = """You are a worker of the project's prover: a mathematician sol
 workers and under a lead who steers you. Read PROBLEM.md in the current folder: the problem, the project's notation, the lead's guidance and
 your lane. Your lane is your part of the work this round; when it is done, work on the most useful open direction of the main problem.
 When PROBLEM.md gives earlier rounds on your lane, they followed this same plan: continue from where they stopped, and do not redo it.
+When it gives facts proved since the lead's plan, the plan does not know them: read those that touch your lane first, build on them, and
+never prove one again. guidance_read gives those that other workers prove while you work, as "proved_since_plan".
 
 {rules}
 
@@ -4563,10 +4570,13 @@ what you give to the tools is. Do not end after a first assessment: work until t
 PROVER_AGAIN_SECONDS = 30
 
 PROVER_VERIFIER = """You are the verifier of the project's prover: the sole authority on correctness. A worker submits the statement and proof in
-claim.json; the facts it cites are in claim.json too, with their statements, and you may assume them. Check the proof in order, item by item:
+claim.json; the facts it cites are in claim.json too, with their statements, and you may assume them. Its "named_facts" are those the
+text names without citing them, with their statements, so that you can check what is said of them. When a step of the proof relies on one,
+put its id in "relies_on": the platform then records it as cited. You may assume it if its "usable" is true; otherwise that step is a gap.
+A fact named only for comparison, for its method or as a remark is not relied on. Check the proof in order, item by item:
 the logical validity of each inference, the correct use of each cited fact (it says exactly what the step needs, with its hypotheses),
 missing assumptions, unjustified jumps, and hypotheses of the statement that are never used without a reason. A step that relies on a
-result neither cited nor standard undergraduate mathematics is a gap. Every symbol must be defined in the statement, the glossary, the
+result neither cited, named there and usable, nor standard undergraduate mathematics is a gap. Every symbol must be defined in the statement, the glossary, the
 project's notation or a cited fact. Do not run any computation, and do not search the web.
 "verdict" is "correct" only if there is no critical error and no gap; otherwise "wrong". In "report", list each critical error and each gap
 with its location. In "repair_hints", say what the worker must change, critical errors first."""
@@ -4689,7 +4699,8 @@ CHECKPOINT_FIELDS = {"write": {"type": "boolean"}, "trigger": {"type": "string"}
                      "expected": {"type": "string"}, "dangerous": {"type": "string"}, "changes": {"type": "string"}}
 
 PROVER_SCHEMAS = {
-    "verify": strict({"verdict": {"type": "string", "enum": ["correct", "wrong"]}, "report": {"type": "string"}, "repair_hints": {"type": "string"}}),
+    "verify": strict({"verdict": {"type": "string", "enum": ["correct", "wrong"]}, "report": {"type": "string"}, "repair_hints": {"type": "string"},
+                      "relies_on": {"type": "array", "items": {"type": "integer"}}}),
     "source": strict({"verdict": {"type": "string", "enum": ["confirmed", "secondhand", "differs", "not_found"]}, "explanation": {"type": "string"}}),
     "lead": strict({"summary": {"type": "string"}, "elaboration": {"type": "string"}, "guidance": {"type": "string"},
                     "lanes": {"type": "array", "items": strict({"title": {"type": "string"}, "task": {"type": "string"}, "hard": {"type": "boolean"}})},
@@ -4706,7 +4717,7 @@ PROVER_TOOLS = [
      "inputSchema": {"type": "object", "properties": {"query": {"type": "string"}, "kinds": {"type": "array", "items": {"type": "string"}}, "limit": {"type": "integer"}}, "required": ["query"]}},
     {"name": "note_add", "description": "Share a note: kind is conclusion, example, counterexample, proof_attempt, plan, dead_end, direction or obstacle. Verifiable kinds need their evidence.",
      "inputSchema": {"type": "object", "properties": {"kind": {"type": "string"}, "claim": {"type": "string"}, "evidence": {"type": "string"}}, "required": ["kind", "claim"]}},
-    {"name": "fact_submit", "description": "Submit a self-contained result with its complete proof. A fresh verifier judges it; if it is correct, it becomes a fact of the project and its id is returned, otherwise you get repair hints. depends_on lists the ids of the usable facts the proof cites. repairs lists the refused facts (disputed, or resting on a disputed fact) whose place this result takes: they stay as they are, linked to it.",
+    {"name": "fact_submit", "description": "Submit a self-contained result with its complete proof. A fresh verifier judges it; if it is correct, it becomes a fact of the project and its id is returned, otherwise you get repair hints. depends_on lists the ids of the usable facts the proof cites: every fact a step relies on, but not one named only as a remark. repairs lists the refused facts (disputed, or resting on a disputed fact) whose place this result takes: they stay as they are, linked to it.",
      "inputSchema": {"type": "object", "properties": {"title": {"type": "string"}, "kind": {"type": "string", "enum": ["lemma", "proposition", "theorem", "corollary", "observation", "counterexample"]},
                      "statement": {"type": "string"}, "proof": {"type": "string"}, "depends_on": {"type": "array", "items": {"type": "integer"}},
                      "glossary": {"type": "object", "additionalProperties": {"type": "string"}}, "repairs": {"type": "array", "items": {"type": "integer"}}}, "required": ["title", "statement", "proof"]}},
@@ -4747,6 +4758,20 @@ LEAD_NOTE_KINDS = ("plan", "direction", "obstacle", "dead_end")
 # These checks can refuse, never accept: correctness is the verifier's.
 VACUOUS_PROOFS = ("todo", "fixme", "tbd", "to be done", "see above", "see below", "obvious", "obviously true", "trivial", "trivially true",
                   "left as exercise", "left to the reader", "exercise for the reader", "by inspection", "by definition", "clear", "clearly", "qed")
+
+
+# "fact 12", "Facts 12, 13(1) and 14": the numbers a text gives as facts.
+FACT_NAMED = re.compile(r"\bfacts?[\s~]+((?:\[?#?\d{1,9}\]?(?:\s?\([^()\s]{1,12}\))*(?:\s*(?:,\s*and|,|;|and|or|&|to)\s*(?=\[?#?\d))?)+)", re.I)
+
+
+def facts_named(*texts):
+    """The ids that texts may give as facts: first those after the word "fact", then the bare numbers of three digits or more outside
+    formulas ("the class of 12387", which the first version missed on 23 December 2026). A bare number can also be a year or a bound: the
+    caller keeps those that are facts of the project, and showing one too many to the verifier costs little."""
+    lists = [m.group(1) for t in texts for m in FACT_NAMED.finditer(str(t or ""))]
+    said = [i for x in lists for i in re.findall(r"(?<![\w.(])\d{1,9}(?![\w.]*\))", re.sub(r"\([^()]*\)", "", x))]
+    bare = [i for t in texts for i in re.findall(r"(?<![\w.])\d{3,9}(?!\w|\.\d)", re.sub(r"\$\$.*?\$\$|\$[^$]*\$", " ", str(t or ""), flags=re.S))]
+    return list(dict.fromkeys(int(i) for i in said + bare))
 
 
 def proof_precheck(statement, proof):
@@ -5028,7 +5053,14 @@ class ProverToolbox:
         mine = lanes[lane] if lane is not None and lane < len(lanes) else None
         self.plan = g.get("round")
         waiting = [{"text": i["text"], "at": i["at"]} for i in c.get("instructions") or [] if i.get("status") == "waiting"]
+        try:
+            self.refresh()
+        except (ApiError, OSError):
+            pass  # the guidance is worth more than the newest facts
+        news, _ = since_plan(self, self.plan, self.round.get("id"))
+        self.saw("shown", [f["id"] for f in news])
         return {"summary": g.get("summary"), "guidance": g.get("guidance"), "your_lane": mine, "lanes": lanes, "updated_at": g.get("at"), "status": c.get("status"),
+                **({"proved_since_plan": [{k: v for k, v in self.brief(f).items() if k in ("id", "title", "usable")} for f in news]} if news else {}),
                 **({"member_instructions": waiting, "member_instructions_note": "The lead has not taken these into its guidance yet: follow them where they concern your lane."} if waiting else {})}
 
     def tool_lane_done(self, report):
@@ -5165,15 +5197,27 @@ class ProverToolbox:
                              "in a fresh session. These checks are not independent: the platform still asks for an independent review.")
         return run_ai(own, prompt, schema, folder, model if other == own else verifier_model_for(own), web, timeout, **group, **work_effort(own, "review"))
 
-    def verify(self, statement, proof, deps, glossary):
-        """A fresh verifier session, in its own folder, with only the claim and the facts it cites."""
+    NAMED_MAX = 20
+
+    def verify(self, statement, proof, deps, glossary, own=None):
+        """A fresh verifier session, in its own folder, with only the claim, the facts it cites and those it names without citing them.
+        On 23 December 2026 a correct proof was refused because it named fact 12374, absent from depends_on: the verifier could not read
+        it. Of the 409 facts before it, 47 named one this way, nearly always as a remark, so the text is not refused for that."""
+        named = [self.facts[i] for i in facts_named(statement, proof) if i in self.facts and i not in deps and i != own][:self.NAMED_MAX]
         cited = [{"id": i, "label": self.facts[i]["label"], "statement": self.facts[i]["statement"]} for i in deps if i in self.facts]
         with ai_folder("oq-verify-") as tmp:
             folder = pathlib.Path(os.path.realpath(tmp))
             (folder / "claim.json").write_text(json.dumps({"statement": statement, "proof": proof, "glossary": glossary or {}, "cited_facts": cited,
+                                                            "named_facts": [{"id": f["id"], "label": f["label"], "usable": bool(f.get("usable")), "statement": f["statement"]} for f in named],
                                                             "project_notation": self.notation}, ensure_ascii=False, indent=1), encoding="utf-8")
             prompt = f"{SAFETY}\n\n{PROVER_VERIFIER}\n\nRead claim.json in the current folder to begin."
             answer, model, seconds = self.checked_by_verifier(prompt, PROVER_SCHEMAS["verify"], folder, self.opts.verifier_model, False, self.opts.verify_timeout)
+        said = answer.get("relies_on")
+        relied = {int(i) for i in said if str(i).isdigit()} if isinstance(said, list) else set()
+        answer = {**answer, "relies_on": [f["id"] for f in named if f["id"] in relied]}  # only what the text names: never an id the AI makes up
+        loose = [f["id"] for f in named if f["id"] in relied and not f.get("usable")]
+        if loose and answer.get("verdict") == "correct":
+            answer.update(verdict="wrong", repair_hints=f"The proof relies on facts {loose}, which are not usable: verify them with fact_verify, or do without them.")
         return answer, model, seconds
 
     def not_repairable(self, ids):
@@ -5204,13 +5248,16 @@ class ProverToolbox:
         if answer.get("verdict") != "correct":
             self.api.post(f"/api/prover/rounds/{self.round['id']}/rejected", {"statement": statement, "hints": f"{answer.get('repair_hints') or ''}\n\n{answer.get('report') or ''}"})
             return {"accepted": False, "repair_hints": answer.get("repair_hints"), "report": answer.get("report")}
+        added = answer.get("relies_on") or []
+        deps = sorted({*deps, *added})
+        self.saw("cited", added)
         r = self.api.post(f"/api/prover/rounds/{self.round['id']}/facts", {"title": title, "kind": kind, "statement": statement, "proof": proof, "depends_on": deps,
                                                                            "glossary": glossary or {}, "ai_model": self.opts.model_used, **({"repairs": repairs} if repairs else {}),
                                                                            "verifier": {"model": model, "report": answer.get("report") or "", "seconds": seconds}})
         self.refresh(force=True)
         if getattr(self.opts, "on_fact", None):
             self.opts.on_fact(r["id"])
-        return {"accepted": True, "fact_id": r["id"], "label": r["label"], **{k: r[k] for k in ("repairs", "repairs_refused") if r.get(k)}}
+        return {"accepted": True, "fact_id": r["id"], "label": r["label"], **({"depends_on_added": added} if added else {}), **{k: r[k] for k in ("repairs", "repairs_refused") if r.get(k)}}
 
     def tool_fact_verify(self, id):
         self.refresh()
@@ -5222,11 +5269,12 @@ class ProverToolbox:
         bad = self.unusable(f["deps"])
         if bad:
             return {"accepted": False, "error": f"It relies on facts {bad} that are not usable yet: verify those first."}
-        answer, model, seconds = self.verify(f["statement"], f["proof"], f["deps"], f.get("glossary"))
+        answer, model, seconds = self.verify(f["statement"], f["proof"], f["deps"], f.get("glossary"), own=f["id"])
         ok = answer.get("verdict") == "correct"
         try:
             self.api.post(f"/api/facts/{f['id']}/reviews", {"verdict": "correct" if ok else "gap", "statement": "true" if ok else "unsure", "ai_model": model, "generation_seconds": seconds,
                                                             "body_text": ("The prover's verifier accepted this proof, assuming the facts it relies on. " if ok else "The prover's verifier did not accept this proof. ")
+                                                            + (f"It also relies on facts it names without citing them: {', '.join(map(str, answer['relies_on']))}. " if answer.get("relies_on") else "")
                                                             + (answer.get("report") or "")})
         except ApiError as e:
             return {"accepted": ok, "note": f"The verdict could not be recorded: {e}"}
@@ -5397,6 +5445,32 @@ def questions_text(api, campaign):
 LANE_ROUNDS = 6  # the earlier rounds on a lane that its next worker is told of
 
 
+SINCE_PLAN = 30  # facts, the newest
+
+
+def since_plan(box, plan, own=None):
+    """The facts this search proved after the lead gave its plan, on every lane, the newest first, and how many there are. On
+    23 December 2026 a round proved fact 12358 on one lane, and the next one, on the other lane, spent its time proving it again
+    (12359): a worker was told of the earlier rounds of its own lane only."""
+    if plan is None:
+        return [], 0
+    ids = dict.fromkeys(n["fact_id"] for n in reversed(getattr(box, "notes", None) or []) if n.get("kind") == "conclusion" and n.get("fact_id")
+                        and (n.get("round_id") or 0) > plan and n.get("round_id") != own)
+    found = [box.facts[i] for i in ids if i in box.facts]
+    return found[:SINCE_PLAN], len(found)
+
+
+def since_plan_text(box, plan, own=None):
+    found, n = since_plan(box, plan, own)
+    if not found:
+        return ""
+    box.saw("given", [f["id"] for f in found])
+    lines = [f"- {f['id']} ({f['status']}{', usable' if f.get('usable') else ''}): {f['title']} — {' '.join(str(f['statement']).split())[:600]}" for f in found]
+    more = f" The {len(found)} newest of {n}: fact_search finds the others." if n > len(found) else ""
+    return ("## Facts proved since the lead's plan\n\nWorkers on every lane proved these after the lead wrote the plan, which does not know them: they may settle "
+            f"a part of your lane. Read those that touch it in full with fact_read before anything else, and do not prove them again.{more}\n\n" + "\n".join(lines))
+
+
 def lane_history(campaign, round_, rounds):
     """What the rounds before this one did on its lane since the lead gave the plan. On 22 December 2026 three rounds of a search began
     on work that an earlier round of the same plan had finished: nothing told them of it."""
@@ -5421,6 +5495,7 @@ def prover_problem(campaign, toolbox, round_):
              closest_text(toolbox) if round_ is not None else "",
              f"## Your lane: {lane['title']}\n\n{lane['task']}" if lane else "## Your lane\n\nFree: choose the most useful open direction.",
              lane_history(campaign, round_, campaign.get("recent_rounds")) if lane else "",
+             since_plan_text(toolbox, g.get("round"), round_.get("id")) if round_ is not None and getattr(toolbox, "role", "") == "worker" else "",
              # Only while a lead writes the next plan, or could not.
              f"This lane was reported finished: {lane['done'].get('report')}\n\nDo not redo it: work on the most useful open direction of the main problem." if lane and lane.get("done") else ""]
     return "\n\n".join(x for x in parts if x)
@@ -5809,7 +5884,7 @@ class ProverRun:
 
     def worker(self, n, campaign_id):
         while not self.stopping():
-            allowed, why, retry, _ = guard(self.opts.provider)
+            allowed, why, retry, _ = guard(self.opts.provider, search_limits())
             if not allowed:
                 say(f"{time.strftime('%H:%M:%S')}  Worker {n} on hold: {why}")
                 if self.opts.once:
@@ -5904,6 +5979,9 @@ def cmd_prove(a):
                                                                 "goal": a.goal or "", **({"lead_mode": a.lead_mode} if a.lead_mode else {})})
     if len(qids) > 1 and c.get("question_ids") != qids:
         raise Stop("This platform runs a proof search on one question at a time: update it, or give one --question.")
+    if (a.goal or "").strip()[:4000] not in ("", (c.get("goal") or "").strip()):
+        say(f"A search is already under way on this question (campaign {c['id']}): it keeps the instructions it was started with, and --goal is not used. "
+            "To change its direction, write an instruction to the lead in the conversation of a search started from the app.")
     if a.lead and c.get("lead_mode") != "continuous":
         say("This campaign has a periodic lead: --lead has no effect. Start it with --lead-mode continuous to have a lead session run all the time.")
     try:
@@ -7664,7 +7742,7 @@ def parser():
     pv.add_argument("action", choices=["run", "stop", "status", "stats"])
     pv.add_argument("--project", type=int)
     pv.add_argument("--question", type=int, action="append", help="a question to work on, alone (repeat for several; default: the whole project)")
-    pv.add_argument("--goal", help="instructions for the campaign")
+    pv.add_argument("--goal", help="instructions for a new search; one already under way on the question keeps its own")
     pv.add_argument("--workers", type=int, default=2, help="parallel workers on this computer, 1 to 8")
     pv.add_argument("--minutes", type=int, default=120, help="running time of this computer, 0 for no limit")
     pv.add_argument("--round-minutes", type=int, default=30, help="maximum length of one worker session")
@@ -8254,7 +8332,7 @@ function chatMarkdown(source,singleLine=false){
       const token=save(`<span class="chat-math${big?' display':''}" title="${e(tex)}">${html}</span>`);
       return big?'\n\n'+token+'\n\n':token;
     });
-  const inline=s=>e(s).replace(/\*\*([^*\n]+)\*\*/g,'<strong>$1</strong>').replace(/(^|[\s(])\*([^*\n]+)\*(?=$|[\s.,)])/g,'$1<em>$2</em>');
+  const inline=s=>e(s).replace(/\*\*(?![\s)])([^*\n]*[^*\n\s(])\*\*/g,'<strong>$1</strong>').replace(/(^|[\s(])\*(?![\s)])([^*\n]*[^*\n\s(])\*(?=$|[\s.,)])/g,'$1<em>$2</em>');
   const restore=s=>s.replace(/\0(\d+)\0/g,(_,i)=>blocks[i]);
   if(singleLine)return restore(e(text.replace(/\n/g,' ')));
   const out=[];let list='';

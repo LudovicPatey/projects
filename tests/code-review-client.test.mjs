@@ -92,7 +92,7 @@ oq.hold_limit = lambda *a: None
 oq.claim_round = lambda *a: {"round": {"id": 9, "kind": "worker", "lane": 0}, "campaign": {}}
 def cut(*a): raise oq.LimitReached("Claude reports that its limit is reached.", time.time() + 60, "claude")
 oq.prover_round = cut
-oq.guard = lambda p: (True, "", None, {})
+oq.guard = lambda p, limits=None: (True, "", None, {})
 ${body}`;
   const [round, stop] = await Promise.all([
     python(code(`class Flaky(Api):

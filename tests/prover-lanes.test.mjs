@@ -117,6 +117,47 @@ print(json.dumps([text(14, 0, lane), text(11, 0, lane), text(14, 0, {**lane, "do
   assert.match(over, /reported finished: ALL SETTLED[\s\S]*Do not redo it/);
 });
 
+// On 23 December 2026 round 391 proved fact 12358 on one lane, and round 392, on the other lane of the same plan, spent its time proving
+// it again (12359): PROBLEM.md and guidance_read told a worker of its own lane only.
+test('a worker is told of the facts every lane proved since the plan, at its start and while it works', () => {
+  const [start, alone, noPlan, many, live, quiet, down, seen] = python(`
+class Api:
+    notes, down = [], False
+    def get(self, p):
+        if "/proving-context" in p: return {"facts": [], "notation": []}
+        if self.down and "/notes" in p: raise oq.ApiError(503, "Busy.")
+        if "/notes" in p: return {"notes": []}
+        return {"status": "active", "guidance": {"round": 10, "summary": "S", "lanes": [{"title": "A", "task": "T"}]}}
+    def post(self, p, body): return {"ok": True}
+oq.closest_text = lambda b: ""
+note = lambda i, r, f, k="conclusion": {"id": i, "round_id": r, "kind": k, "claim": "C", "evidence": "", "fact_id": f}
+fact = lambda i, usable=True: {"id": i, "label": f"l{i}", "title": f"TITLE {i}", "kind": "lemma", "status": "unchecked", "usable": usable, "statement": "word " * 400, "deps": []}
+def box(notes, facts, plan=10):
+    b = oq.ProverToolbox(Api(), {"id": 1, "project_id": 1, "guidance": {"round": plan, "summary": "S"} if plan else None}, {"id": 14, "kind": "worker", "lane": 1}, type("O", (), {})(), pathlib.Path("."), "worker", time.time() + 600)
+    b.notes, b.facts, b.loaded = notes, {f["id"]: f for f in facts}, time.time()
+    return b
+notes = [note(1, 9, 100), note(2, 11, 101), note(3, 12, 102, "plan"), note(4, 12, 103), note(5, 14, 104), note(6, 12, 105), note(7, 12, None)]
+facts = [fact(i) for i in (100, 101, 102, 104)] + [fact(103, False)]  # 105 was retracted since
+text = lambda b: oq.prover_problem(b.campaign, b, {"id": 14, "lane": 1, "lane_task": {"title": "B", "task": "Do B."}})
+b = box(notes, facts)
+start = text(b)
+live = b.tool_guidance_read()
+seen = [sorted(b.consulted["given"]), sorted(b.consulted["shown"])]
+lots = box([note(i, 11, 1000 + i) for i in range(1, 41)], [fact(1000 + i) for i in range(1, 41)])
+b2 = box(notes, facts); b2.loaded = 0; b2.api.down = True
+print(json.dumps([start, text(box(notes[:1], facts)), text(box(notes, facts, None)), text(lots), live, box([], facts).tool_guidance_read(), b2.tool_guidance_read(), seen]))`);
+  assert.match(start, /Facts proved since the lead's plan[\s\S]*103 \(unchecked\): TITLE 103[\s\S]*101 \(unchecked, usable\): TITLE 101/, 'the newest first, with what may be cited');
+  assert.doesNotMatch(start, /TITLE 10[0245]/, 'not what is older than the plan, not a fact, its own, or retracted');
+  assert.doesNotMatch(alone + noPlan, /proved since the lead/);
+  assert.equal((many.match(/TITLE/g) || []).length, 30);
+  assert.match(many, /TITLE 1040 [\s\S]*TITLE 1011 /); assert.match(many, /The 30 newest of 40/);
+  assert.ok(many.length < 30 * 800, 'long statements are cut');
+  assert.deepEqual(live.proved_since_plan, [{ id: 103, title: 'TITLE 103', usable: false }, { id: 101, title: 'TITLE 101', usable: true }]);
+  assert.equal(quiet.proved_since_plan, undefined);
+  assert.equal(down.summary, 'S', 'the guidance arrives even when the notes cannot be read');
+  assert.deepEqual(seen, [[101, 103], [101, 103]], 'the page of the search shows they were taken into account');
+});
+
 test('lane_done speaks of the plan the worker last read, and explains every refusal', () => {
   const r = python(`
 class Api:

@@ -1,7 +1,7 @@
 {
  "min_version": "1.0.0",
- "client_version": "1.26.52",
- "fingerprint": "b9a41b0eecbb5a1b715058cb416c2aa11c40e858ac007b6407e094962d660714",
+ "client_version": "1.26.53",
+ "fingerprint": "11177d3253394dfcf7f9c6accf1213ec5aae5970147c1dc5f117b379afc8e819",
  "routes": [
   "GET /api/ai/procedures AiTaskController::procedures",
   "GET /api/audit/traces AuditController::traces",
@@ -734,10 +734,11 @@
   "Sanitizer::MATH": "35bb8463141e35c9b953cff95a90c69c0462b3645a43ab91b159d614d0da1398",
   "Sanitizer::TAGS": "a7026b0f47af6ac00b3bebbd9c1b37faee104cf911e0321ab3cbb69a5e149d91",
   "Sanitizer::clean": "0dc9143af4bbd6abf5b92fcd7e9c24b8004d9ffb928684cd1df11f5bba6ffcb6",
+  "Sanitizer::emphasis": "7386bcceee7921a66e960ccef767f875992d9eef28acb3d6061afa2e77c9686a",
   "Sanitizer::fromRequest": "866e48debe38bed52812637c5ec4726e6fcb8f11aecb306905c2c5cf2094945c",
   "Sanitizer::mentionSpan": "52dd78917edcb284b5685fc8d959ac36034742c7b4b8c30bef0faa87b58a4a3d",
   "Sanitizer::referenceRow": "5373c23a01f7b7a586cdabd7c01d60a86c8bb0962740b0bac2c171b7d117660a",
-  "Sanitizer::textToHtml": "ee6f1bfb983fc8dae9ffcb190314692b58c2f089255b476b68f21a38bb19934f",
+  "Sanitizer::textToHtml": "736e5c1a7c7b17a3aa7fb48c92ec656c476114e8b288ab515f342a7231c53a4a",
   "Sanitizer::toText": "90c467ff3432e593988b2f53d63ec37dedc746f87952bb5ae77126d55c2f137d",
   "Sanitizer::walk": "d95368ff1c6865bbccc85203a5f43e4a2d753e8c0655fc35d39cb242b4c3ffa2",
   "StatementFix::PROPOSALS": "b662322a33f8fd13b8c9ae07d41630aa034dc84a4135a0fc536c8aef5ac1211f",
@@ -3508,6 +3509,17 @@
     "+Verification::models",
     "+Verification::sameOne",
     "+Verification::shareName"
+   ]
+  },
+  {
+   "date": "2026-12-23",
+   "decision": "compatible",
+   "client_version": "1.26.53",
+   "min_version": "1.0.0",
+   "note": "Only how the server turns (*) and (**) labels of a text into HTML changed: requests and answers keep their form, so released clients work as before.",
+   "changed": [
+    "Sanitizer::textToHtml",
+    "+Sanitizer::emphasis"
    ]
   }
  ]

@@ -145,7 +145,7 @@ class Api:
     def post(self, path, body=None):
         Api.calls += 1
         raise oq.ApiError(503 if Api.calls == 1 else 403, "busy" if Api.calls == 1 else "refused")
-oq.guard = lambda provider: (True, "", None, {})
+oq.guard = lambda provider, limits=None: (True, "", None, {})
 said = []
 oq.say = said.append
 run = oq.ProverRun(Api(), argparse.Namespace(minutes=0, provider="claude", model_used="m", lead=False, lead_model_used="m", once=False))

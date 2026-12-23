@@ -86,7 +86,9 @@ and fact graph and redesigns the main agent. Its first improvements are adapted 
    the mark stays in the plan (`lanes[].done`: round, report, time) until the next one. A lead that failed is not due again before the
    30 minutes; workers then get the finished lanes with their outcome, and work on the main problem.
    A lead stopped before its answer does not count, so the next round is a lead's again; one that failed does.
-3. Worker round: the client refreshes its copy of the project's facts, writes the problem, the guidance and the lane,
+3. Worker round: the client refreshes its copy of the project's facts, writes the problem, the guidance, the lane with its earlier
+   rounds under this plan, and the 30 newest facts that every lane proved since the plan (`since_plan`, from client 1.26.53: a round
+   had proved again what the other lane had just proved; `guidance_read` gives those proved meanwhile as `proved_since_plan`),
    and starts a session (at most `round_minutes`) with the tools below. When it ends, the round is recorded with its
    time, facts and notes.
 4. Lead round: one structured answer from the problem, guidance, notes, the 80 facts closest to the problem and the 200 newest
@@ -167,7 +169,7 @@ and fact graph and redesigns the main agent. Its first improvements are adapted 
 | `fact_read(id)` | Statement, proof, dependencies, the facts built on it (`used_by`, the 20 newest), status, `usable` |
 | `note_search(query, kinds)` | Ranked notes of the campaign |
 | `note_add(kind, claim, evidence)` | Shares a finding |
-| `fact_submit(title, kind, statement, proof, depends_on, glossary, repairs?)` | Refuses an empty proof; otherwise runs the verifier; accepted, the fact is created on the platform with its review. `repairs` (client 1.26.52) names at most 5 refused facts, or facts resting on one, whose place it takes: both are linked and nothing else changes. `fact_search` and `fact_read` then give `repaired_by` on the refused fact |
+| `fact_submit(title, kind, statement, proof, depends_on, glossary, repairs?)` | Refuses an empty proof; otherwise runs the verifier; accepted, the fact is created on the platform with its review. The verifier also reads the facts the text names ("fact 12", or a bare number of three digits or more that is a fact of the project) without citing them, at most 20, and says which ones the proof relies on (`relies_on`): the client adds these to `depends_on`, and refuses the proof when one is not usable (client 1.26.53). `repairs` (client 1.26.52) names at most 5 refused facts, or facts resting on one, whose place it takes: both are linked and nothing else changes. `fact_search` and `fact_read` then give `repaired_by` on the refused fact |
 | `fact_verify(id)` | Runs the verifier on an existing fact that is not usable yet; its verdict becomes a review |
 | `lane_done(report)` | Says that the round's lane is finished, with the outcome of each part: the platform marks it on the plan the worker read and hands it out no more |
 | `cite_result(title, statement, reference, quote, new)` | Records a result of the literature as a cited result, and checks it against its source. When facts of the project already state something close (`close_statements`: 70% of its words), it returns them and records nothing, unless the worker calls again with `new: true` |

@@ -109,14 +109,56 @@ final class Sanitizer
             $math = [];
             $p = preg_replace_callback(self::MATH, function ($m) use (&$math) { $math[] = $m[0]; return "\x00" . (count($math) - 1) . "\x00"; }, $p) ?? $p;
             $p = preg_replace('/`([^`\n]+)`/', '<code>$1</code>', $p);
-            $p = preg_replace('/\*\*([^*\n]+)\*\*/', '<strong>$1</strong>', $p);
-            $p = preg_replace('/(?<![*\w$\\\\])\*([^*\n$]+)\*(?![*\w])/', '<em>$1</em>', $p);
+            $p = self::emphasis($p);
             $p = preg_replace_callback('/\x00(\d+)\x00/', fn($m) => $math[(int)$m[1]], $p) ?? $p;
             $p = preg_replace_callback('/@\{(' . implode('|', References::TYPES) . '):([^}\s]+)\}/', fn($m) => self::mentionSpan($m[1], $m[2], $projectId), $p);
             $p = preg_replace_callback('/\x01(\d+)\x01/', fn($m) => $display[(int)$m[1]], nl2br($p, false)) ?? $p;
             $html .= '<p>' . $p . '</p>';
         }
         return $html;
+    }
+
+    /**
+     * **bold** and *italic*, in escaped text without its formulas. The marks touch what they emphasize, so the labels (*) and (**) of a
+     * proof are not marks: two of them on one line once put the text between them in bold and were lost (facts 12384 and 12391).
+     */
+    private static function emphasis(string $p): string
+    {
+        $p = preg_replace('/\*\*(?![\s)])([^*\n]+)(?<![\s(])\*\*/', '<strong>$1</strong>', $p) ?? $p;
+        return preg_replace('/(?<![*\w$\\\\])\*(?![\s)])([^*\n$]+)(?<![\s(])\*(?![*\w])/', '<em>$1</em>', $p) ?? $p;
+    }
+
+    /** Gives back the labels (*), (**) and (***) that emphasis() once read as marks, in stored HTML. */
+    public static function unmarkLabels(string $html): string
+    {
+        $math = [];
+        $p = preg_replace_callback(self::MATH, function ($m) use (&$math) { $math[] = $m[0]; return "\x00" . (count($math) - 1) . "\x00"; }, $html) ?? $html;
+        $old = $p;
+        foreach (['strong' => '**', 'em' => '*'] as $tag => $mark) {
+            $in = "((?:(?!</?(?:$tag|p)>).)*)";
+            $p = preg_replace(["#(\(\*?)<$tag>(?=\))$in</$tag>#s", "#<$tag>$in(?<=\()</$tag>(?=\*?\))#s"], ["$1$mark$2$mark", "$mark$1$mark"], $p) ?? $p;
+        }
+        if ($p === $old) return $html;
+        // Marks that were paired with a label find their own pair again, in their own paragraph.
+        $p = implode('</p>', array_map([self::class, 'emphasis'], explode('</p>', $p)));
+        return preg_replace_callback('/\x00(\d+)\x00/', fn($m) => $math[(int)$m[1]], $p) ?? $html;
+    }
+
+    /** Repairs the rich text stored before labels were told from marks. Idempotent. @return int texts changed */
+    public static function repairLabels(): int
+    {
+        $n = 0;
+        $cols = ['fact_revisions' => ['statement_html', 'proof_html', 'intuition_html'], 'fact_proofs' => ['body_html'], 'fact_reviews' => ['body_html'],
+                 'comments' => ['body_html'], 'messages' => ['body_html'], 'question_answers' => ['rationale_html'], 'chat_messages' => ['body_html'], 'fact_rephrasings' => ['intuition_html', 'statement_html', 'proof_html'],
+                 'fact_proof_reviews' => ['body_html'], 'fact_source_checks' => ['body_html'], 'strategy_revisions' => ['body_html'],
+                 'notations' => ['meaning_html', 'note_html'], 'open_questions' => ['statement_html']];
+        foreach ($cols as $table => $list) foreach ($list as $c) {
+            foreach (Db::all("SELECT id, $c AS h FROM $table WHERE $c LIKE '%<strong>)%' OR $c LIKE '%(</strong>%' OR $c LIKE '%<em>)%' OR $c LIKE '%(</em>%'") as $r) {
+                $fixed = self::unmarkLabels((string)$r['h']);
+                if ($fixed !== $r['h']) { Db::update($table, [$c => $fixed], 'id = :id', ['id' => $r['id']]); $n++; }
+            }
+        }
+        return $n;
     }
 
     /** Displayed formulas: $$...$$ and \[...\]. */

@@ -241,6 +241,115 @@ print(json.dumps([b.tool_fact_submit("T", "S.", proof, repairs=[2]), len(calls),
   assert.match(missing, /not in this project/); assert.equal(ok, null); assert.deepEqual(by, [9]); assert.match(many, /at most 5/); assert.equal(schema, true);
 });
 
+// Regression (23 December 2026): a correct proof was refused because it named fact 12374 without citing it, so that the verifier could not
+// read it. The verifier now gets the facts a text names, and those the proof relies on are recorded as its dependencies.
+test('the verifier reads the facts a proof names without citing them, and those it relies on are cited', () => {
+  const r = python(`${LOAD}
+import pathlib
+from argparse import Namespace
+b = oq.ProverToolbox.__new__(oq.ProverToolbox)
+b.facts = {i: {"id": i, "label": f"f{i}", "statement": f"S{i}", "status": "disputed" if i == 14 else "unchecked", "chain": "ok", "usable": i != 14, "deps": [], "proof": "By fact 21 and fact 12, clearly enough."} for i in (3, 12, 13, 14, 21, 2016)}
+b.refresh = lambda **k: None; b.saw = lambda *a: None; b.round = {"id": 5}; b.notation = []
+b.opts = Namespace(model_used="m", verifier_model="s", verify_timeout=9)
+claims, posts, say = [], [], {}
+def check(prompt, schema, folder, *a):
+    claims.append(json.loads((pathlib.Path(folder) / "claim.json").read_text())); return {"verdict": "correct", "report": "ok", **say}, "s", 1
+b.checked_by_verifier = check
+class Api:
+    def post(self, path, body): posts.append({"path": path, **body}); return {"id": 7, "label": "L"}
+b.api = Api()
+end = " applied to each element of S in turn, which gives the claim in full."
+def go(said, proof, st="Every S is good.", **k):
+    say.clear(); say.update(said)
+    out = b.tool_fact_submit("T", st, proof, **k)
+    return {"ok": out["accepted"], "named": [[f["id"], f["usable"], f["statement"]] for f in claims[-1]["named_facts"]], "deps": posts[-1].get("depends_on"), "added": out.get("depends_on_added"), "hints": out.get("repair_hints")}
+out = {"ids": [oq.facts_named(t) for t in ("by fact 12374(1), and Facts 12, 13(2) and 14", "facts [12] or #13; then 7 more", "In 2016, for n = 12 and 13 steps, a factor 3", "Fact 12(i)(b) with 13 parts", "the class of 12387, as in (12386(1)), for $n>12385$ and 12.5 or v123", "", None)],
+  "relied": go({"relies_on": [13, 3, 999]}, "By facts 12 and 13(1)," + end, depends_on=[12]),
+  "remark": go({"relies_on": []}, "By the definition," + end, st="This extends fact 13 to every S."),
+  "loose": go({"relies_on": [14]}, "By fact 14," + end),
+  "odd": [go({"relies_on": x}, "By fact 13," + end)["deps"] for x in (None, "13", [None, "13"], {"a": 1})],
+  "old": go({}, "By the definition," + end)}
+say.update(relies_on=[12])
+b.facts[13]["usable"] = False
+out["verified"] = [b.tool_fact_verify(13)["accepted"], [f["id"] for f in claims[-1]["named_facts"]], posts[-1]["body_text"]]
+b.facts.update({i: {**b.facts[12], "id": i} for i in range(100, 160)})
+out["many"] = len(go({}, "By facts " + ", ".join(map(str, range(100, 160))) + end)["named"])
+print(json.dumps(out))
+`);
+  assert.equal(r.status, 0, r.stderr);
+  const out = JSON.parse(r.stdout);
+  assert.deepEqual(out.ids, [[12374, 12, 13, 14], [12, 13], [2016], [12], [12387, 12386], [], []]);
+  assert.deepEqual(out.relied, { ok: true, named: [[13, true, 'S13']], deps: [12, 13], added: [13], hints: null }, 'only what the text names, never another id');
+  assert.deepEqual([out.remark.ok, out.remark.named, out.remark.deps, out.remark.added], [true, [[13, true, 'S13']], [], null], 'a remark is not a dependency');
+  assert.equal(out.loose.ok, false); assert.match(out.loose.hints, /relies on facts \[14\], which are not usable/);
+  assert.deepEqual(out.odd, [[], [], [13], []], 'a malformed answer adds nothing');
+  assert.deepEqual([out.old.ok, out.old.named], [true, []]);
+  assert.deepEqual(out.verified.slice(0, 2), [true, [21, 12]]); assert.match(out.verified[2], /relies on facts it names without citing them: 12\./);
+  assert.equal(out.many, 20, 'at most 20, whatever the text names');
+});
+
+// Regression (23 December 2026): "prove run" stopped at the daily token cap of background tasks, which the app does not apply to a search.
+test('the daily caps of background tasks do not stop a search started from the command line', () => {
+  const r = python(`${LOAD}
+import tempfile, os
+from argparse import Namespace
+oq.data_dir = lambda: __import__("pathlib").Path(tempfile.gettempdir()) / "none-such"
+oq.load_limits = lambda: {**oq.DEFAULT_LIMITS, "tokens_per_day": 10, "minutes_per_day": 1, "tasks_per_day": 1}
+oq.renew_signin_holds = lambda: None; oq.billing_problem = lambda *a: None; oq.claude_api_now = lambda *a: False
+oq.UsageReader = type("U", (), {"read": staticmethod(lambda *a, **k: None)})
+day = {"day": "x", "tasks": 5, "seconds": 9999, "tokens": 10 ** 6, "holds": {}, "model_holds": {}}
+oq.Ledger = lambda: type("L", (), {"read": lambda s: day})()
+said, claimed = [], []
+oq.say = lambda *a, **k: said.append(str(a[0]))
+def claim(*a):
+    claimed.append(1); raise oq.ApiError(403, "enough")
+oq.claim_round = claim
+Run = next(c for c in vars(oq).values() if isinstance(c, type) and "worker" in vars(c) and "stopping" in vars(c))
+def go():
+    s = Run.__new__(Run); s.opts = Namespace(provider="claude", once=True, lead=False); s.api = None; s.stopping = lambda: False; s.worker(1, 5)
+go(); searched = len(claimed)
+day["holds"] = {"claude": {"until": oq.time.time() + 999, "reason": "Limit."}}
+go()
+print(json.dumps({"searched": searched, "held": len(claimed) - searched, "said": said, "task": oq.guard("claude")[0]}))
+`);
+  assert.equal(r.status, 0, r.stderr);
+  const out = JSON.parse(r.stdout);
+  assert.equal(out.searched, 1, out.said.join('\n')); assert.equal(out.held, 0); assert.match(out.said.at(-1), /on hold: Limit/); assert.equal(out.task, false);
+});
+
+// Before 1.26.53, `prove run --goal` on a question whose campaign was under way dropped the goal silently: the platform returns that
+// campaign, which keeps its own.
+test('instructions a search under way does not take are said to be unused', () => {
+  const r = python(`${LOAD}
+import os, tempfile
+from argparse import Namespace
+from pathlib import Path
+oq.data_dir = lambda: Path(tempfile.gettempdir()) / "none-such"
+oq.require_prover_api = lambda api: None; oq.prover_settings = lambda *a, **k: {}
+oq.detect_provider = lambda p: "claude"; oq.resolve_prover_model = lambda *a: "m"; oq.strong_model_now = lambda a: None
+oq.workers_name = lambda a: "m"; oq.tool_signed_in = lambda p: False
+oq.prover_stop_flag = lambda *a: Path(tempfile.gettempdir()) / "none-such-flag"
+oq.ProverRun = lambda *a: type("R", (), {"stopping": lambda s: True, "worker": lambda s, *b: None})()
+class Api:
+    def __init__(s, goal): s.goal = goal
+    def post(s, path, body): return {"id": 7, "goal": s.goal, "lead_mode": "periodic"}
+os.environ["OQ_PROVER_STAGGER"] = "0"; oq.prepare_work_root = lambda: None
+out = {}
+for name, own, given in [("other", "Old goal", "New goal"), ("same", "Old goal", " Old goal "), ("none", "Old goal", None), ("empty", None, "New goal"), ("new", "New goal", "New goal")]:
+    said = []; oq.say = lambda *a, **k: said.append(str(a[0]))
+    a = Namespace(action="run", project=1, question=[3], goal=given, provider="claude", model=None, lead_model=None, verifier="claude", verifier_model="v", round_minutes=30, lead_minutes=60,
+                  workers=1, minutes=1, lead_mode=None, lead=False, once=True, campaign=None)
+    oq.connect = lambda own=own: (Api(own), None)
+    oq.cmd_prove(a); out[name] = [t for t in said if "--goal is not used" in t]
+print(json.dumps(out))
+`);
+  assert.equal(r.status, 0, r.stderr);
+  const out = JSON.parse(r.stdout);
+  assert.equal(out.other.length, 1); assert.match(out.other[0], /campaign 7/);
+  assert.equal(out.empty.length, 1, 'a search without instructions does not take them either');
+  assert.deepEqual([out.same, out.none, out.new], [[], [], []]);
+});
+
 const untouched = path_ => fs.existsSync(path_) ? fs.readFileSync(path_, 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : [];
 const roundWithout = async (mode) => {
   const log = path.join(env().HOME, 'untouched.log'); fs.rmSync(log, { force: true });

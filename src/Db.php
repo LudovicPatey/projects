@@ -378,6 +378,8 @@ final class Db
         \App\Sanitizer::repairMathMarkup();
         \App\Sanitizer::repairStoredControls();
         \App\Sanitizer::repairDisplayMath();
+        // Labels (*) and (**) of proofs read as marks of emphasis (23 December 2026).
+        \App\Sanitizer::repairLabels();
         // Danus ids as plain text, and as @{fact:<Danus id>} references (fact 1993, 8 December 2026).
         \App\Controllers\FactController::relinkPlainDanusIds();
         // Debug records that carried a member's e-mail and organization id (8 December 2026).
