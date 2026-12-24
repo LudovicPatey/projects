@@ -2,11 +2,17 @@
 // improvements, `fixed` lists bugs, each in one sentence a member understands. A version is released only with its entry here
 // (tests/client-changelog.test.mjs compares the first one with VERSION in client/oq.py).
 export const CLIENT_VERSIONS = [
+  { version: '1.26.54', date: '2026-12-24', title: 'A main agent that judges the whole search', new: [
+    'At each plan of a proof search, the main agent names the one obstacle left, says which rounds moved it and which only went around it, and since when it has not moved. When the last plan did not move it, the first task attacks it directly or tries a really different idea.',
+  ], fixed: [
+    'Correct proofs were refused because they used a term defined only in their task or in another proof, which the verifier does not read. The AI is now told what the verifier sees, and to leave out remarks that its proof does not establish.',
+    'In a proof search, the title of a fact longer than 255 characters was cut in the middle of a sentence. The AI is now asked for a shorter title before its proof is checked.',
+  ] },
   { version: '1.26.53', date: '2026-12-23', title: 'Workers know what the others proved', new: [], fixed: [
     'In a proof search, an AI could prove again what another one had just proved on a different lane, since it was told only of the earlier rounds on its own. Each round now starts with the facts every lane proved since the main agent’s plan, and the AI sees the new ones as it works.',
     'A proof search started from the command line stopped at the daily caps of background tasks. As in the app, only its own running time, your working hours and your subscription’s limits now stop it.',
     'A correct proof was refused when it named a fact without citing it, since the verifier could not read that fact. The verifier now reads it, and when the proof relies on it, it is added to the facts the proof uses.',
-    'Started from the command line on a question already being searched, a proof search ignored the instructions given with `--goal` without a word. It now says that they are not used, and how to give new ones.',
+    'Started from the command line on a question already being searched, a proof search ignored the instructions given with --goal without a word. It now says that they are not used, and how to give new ones.',
     'In the conversation with the main agent, a label made of stars in parentheses, used twice on a line, disappeared, and the text between the two was shown in bold.',
   ] },
   { version: '1.26.52', date: '2026-12-23', title: 'Who wrote a fact, and what it repairs', new: [

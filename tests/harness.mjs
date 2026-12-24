@@ -44,8 +44,15 @@ export async function startApp({ feedbackAdmins = [], config = {} } = {}) {
     try { data = JSON.parse(text); } catch { /* not JSON */ }
     return { status: r.status, data };
   };
-  const stop = () => { server.kill(); fs.rmSync(dir, { recursive: true, force: true }); };
-  return { base, dir, signIn, call, stop };
+  // With PHP_CLI_SERVER_WORKERS, the server's workers are processes of their own, which outlive it unless they are stopped too.
+  const stop = () => {
+    let workers = [];
+    if (process.env.PHP_CLI_SERVER_WORKERS) { try { workers = execFileSync('pgrep', ['-P', String(server.pid)], { encoding: 'utf8' }).trim().split('\n').map(Number); } catch { /* none, or no pgrep */ } }
+    server.kill();
+    for (const pid of workers) { try { process.kill(pid); } catch { /* already gone */ } }
+    fs.rmSync(dir, { recursive: true, force: true });
+  };
+  return { base, dir, signIn, call, stop, pid: server.pid };
 }
 
 // The first lines of a fake AI written in Python: like a real one, it reads the input file of its folder and repeats its

@@ -38,6 +38,8 @@ final class ProverController
     private const STRONG_SHARE = 5;
     private const STRONG_OF = 10;
     private const MAX_LANES = 8;
+    private const TASK_MAX = 12000;
+    private const TASK_CUT = "\n\n[The rest of this task was cut: a lane's task has at most 12000 characters.]";
     private const MAX_REPAIRS = 5; // refused facts one new fact may repair
     public const AUDIT_EVERY = 4 * 3600;  // the lead's macro audit, recorded as a checkpoint (after Pharos)
 
@@ -371,7 +373,9 @@ final class ProverController
         $lanes = [];
         foreach (array_slice((array)$r->input('lanes', []), 0, self::MAX_LANES) as $l) {
             if (!is_array($l)) continue;
-            $t = mb_substr(trim((string)($l['title'] ?? '')), 0, 200); $task = mb_substr(trim((string)($l['task'] ?? '')), 0, 4000);
+            $t = mb_substr(trim((string)($l['title'] ?? '')), 0, 200); $task = trim((string)($l['task'] ?? ''));
+            // A longer task says that it was cut: one that stopped mid-sentence, without a word, went to its workers (24 December 2026).
+            if (mb_strlen($task) > self::TASK_MAX) $task = mb_substr($task, 0, self::TASK_MAX - mb_strlen(self::TASK_CUT)) . self::TASK_CUT;
             if ($t !== '' && $task !== '') $lanes[] = ['title' => $t, 'task' => $task] + (($l['hard'] ?? false) === true ? ['hard' => true] : []);
         }
         if (!$lanes) throw new HttpError(422, 'Give at least one lane, with a title and a task.');

@@ -58,7 +58,7 @@ import webbrowser
 import zipfile
 import zlib
 
-VERSION = "1.26.53"
+VERSION = "1.26.54"
 # The oldest desktop app this engine runs in. Raise it, with the app's version, only when the app itself must change (main.js,
 # engine.js, or a module the packaged build lacks): its users then get the full installer instead of an engine update.
 MIN_SHELL_VERSION = "1.26.0"
@@ -4551,6 +4551,10 @@ How to work, adaptively:
    critical errors first, and change strategy when the fix is not local. Cite the returned fact id afterwards. When the result takes
    the place of a refused fact, or of one that rests on it, name those facts in "repairs". A fact with "repaired_by" has such a
    repair already: read that one instead.
+   The verifier reads only your statement, proof and glossary, the project's notation, and the statements of the facts you cite or name.
+   It does not see your task, the notes, the proof of another fact, or a fact that a cited one refers to: write out each definition and
+   label that comes from there, and each step you reuse. It judges every sentence of the statement, so leave out any remark that the
+   proof does not establish, such as a comparison with other facts or what is known.
 5. Share with note_add: plans, directions, obstacles and dead ends (with the concrete reason), examples and counterexamples.
 6. The lead may change the guidance and your lane while you work: call guidance_read after each fact_submit and at least every
    20 minutes, and switch to your new lane when it changed.
@@ -4618,6 +4622,13 @@ workers have a stronger model ("workers" gives their models), it takes that lane
 hard: the stronger model comes anyway to a lane that a round left unfinished.
 A verdict on a fact counts only from a model other than its author's: never give a lane that asks the workers to check facts their own
 model wrote, unless "workers" names another model that would do it; ask people instead, in "guidance".
+Before you allocate, judge the search as a whole, across the routes, since each one can seem to move while all of them stop at the same
+place. Write at the start of "elaboration": (a) the one obstacle that stands between the facts and the goal, as a precise statement; when
+routes with different names stop at the same one, say so; (b) which of the latest rounds moved that obstacle, and which only went around
+it: excluded one more class or special case, restated the problem, or reduced it to one as hard; accepted facts and a new route are no
+evidence that it moved; (c) since when it has not moved, counting from the previous plans and checkpoint. When the latest plan did not
+move it, do not give the same kind of work again under a new name: the first lane attacks the obstacle itself, for the general case, or
+tries an idea of a really different kind, from the literature or another field, with what it would give if it worked.
 When fewer than two credible routes are alive, or every plan failed, first write what the failures have in common, then
 propose new routes that avoid it: never the same routes in new words.
 Checkpoint: when "audit_due" is true, or the picture changed materially (a route died, the central obstacle moved, the architecture of
@@ -4708,6 +4719,8 @@ PROVER_SCHEMAS = {
                     "instructions": {"type": "array", "items": strict({"id": {"type": "integer"}, "response": {"type": "string"}})}}),
 }
 
+TITLE_MAX = 250  # the platform cuts a longer one (255)
+TITLE_SAYS = f"The main point only, in at most {TITLE_MAX} characters: a longer title is refused."
 PROVER_TOOLS = [
     {"name": "fact_search", "description": "Search the project's facts, by words, notation (Delta^0_2, the third jump 0\'\'\') or fact numbers; what_they_build_on lists the facts the best matches depend on. Returns id, label, title, status, usable and the start of the statement.",
      "inputSchema": {"type": "object", "properties": {"query": {"type": "string"}, "limit": {"type": "integer"}}, "required": ["query"]}},
@@ -4718,7 +4731,7 @@ PROVER_TOOLS = [
     {"name": "note_add", "description": "Share a note: kind is conclusion, example, counterexample, proof_attempt, plan, dead_end, direction or obstacle. Verifiable kinds need their evidence.",
      "inputSchema": {"type": "object", "properties": {"kind": {"type": "string"}, "claim": {"type": "string"}, "evidence": {"type": "string"}}, "required": ["kind", "claim"]}},
     {"name": "fact_submit", "description": "Submit a self-contained result with its complete proof. A fresh verifier judges it; if it is correct, it becomes a fact of the project and its id is returned, otherwise you get repair hints. depends_on lists the ids of the usable facts the proof cites: every fact a step relies on, but not one named only as a remark. repairs lists the refused facts (disputed, or resting on a disputed fact) whose place this result takes: they stay as they are, linked to it.",
-     "inputSchema": {"type": "object", "properties": {"title": {"type": "string"}, "kind": {"type": "string", "enum": ["lemma", "proposition", "theorem", "corollary", "observation", "counterexample"]},
+     "inputSchema": {"type": "object", "properties": {"title": {"type": "string", "description": TITLE_SAYS}, "kind": {"type": "string", "enum": ["lemma", "proposition", "theorem", "corollary", "observation", "counterexample"]},
                      "statement": {"type": "string"}, "proof": {"type": "string"}, "depends_on": {"type": "array", "items": {"type": "integer"}},
                      "glossary": {"type": "object", "additionalProperties": {"type": "string"}}, "repairs": {"type": "array", "items": {"type": "integer"}}}, "required": ["title", "statement", "proof"]}},
     {"name": "fact_verify", "description": "Ask the verifier to check an existing fact that is not usable yet. If it accepts it, you may build on it.",
@@ -4728,7 +4741,7 @@ PROVER_TOOLS = [
     {"name": "lane_done", "description": "Say that your lane is finished: every part of its task is settled, or stopped by a precise obstruction another round would only meet again. It is then not handed out again. Give the outcome of each part, with the ids of the facts and notes. Not for a lane that another round could still move.",
      "inputSchema": {"type": "object", "properties": {"report": {"type": "string", "description": "The outcome of each part of the lane's task, with fact and note ids, in at most 2000 characters."}}, "required": ["report"]}},
     {"name": "cite_result", "description": "Record a result of the literature: its complete statement and its reference (authors, title, year, arxiv or doi, cited_for). Search the facts first: the project may already state it. When facts close to it exist, they are returned instead, and nothing is recorded unless you call again with new set to true. It is checked against its source at once; you may cite it unless the source states something else.",
-     "inputSchema": {"type": "object", "properties": {"title": {"type": "string"}, "statement": {"type": "string"},
+     "inputSchema": {"type": "object", "properties": {"title": {"type": "string", "description": TITLE_SAYS}, "statement": {"type": "string"},
                      "reference": {"type": "object", "properties": {"authors": {"type": "string"}, "title": {"type": "string"}, "year": {"type": "integer"}, "arxiv": {"type": "string"}, "doi": {"type": "string"}, "cited_for": {"type": "string"}}},
                      "quote": {"type": "string"}, "new": {"type": "boolean", "description": "true only after the facts returned as close were read and none states this result"}},
                      "required": ["title", "statement", "reference"]}},
@@ -5232,7 +5245,17 @@ class ProverToolbox:
 
     REPAIRS_MAX = 5
 
+    @staticmethod
+    def title_too_long(title):
+        """The platform keeps 255 characters of a title. On 24 December 2026, 83 of the 167 facts of one search had been cut there,
+        in the middle of a sentence and without a word: a cut title can say less, or something else, than the statement."""
+        n = len(str(title or "").strip())
+        return f"The title has {n} characters, and the platform keeps {TITLE_MAX}: give a shorter one, which says the main point only. The statement holds the rest." if n > TITLE_MAX else None
+
     def tool_fact_submit(self, title, statement, proof, kind="lemma", depends_on=None, glossary=None, repairs=None):
+        long = self.title_too_long(title)
+        if long:
+            return {"accepted": False, "error": long + " The verifier was not called."}
         deps, repairs = sorted({int(x) for x in depends_on or []}), sorted({int(x) for x in repairs or []})
         bad = self.unusable(deps)
         if bad:
@@ -5282,6 +5305,9 @@ class ProverToolbox:
         return {"accepted": ok, "usable": (self.facts.get(f["id"]) or {}).get("usable", False), "repair_hints": None if ok else answer.get("repair_hints")}
 
     def tool_cite_result(self, title, statement, reference, quote="", new=False):
+        long = self.title_too_long(title)
+        if long:
+            return {"recorded": False, "error": long + " The source was not checked."}
         self.refresh()
         same = [] if new else close_statements(list(self.facts.values()), f"{title} {statement}")
         if same:

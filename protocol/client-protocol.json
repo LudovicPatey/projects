@@ -1,7 +1,7 @@
 {
  "min_version": "1.0.0",
- "client_version": "1.26.53",
- "fingerprint": "11177d3253394dfcf7f9c6accf1213ec5aae5970147c1dc5f117b379afc8e819",
+ "client_version": "1.26.54",
+ "fingerprint": "3b36bb29b66a5787383c41c64517b4c4376ab925e6796452c462c153867edaf6",
  "routes": [
   "GET /api/ai/procedures AiTaskController::procedures",
   "GET /api/audit/traces AuditController::traces",
@@ -600,6 +600,8 @@
   "ProverController::STRONG_LANE": "717a36c175fb2db5b541bd33079d423492119f4f33110c72b7fb49bdb442f39c",
   "ProverController::STRONG_OF": "5e7a5a93bb9a3177f66de0739a4edaf49da8dcbf0ed1f8fffe944242b8d9bf7d",
   "ProverController::STRONG_SHARE": "95ca57c5b746f3318c748c50c293a3610cc8b92bfdbda7aecfa40903f896ddb1",
+  "ProverController::TASK_CUT": "87f4e316de027eb4183dfa7d0537abf2be1fcc873a0086f894487ba655d65aa6",
+  "ProverController::TASK_MAX": "b0cb359b67b01d2ca1132d13be27a1ea016a65c8055bf4932720fdf4cb5a826b",
   "ProverController::addCited": "01bf60fac1b2fbaa318c769bfe5e42f63bd2498d21ee417362bc64876985ceef",
   "ProverController::addFact": "8f57c0d1c745e6d73a80dff5658e3fef041ae6aed22eebd642ef51896c251def",
   "ProverController::addNote": "21459754e160a1a9bf7530e7e0b0f37b2f82940a592d2e3fb643791f594d37ae",
@@ -619,7 +621,7 @@
   "ProverController::instructions": "fdf95edc6147e7fb6a27e7aa56def07dff54ace1b17438f84acb4ad98facbe44",
   "ProverController::ints": "c95cedb8f2c6cce2480c4cddcfd15cf49165dc0e7871f35e4b47949d398c57b5",
   "ProverController::laneDone": "1b3a6981619a087982b6d8810141421bab4ac2071e8320d35ad517c3176a85cd",
-  "ProverController::lead": "741007a4987fdb8a4a00258534de59b04c6b939d64b073e3a11577fb3ad638bb",
+  "ProverController::lead": "a7be27cbe161162b41af6d2ec9daae586db3221635b54f6c0b057187ebe2918e",
   "ProverController::list": "18cf6aee0b859f4bd5ac095b55ff00a03b4555ffc9ca64cf3157b4ffe7ff0b26",
   "ProverController::namedFacts": "dd3f9f4a69021b74c53956599d6d8aa8ad137fcb271ecaf5fa78c3a11e70f953",
   "ProverController::note": "a5a29d9151e39aa3b9ae4d74ff4e5dc09e7c649510b73775ba72068e2bde7aa0",
@@ -3520,6 +3522,18 @@
    "changed": [
     "Sanitizer::textToHtml",
     "+Sanitizer::emphasis"
+   ]
+  },
+  {
+   "date": "2026-12-24",
+   "decision": "compatible",
+   "client_version": "1.26.54",
+   "min_version": "1.0.0",
+   "note": "Lane tasks may now have up to 12000 characters instead of 4000: older clients put the text in the worker's prompt as it is, with no limit of their own.",
+   "changed": [
+    "ProverController::lead",
+    "+ProverController::TASK_CUT",
+    "+ProverController::TASK_MAX"
    ]
   }
  ]

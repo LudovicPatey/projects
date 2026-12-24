@@ -222,3 +222,57 @@ print(json.dumps([[len(a["proof"]), a.get("proof_part"), a.get("proof_parts")], 
   assert.equal(notes[0], 20, 'at most 20 notes');
   assert.ok(notes[1] < 5000, `a note takes ${notes[1]} characters`);
 });
+
+// Regression (23 December 2026): 7 of 40 submissions of a search were refused for a label or definition that only the task or another
+// proof gave, or for a side remark that nothing proved: the worker was not told what the verifier reads.
+test('a worker is told what the verifier reads', () => {
+  const [worker] = python(`${FAKE}
+print(json.dumps([" ".join(oq.PROVER_WORKER.format(rules=oq.PROVER_RULES, minutes=30).split())]))`);
+  assert.match(worker, /The verifier reads only your statement, proof and glossary, the project's notation, and the statements of the facts you cite or name/);
+  assert.match(worker, /does not see your task, the notes, the proof of another fact/);
+  assert.match(worker, /leave out any remark that the proof does not establish/);
+});
+
+// Regression (23 December 2026): plan after plan excluded one more class of the same problem, because the lead judged each route on its
+// own and was asked what the failures had in common only once no route was left. Both kinds of lead now judge the whole search.
+test('both kinds of lead judge the search as a whole at every plan', () => {
+  const leads = python(`${FAKE}
+print(json.dumps([" ".join(t.format(rules="", strategy=oq.PROVER_STRATEGY, minutes=30, lanes=3).split()) for t in (oq.PROVER_LEAD, oq.PROVER_LEAD_SESSION)]))`);
+  assert.equal(leads.length, 2);
+  for (const text of leads) {
+    assert.match(text, /Before you allocate, judge the search as a whole, across the routes/);
+    assert.match(text, /which of the latest rounds moved that obstacle, and which only went around it/);
+    assert.match(text, /the first lane attacks the obstacle itself, for the general case, or tries an idea of a really different kind/);
+  }
+});
+
+// Regression (24 December 2026): the platform keeps 255 characters of a title, and 83 of the 167 facts of one search had been cut there,
+// in the middle of a sentence and without a word. A longer title is now refused before the verifier or the source check is spent on it.
+test('a title the platform would cut is refused before anything is checked or recorded', () => {
+  const [long, cited, ok, checks, posts, said] = python(`checks, posts = [], []
+class Api:
+    def post(self, path, body): posts.append([path, body.get("title")]); return {"id": 99, "label": "F99"}
+box = object.__new__(oq.ProverToolbox)
+box.opts = type("O", (), {"model_used": "m", "verifier": "claude", "provider": "claude", "verifier_model": "opus", "verify_timeout": 60})()
+box.api, box.round, box.notation, box.facts, box.notes, box.role = Api(), {"id": 7}, [], {}, [], "worker"
+box.refresh = lambda force=False: None
+box.saw = lambda *a: None
+box.verify = lambda *a, **k: (checks.append("proof"), ({"verdict": "correct", "report": ""}, "opus", 1))[1]
+box.checked_by_verifier = lambda *a, **k: (checks.append("source"), ({"verdict": "source_confirmed", "explanation": "ok"}, "opus", 1))[1]
+st, pr = "Every infinite set of integers has an infinite subset with property P.", "Let X be infinite. Take the least element of X, then the next one with property P, and so on; the set obtained is infinite. This proves the claim."
+long = box.tool_fact_submit("x" * 251, st, pr)
+cited = box.tool_cite_result("x" * 251, st, {"title": "T", "year": 2020})
+before = [list(checks), list(posts)]
+ok = box.tool_fact_submit("é" * 250, st, pr)
+says = [t["inputSchema"]["properties"]["title"].get("description") for t in oq.PROVER_TOOLS if t["name"] in ("fact_submit", "cite_result")]
+print(json.dumps([long, cited, ok, before[0], before[1], [says, len(posts)]]))`);
+  assert.equal(long.accepted, false);
+  assert.match(long.error, /251 characters.*250.*shorter/);
+  assert.equal(cited.recorded, false);
+  assert.match(cited.error, /shorter/);
+  assert.deepEqual([checks, posts], [[], []], 'no check is spent and nothing is recorded');
+  assert.notEqual(ok.accepted, false, '250 characters, accents included, are accepted');
+  assert.equal(said[1], 1);
+  assert.equal(said[0].length, 2);
+  for (const d of said[0]) assert.match(d, /at most 250 characters/, 'the AI is told the limit beforehand');
+});

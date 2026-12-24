@@ -59,6 +59,17 @@ and fact graph and redesigns the main agent. Its first improvements are adapted 
   progress judged by new understanding, a genuinely simpler remaining problem or a key lemma reduced, not by the number of facts;
   a route abandoned only when a usable fact refutes or settles it, and parked when nothing moves on its central problem; lanes favour genuine
   progress while keeping diversity, never spread evenly; after failures, the common stuck points before new routes.
+- **The search judged as a whole** (client 1.26.54). Each route could seem to move while all of them stopped at the same place, and a
+  steady flow of accepted facts hid it. At every plan, the lead now writes at the start of `elaboration` the one obstacle between the
+  facts and the goal, which of the latest rounds moved it and which only went around it, and since when it has not moved. When the
+  latest plan did not move it, the first lane attacks the obstacle itself or tries an idea of a really different kind.
+- **Titles are never cut** (client 1.26.54). `fact_submit` and `cite_result` refuse a title over 250 characters before the verifier or the
+  source check is called, and ask for a shorter one. The platform keeps 255 characters: in one search, 83 of 167 titles had been cut there.
+- **Lane tasks are kept whole** (24 December 2026). The platform keeps up to 12000 characters of each lane's task, and a longer one
+  ends with a sentence saying that it was cut. Before, everything after 4000 characters was dropped without a word.
+- **What the verifier sees** (client 1.26.54). A worker is told that the verifier reads only the statement, proof, glossary, project
+  notation and the statements of the facts cited or named, so that it writes out definitions, labels and reused steps, and leaves out
+  remarks its proof does not establish. In the search of 23 December 2026, 7 of 40 submissions were refused for these reasons.
 - **Checkpoints.** When `audit_due` (no checkpoint yet, or the latest older than 4 hours) or the picture changed, the lead writes a
   checkpoint: trigger, verdict, key theorems established (with fact ids) and expected, what is dangerous, what changed, and the
   board as it stood. It is stored once in `prover_checkpoints` and never changed; the lead reads the latest first. Its verdict
