@@ -37,20 +37,10 @@ const ui = fs.readFileSync('client/oq.py', 'utf8');
 const between = (a, b) => ui.slice(ui.indexOf(a), ui.indexOf(b));
 const advice = new Function(`${ui.match(/^const fmtMin=.*$/m)[0]}\n${between('const danusAdvice=', 'const adviceBox=')}\nreturn {danusAdvice, danusWarnings};`)();
 
-// Since client 1.26.39 the questions are checked in a tree, each alone: a question's sub-questions no longer count as work to
-// share out unless they are checked too (asked on 16 December 2026).
-test('the suggestion follows the goal: one question, several checked questions, a request, the whole project', () => {
-  const o = { questions: [{ id: 3 }, { id: 4 }, { id: 5 }], open_questions: 7 };
-  const a = (goal, qs = [], engine = 'claude') => { const x = advice.danusAdvice(o, goal, engine, qs); return [x.workers, x.minutes]; };
-  // From client 1.26.17 runs are longer (8 December 2026): new results take several rounds of 20 to 30 minutes each.
-  assert.deepEqual(a('q', [3]), [1, 360], 'one deep question: one agent, longer');
-  assert.deepEqual(a('q', [3], 'chatgpt'), [1, 360]);
-  assert.deepEqual(a('q', [3, 4]), [2, 240], 'two checked questions: two agents');
-  assert.deepEqual(a('q', [3, 4, 5, 6]), [3, 240], 'at most three');
-  assert.deepEqual(a('t9'), [1, 180], 'a request');
-  assert.deepEqual(a(''), [4, 240], 'the whole project, at most four');
-  assert.deepEqual(advice.danusAdvice({ open_questions: 1 }, '', 'claude').workers, 2);
-  assert.match(advice.danusAdvice(o, 'q', 'claude', [3, 4]).why, /2 questions checked.*sub-questions are not included/);
+// One run works on one question (24 December 2026): the suggestion is one agent that goes deep, longer than for a request.
+test('the suggestion follows the goal: a question or a request of the team', () => {
+  const a = (goal) => { const x = advice.danusAdvice(goal); return [x.workers, x.minutes]; };
+  assert.deepEqual([a('q3'), a(''), a('t9')], [[1, 360], [1, 360], [1, 180]]);
 });
 
 test('a run that would mostly read, or more agents than the goal shares out, is warned about', () => {
@@ -76,7 +66,7 @@ print(json.dumps(oq.danus_options(1)))`));
 
 // Ready-made settings: the suggestion for the goal first, then a short try, a long run and a team; a change under Advanced is "Custom".
 test('the run form offers ready-made settings, the suggestion for the goal first', () => {
-  const env = new Function('S', 'O', `let R = { project_id: 1, goal: 'q', qs: [3] };
+  const env = new Function('S', 'O', `let R = { project_id: 1, goal: 'q3' };
 ${ui.match(/^const fmtMin=.*$/m)[0]}
 ${between('const runChoices=', 'const runForm=')}
 ${between('const danusAdvice=', 'const adviceBox=')}
@@ -87,8 +77,8 @@ return { choices: () => runChoices(O[1]), apply: (id) => { applyChoice(id); retu
   const r = env.apply('team');
   assert.deepEqual([r.preset, r.workers, r.minutes, r.on_limit], ['team', 3, 240, 'resume']);
   assert.equal(env.apply('short').on_limit, 'stop', 'a short try ends at a usage limit');
-  env.set('goal', ''); // the whole project: the suggestion follows the goal
-  assert.deepEqual([env.apply('suggested').workers, env.apply('suggested').minutes], [4, 240]);
+  env.set('goal', 't9'); // a request: the suggestion follows the goal
+  assert.deepEqual([env.apply('suggested').workers, env.apply('suggested').minutes], [1, 180]);
 });
 
 // A run that waits for a usage limit says when it continues, that it does so by itself, and that nothing is lost.

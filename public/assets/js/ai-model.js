@@ -244,6 +244,16 @@ export function holdUntil(until, now = Date.now()) {
 }
 
 /**
+ * The tasks a client has under way, for its row: one computer runs several agents and proof searches at the same time (24 December
+ * 2026). Each has its own line; a server from before `tasks` sends only `working`. No task: one line with what the client waits for.
+ */
+export function clientLines(c, now = Date.now()) {
+  const tasks = c.tasks?.length ? c.tasks : c.working ? [c.working] : [];
+  if (!tasks.length) return [{ id: null, status: clientStatus(c, now) }];
+  return tasks.map((t) => ({ id: t.id || null, status: clientStatus({ ...c, working: t }, now) }));
+}
+
+/**
  * What a client is doing now. A client that waits for a usage limit says "On hold", and nothing more: shown as working, a proof
  * search waiting for its limit looked busy for hours (7 December 2026); its reason, with the usage, the limits its owner set and
  * what its other AI does meanwhile, said more than anyone needed (8 December). When it resumes is on hover.

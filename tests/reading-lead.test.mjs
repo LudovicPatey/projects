@@ -142,8 +142,9 @@ for i, m in enumerate([("initialize", {}), ("tools/call", {"name": "state", "arg
 p.stdin.close(); p.wait()
 print(json.dumps({"is_error": False, "result": "Nothing new.", "modelUsage": {"claude-opus-5-5": {}}}))
 `, { mode: 0o755 });
-  const c = (await app.call(key, 'POST', `/api/projects/${pid}/prover/campaigns`, { lead_mode: 'continuous' })).data;
-  const r = spawnSync('python3', [CLIENT, 'prove', 'run', '--project', String(pid), '--workers', '1', '--once', '--lead', '--provider', 'claude', '--model', 'claude-opus-5-5', '--verifier', 'claude'],
+  const goal = (await app.call(ann, 'POST', `/api/projects/${pid}/questions`, { title: 'Is every such set finite?' })).data.id;
+  const c = (await app.call(key, 'POST', `/api/projects/${pid}/prover/campaigns`, { lead_mode: 'continuous', question_id: goal })).data;
+  const r = spawnSync('python3', [CLIENT, 'prove', 'run', '--project', String(pid), '--question', String(goal), '--workers', '1', '--once', '--lead', '--provider', 'claude', '--model', 'claude-opus-5-5', '--verifier', 'claude'],
     { encoding: 'utf8', env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, HOME: tmp, OQ_CONFIG_DIR: path.join(tmp, 'c'), OQ_PROVER_POLL: '0.1', OQ_PROVER_BEAT: '1', OQ_PROVER_LEAD_SECONDS: '6' }, timeout: 60000 });
   assert.equal(r.status, 0, r.stdout + r.stderr); assert.match(r.stdout, /lead session/);
   const log = fs.readFileSync(path.join(tmp, 'sessions.log'), 'utf8').trim().split('\n');

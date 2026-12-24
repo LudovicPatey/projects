@@ -419,8 +419,9 @@ final class AiTaskController
                 $totals[$p]['by_kind'][$t['kind']] = ['n' => ($totals[$p]['by_kind'][$t['kind']]['n'] ?? 0) + ($t['status'] === 'done' ? 1 : 0), 'ms' => ($totals[$p]['by_kind'][$t['kind']]['ms'] ?? 0) + $ms];
             }
         }
-        $working = Db::all("SELECT t.id, t.kind, t.claimed_by, t.client_name, t.started_at, t.conversation_id, t.progress_json, " . self::subjectSql() . " AS subject
+        $working = Db::all("SELECT t.id, t.kind, t.claimed_by, t.client_name, t.started_at, t.conversation_id, t.progress_json, t.source_type, t.source_id, " . self::subjectSql() . " AS subject
                             FROM ai_tasks t " . self::subjectJoins() . " WHERE t.project_id = ? AND t.status = 'running' AND t.lease_until >= ?", [$pid, gmdate('Y-m-d H:i:s', $now)]);
+        $searched = []; // client | question: the proof searches that have a task
         foreach ($working as $w) {
             $k = $key($w['claimed_by'], (string)$w['client_name']);
             if (!isset($list[$k])) continue;
@@ -428,20 +429,27 @@ final class AiTaskController
             // A long run that waits for a usage limit says so (its client sends it with each heartbeat): it is not working.
             $p = json_decode((string)$w['progress_json'], true);
             $waiting = is_array($p) && ($p['state'] ?? '') === 'waiting' ? ['reason' => mb_substr((string)($p['reason'] ?? ''), 0, 1000), 'until' => is_numeric($p['retry_at'] ?? null) ? gmdate('Y-m-d H:i:s', (int)$p['retry_at']) : null] : null;
-            $list[$k]['working'] = ['id' => $hidden ? null : (int)$w['id'], 'kind' => $w['kind'], 'subject' => $hidden ? null : $w['subject'], 'private' => (bool)$hidden, 'started_at' => $w['started_at'], 'waiting' => $waiting];
+            // Several agents of one computer each have a task: the first is `working`, and `tasks` has them all.
+            if ($w['kind'] === 'derive') $searched[$k . '|' . ($w['source_type'] === 'question' ? (int)$w['source_id'] : 0)] = true;
+            $list[$k]['tasks'][] = $row = ['id' => $hidden ? null : (int)$w['id'], 'kind' => $w['kind'], 'subject' => $hidden ? null : $w['subject'], 'private' => (bool)$hidden, 'started_at' => $w['started_at'], 'waiting' => $waiting];
+            // One that waits for a limit never hides one that works.
+            if (!isset($list[$k]['working']) || ($list[$k]['working']['waiting'] && !$waiting)) $list[$k]['working'] = $row;
         }
         // A proof search started from a terminal (`oq.py prove run`) has no task in the queue, only its rounds.
-        $rounds = Db::all("SELECT r.user_id, r.client_name, r.started_at, q.title AS subject FROM prover_rounds r JOIN prover_campaigns k ON k.id = r.campaign_id LEFT JOIN open_questions q ON q.id = k.question_id
+        $rounds = Db::all("SELECT r.user_id, r.client_name, r.started_at, k.question_id, q.title AS subject FROM prover_rounds r JOIN prover_campaigns k ON k.id = r.campaign_id LEFT JOIN open_questions q ON q.id = k.question_id
                            WHERE k.project_id = ? AND r.status = 'running' AND r.started_at >= ? ORDER BY r.id", [$pid, gmdate('Y-m-d H:i:s', $now - self::ROUND_ONLINE_SECONDS)]);
         foreach ($rounds as $x) {
             $k = $key($x['user_id'], self::clientKey((string)$x['client_name']));
-            if (!isset($list[$k]) || isset($list[$k]['working'])) continue;
-            $list[$k]['working'] = ['id' => null, 'kind' => 'derive', 'subject' => $x['subject'], 'private' => false, 'started_at' => $x['started_at'], 'waiting' => null];
+            $search = $k . '|' . (int)$x['question_id']; // one line for a search, however many agents it has
+            if (!isset($list[$k]) || isset($searched[$search])) continue;
+            $searched[$search] = true;
+            $list[$k]['tasks'][] = $row = ['id' => null, 'kind' => 'derive', 'subject' => $x['subject'], 'private' => false, 'started_at' => $x['started_at'], 'waiting' => null];
+            if (!isset($list[$k]['working']) || $list[$k]['working']['waiting']) $list[$k]['working'] = $row;
         }
         $out = [];
         $seen = [];
         foreach ($list as $c) {
-            $c += ['stats' => [], 'working' => null, 'last_done_at' => null, 'hold' => null];
+            $c += ['stats' => [], 'working' => null, 'tasks' => [], 'last_done_at' => null, 'hold' => null];
             // Never the computer's own name, which the client sends by default: a member's computers are told apart by a number.
             $c['key'] = substr(sha1($c['user_id'] . "\n" . $c['name']), 0, 12);
             $label = self::clientLabel($c['name']);
@@ -485,11 +493,11 @@ final class AiTaskController
     /** Only the pending requests offered in the goal selector. The caller checked membership. */
     public static function proofRequests(int $pid): array
     {
-        $rows = Db::all("SELECT t.id, t.prompt_text, " . self::subjectSql() . " AS subject
+        $rows = Db::all("SELECT t.id, t.prompt_text, t.source_type, t.source_id, " . self::subjectSql() . " AS subject
             FROM ai_tasks t " . self::subjectJoins() . "
             WHERE t.project_id = ? AND t.kind = 'derive' AND t.status = 'pending' AND " . self::visibleSql('t') . "
             ORDER BY t.priority, t.id LIMIT 300", [$pid, Auth::id()]);
-        return array_map(static fn($r) => ['id' => (int)$r['id'],
+        return array_map(static fn($r) => ['id' => (int)$r['id'], 'question_id' => $r['source_type'] === 'question' ? (int)$r['source_id'] : null,
             'label' => mb_substr($r['prompt_text'] ?: ($r['subject'] ?: 'Request #' . $r['id']), 0, 90)], $rows);
     }
 

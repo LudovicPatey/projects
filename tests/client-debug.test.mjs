@@ -42,7 +42,7 @@ work = pathlib.Path(sys.argv[1]).parent  # unused
 oq.trace("log", text="before")  # off: nothing recorded
 print(json.dumps({"off_file": (oq.trace_dir() / "pending.jsonl").exists()}))
 oq.set_debug(True)
-oq.NOW.update({"id": 42})
+oq.NOW[1] = {"id": 42}
 w = oq.data_dir() / "w"; w.mkdir()
 try:
     oq.run_ai("claude", "Prove the lemma.", {"type": "object"}, w, None, False, 30)

@@ -223,9 +223,11 @@ m.UPDATE_PAUSE_WAIT = 0.3
 class Svc:
     def __init__(self, busy):
         self.provider, self.jobs, self.stop_flag, self.started = 'claude', {}, threading.Event(), []
-        self.danus = type('D', (), {'alive': lambda s: False})()
+        self.runs, self.adjusted = type('D', (), {'alive': lambda s: []})(), 0
         self.thread = threading.Thread(target=(lambda: time.sleep(2)) if busy else self.stop_flag.wait, daemon=True); self.thread.start()
     def running(self): return self.thread.is_alive()
+    def join(self, seconds): self.thread.join(seconds); return not self.running()
+    def adjust(self): self.adjusted += 1
     def stop(self): self.stop_flag.set()
     def start(self, p): self.started.append(p)
 import time

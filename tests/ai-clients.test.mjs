@@ -78,6 +78,24 @@ test('a task in a private conversation stays unnamed for others', async () => {
   await complete(bobKey, t, 2);
 });
 
+test('the proof searches of a terminal each have one line, beside the tasks of the same computer', async () => {
+  // The second search of a terminal was hidden behind the first, and any of them behind a task (24 December 2026).
+  const q = []; for (const title of ['First?', 'Second?']) q.push((await app.call(ann, 'POST', `/api/projects/${pid}/questions`, { title })).data.id);
+  const open = [];
+  for (const question_id of q) {
+    const c = (await asClient(bobKey, `/api/projects/${pid}/prover/campaigns`, { question_id }));
+    const r = await asClient(bobKey, `/api/prover/campaigns/${c.id}/rounds`, { client_name: 'Bob server', engine: 'claude', ai_model: 'claude-opus-5-6', kinds: ['lead', 'worker'] });
+    assert.ok(r.round, JSON.stringify(r)); open.push(r.round);
+  }
+  await queue(); const t = await claim(bobKey, 'Bob server');
+  const c = (await computers()).clients.find((x) => x.name === 'Bob server');
+  assert.deepEqual(c.tasks.map((x) => x.subject).filter((x) => /\?$/.test(x || '')).sort(), ['First?', 'Second?']);
+  assert.equal(c.tasks.length, 3); assert.equal(c.working.id, t.id);
+  await complete(bobKey, t, 2);
+  for (const x of open) await asClient(bobKey, `/api/prover/rounds/${x.id}/finish`, { lease: x.lease, status: 'failed', summary: 'x' });
+  assert.deepEqual((await computers()).clients.find((x) => x.name === 'Bob server').tasks ?? [], []);
+});
+
 test('time is split between standard tasks and proving new facts, per project', async () => {
   assert.equal(aiTimeSummary({ standard: { ms: 0 }, proving: { ms: 0, facts: 0 } }), 'No AI computing yet');
   assert.equal(aiTimeSummary({ standard: { ms: 120000 }, proving: { ms: 3600000, facts: 1 } }), '2 min standard · 1 h 00 min proving, 1 new fact');

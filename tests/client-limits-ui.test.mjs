@@ -90,10 +90,10 @@ test('a section the user opens stays open: the page is drawn again every few sec
 // Stop lets the task under way finish: the page says so at once, with the button disabled, instead of seeming to ignore the click.
 test('Stop shows "Stopping" until the task under way is done', () => {
   const hero = source.match(/^const hero=\(\)=>\{[\s\S]*?^ return`<section class="panel hero"><span class=dot><\/span><div><b>Not running[^\n]*$/m)[0];
-  const draw = (S) => new Function('S', 'e', 'toolName', 'when', `${hero}\nreturn hero();`)(S, (x) => String(x), (x) => x, (x) => x);
-  const busy = draw({ connected: true, running: true, allowed: true, stopping: true, provider: 'claude' });
+  const draw = (S) => new Function('S', 'e', 'toolName', 'when', `const working=()=>S.working||[]; const chatMarkdown=(x)=>String(x).replace(/\\$([^$]+)\\$/g,'<math>$1</math>');\n${source.match(/^const nowLine=.*$/m)[0]}\n${hero}\nreturn hero();`)(S, (x) => String(x), (x) => x, (x) => x);
+  const busy = draw({ connected: true, limits: { agents: 1 }, running: true, allowed: true, stopping: true, provider: 'claude' });
   assert.match(busy, /<b>Stopping<\/b>/); assert.match(busy, /<button class=btn disabled[^>]*>Stopping…<\/button>/); assert.match(busy, /task under way finishes first/);
-  assert.match(draw({ connected: true, running: true, allowed: true, stopping: false, provider: 'claude' }), /data-a=stop>Stop</);
+  assert.match(draw({ connected: true, limits: { agents: 1 }, running: true, allowed: true, stopping: false, provider: 'claude' }), /data-a=stop title="[^"]*finishes first[^"]*">Stop</);
   assert.match(source, /if\(x==='stop'\)\{S\.stopping=true;render\(\);call\('\/api\/stop'\)\}/, 'the click shows it before the client answers');
   assert.match(source, /"stopping": self\.running\(\) and self\.stop_flag\.is_set\(\)/);
 });
@@ -101,14 +101,18 @@ test('Stop shows "Stopping" until the task under way is done', () => {
 // Home says what the computer does now: the task under way, with its project and time, and the tasks it finished, with their outcome.
 test('Home shows the task under way and the recent work', () => {
   const hero = source.match(/^const hero=\(\)=>\{[\s\S]*?^ return`<section class="panel hero"><span class=dot><\/span><div><b>Not running[^\n]*$/m)[0];
-  const draw = (S) => new Function('S', 'e', 'toolName', 'when', `${hero}\nreturn hero();`)(S, (x) => String(x), (x) => x, (x) => x);
-  const base = { connected: true, running: true, allowed: true, stopping: false, provider: 'claude', projects: [{ id: 4, title: 'Graphs' }] };
-  const busy = draw({ ...base, current: { kind: 'Extract facts', subject: 'A paper', project_id: 4, model: 'opus', started: Date.now() / 1000 - 300 } });
+  const draw = (S) => new Function('S', 'e', 'toolName', 'when', `const working=()=>S.working||[]; const chatMarkdown=(x)=>String(x).replace(/\\$([^$]+)\\$/g,'<math>$1</math>');\n${source.match(/^const nowLine=.*$/m)[0]}\n${hero}\nreturn hero();`)(S, (x) => String(x), (x) => x, (x) => x);
+  const base = { connected: true, limits: { agents: 1 }, running: true, allowed: true, stopping: false, provider: 'claude', projects: [{ id: 4, title: 'Graphs' }] };
+  const busy = draw({ ...base, working: [{ agent: 1, kind: 'Extract facts', subject: 'A paper', project_id: 4, model: 'opus', started: Date.now() / 1000 - 300 }] });
   assert.match(busy, /<small>Now<\/small><b[^>]*>Extract facts: A paper<\/b><span>Graphs · for 5 min · opus<\/span>/);
-  assert.doesNotMatch(draw({ ...base, current: null }), /class=now/);
-  assert.match(draw({ ...base, current: null }), /Between tasks/);
-  assert.match(source, /"current": dict\(NOW\) if NOW and self\.running\(\) else None, "recent": list\(RECENT\)\[-12:\]\[::-1\]/);
-  assert.match(source, /RECENT\.append\(\{\*\*NOW, "outcome": outcome/);
+  // The title of a task showed its formulas as raw dollars (seen on 24 December 2026 while testing several agents).
+  assert.match(draw({ ...base, working: [{ agent: 1, kind: 'Project notation', subject: 'the graph $G$', project_id: 4, started: 0 }] }), /the graph <math>G<\/math><\/b>/);
+  const three = draw({ ...base, limits: { agents: 3 }, working: [1, 2].map((agent) => ({ agent, kind: 'Extract facts', project_id: 4, started: 0 })) });
+  assert.match(three, /2 of 3 agents have a task/); assert.match(three, /<small>Agent 1<\/small>[^]*<small>Agent 2<\/small>/);
+  assert.doesNotMatch(draw({ ...base, working: [] }), /class=now/);
+  assert.match(draw({ ...base, working: [] }), /Between tasks/);
+  assert.match(source, /"working": \[dict\(v\) for _, v in sorted\(NOW\.copy\(\)\.items\(\)\)\] if self\.running\(\) else \[\], [^\n]*"recent": list\(RECENT\)\[-12:\]\[::-1\]/);
+  assert.match(source, /RECENT\.append\(\{\*\*now, "outcome": outcome/);
   for (const o of ['done', 'failed', 'released']) assert.match(source.match(/^const OUT=.*$/m)[0], new RegExp(`${o}:\\[`));
 });
 
@@ -212,4 +216,13 @@ test('the models of the main agent and the sub-agents are lists that offer every
   assert.match(form({ model: 'opus' }), /<select data-pm=model .*?value="opus" selected>/);
   const other = form({ lead_model: 'my-model' }, { claudelead_model: 1 });
   assert.match(other, /value="__other" selected/); assert.match(other, /data-proof-setting=lead_model value="my-model"[^>]*required/);
+});
+
+// Working hours was marked "Changed · default: all day" while at its default: a style of its card displayed the mark that `hidden` hides
+// (released in 1.26.51, seen on 24 December 2026).
+test('no style shows the mark of a changed setting while it is hidden', () => {
+  const css = fs.readFileSync('client/oq.py', 'utf8').match(/<style>([^]*?)<\/style><\/head>/)[1].replace(/\/\*[^]*?\*\//g, '');
+  const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter(([, sel, body]) => /\.was(:not\(\[hidden\]\))?$/.test(sel.split(',').at(-1).trim()) && /display:(?!none)/.test(body));
+  for (const [, sel] of rules) assert.match(sel, /\.was:not\(\[hidden\]\)/, sel.trim());
+  assert.ok(rules.length, 'the test still finds the rule');
 });

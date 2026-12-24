@@ -53,13 +53,13 @@ import importlib.util, json, sys
 spec = importlib.util.spec_from_file_location("oq", "client/oq.py"); oq = importlib.util.module_from_spec(spec); spec.loader.exec_module(oq)
 ${body}`], { encoding: 'utf8' });
 
-test('the client keeps the questions checked, tells the agents each is a goal alone, and refuses a platform that ignores them', () => {
+test('a new run takes one question; one of several questions, started by an earlier client, still tells its agents each is a goal alone', () => {
   const out = JSON.parse(py(`
 oq.load_limits = lambda: {"max_session_percent": 50, "max_weekly_percent": 50, "danus_workers": 1}
-run = oq.clean_run({"project_id": 1, "question_ids": [16, "12", 16]})
+run = oq.clean_run({"project_id": 1, "question_ids": ["16", 16]})
 old = oq.clean_run({"project_id": 1, "question_id": 15})
 try:
-    oq.clean_run({"project_id": 1, "question_ids": list(range(1, 22))}); many = None
+    oq.clean_run({"project_id": 1, "question_ids": [16, 12]}); many = None
 except oq.Stop as e:
     many = str(e)
 class Api:
@@ -68,42 +68,42 @@ text = oq.questions_text(Api(), {"question_id": 16, "question_ids": [16, 12]})
 one = oq.questions_text(Api(), {"question_id": 16, "question_ids": [16]})
 print(json.dumps([run["question_ids"], run["question_id"], old["question_ids"], many, text, one]))`));
   const [ids, first, old, many, text, one] = out;
-  assert.deepEqual([ids, first, old], [[16, 12], 16, [15]]);
-  assert.match(many, /at most 20 questions/);
+  assert.deepEqual([ids, first, old], [[16], 16, [15]]);
+  assert.match(many, /works on one question\. Start one for each: they run at the same time/);
   assert.match(text, /works on 2 questions chosen by a member, each for itself: their sub-questions are goals only when they are listed here/);
   assert.match(text, /### Question 16\n\nTitle 16/); assert.match(text, /### Question 12\n\nTitle 12/);
   assert.equal(one, 'Title 16\n\nS');
 });
 
-test('the window draws the questions as a tree to check, each alone, and sends the ones checked', () => {
+// One run, one question, one lead (asked on 24 December 2026): the tree offers a single choice, and sends it.
+test('the window draws the questions as a tree in which one is chosen, and refuses one already searched here', () => {
   const ui = fs.readFileSync('client/oq.py', 'utf8');
   const md = ui.match(/function chatMarkdown[\s\S]*?\n}\n/)[0];
-  const tree = new Function('R', `const e = (x) => String(x ?? '').replace(/[&<>"']/g, (c) => '&#' + c.charCodeAt(0) + ';'); const katex = { renderToString: (t) => t };
+  const tree = new Function('R', 'activeRuns', 'O', `const OP = {}; const e = (x) => String(x ?? '').replace(/[&<>"']/g, (c) => '&#' + c.charCodeAt(0) + ';'); const katex = { renderToString: (t) => t };
 ${md}
-${ui.match(/^const questionTree=[\s\S]*?\n const rows=[\s\S]*?\n return`[\s\S]*?`};$/m)[0]}
+${ui.match(/^const goalBusy=[^\n]*\n^const questionTree=[\s\S]*?\n return`<fieldset[^\n]*`};$/m)[0]}
 return questionTree;`);
   const o = { questions: [{ id: 1, parent_id: null, title: 'Top', status: 'open', open: true }, { id: 2, parent_id: 1, title: 'Sub', status: 'open', open: true },
-    { id: 3, parent_id: null, title: 'Done', status: 'solved', open: false }, { id: 4, parent_id: 3, title: 'Under a solved one', status: 'open', open: true }] };
-  const html = tree({ qs: [1] })(o);
-  assert.match(html, /<li style="--d:0"><label class="check qrow" title="Uncheck[^"]*Its 1 sub-question is not included unless checked\."><input type=checkbox data-q=1 checked/);
-  assert.match(html, /<li style="--d:1">[^]*?data-q=2 (?!checked)/, 'a sub-question is drawn under its parent, not checked with it');
-  assert.match(html, /data-q=3 {2}disabled/, 'a solved question cannot be checked');
-  assert.match(html, /<li style="--d:1">[^]*?data-q=4 {2}>/, 'its open sub-question can');
-  assert.match(html, /plan on the first one checked, question 1/);
-  assert.match(tree({ qs: [] })(o), /Check at least one question/);
-  assert.match(ui, /question_ids:g==='q'\?R\.qs:\[\]\};if\(g==='q'&&!R\.qs\.length\)\{render\(\);return\}/, 'the questions checked are sent, and nothing starts with none');
+    { id: 3, parent_id: null, title: 'Done', status: 'solved', open: false }, { id: 4, parent_id: 3, title: 'Under a solved one', status: 'open', open: true }], requests: [{ id: 8, label: 'Prove X', question_id: 4 }] };
+  const html = tree({ project_id: 5, goal: 'q1' }, () => [], { 5: o })(o);
+  assert.match(html, /<li style="--d:0"><label class="check qrow" title="[^"]*Its sub-question is not its goal[^"]*"><input type=radio name=rgoal data-goal=q1 checked/);
+  assert.match(html, /<li style="--d:1">[^]*?data-goal=q2 (?!checked)/, 'a sub-question is drawn under its parent, not chosen with it');
+  assert.match(html, /data-goal=q3 {2}disabled/, 'a solved question cannot be chosen');
+  assert.match(html, /<li style="--d:1">[^]*?data-goal=q4 {2}>/, 'its open sub-question can');
+  assert.match(html, /data-goal=t8 {2}>/, 'a request of the team is offered beside the questions');
+  const busy = tree({ project_id: 5, goal: '' }, () => [{ project_id: 5, question_id: 4 }, { project_id: 6, question_id: 1 }], { 5: o })(o);
+  assert.match(busy, /data-goal=q4 {2}disabled[^]*?A search is running on it/); assert.match(busy, /data-goal=t8 {2}disabled/, 'nor a request about the same question');
+  assert.match(busy, /data-goal=q1 {2}>/, 'the same number in another project is another question');
+  assert.match(ui, /question_id:g\[0\]==='q'\?\+g\.slice\(1\):null\};if\(!g\)\{render\(\);return\}/, 'the question chosen is sent, and nothing starts without one');
 });
 
 // The tree sat in the left half of the form, beside an empty column under the Instructions box (17 December 2026). The
 // tree now spans the form, and the optional Instructions are a line that opens, right before Advanced.
 test('the run form gives the tree its full width and folds the optional Instructions before Advanced', () => {
   const ui = fs.readFileSync('client/oq.py', 'utf8');
-  const form = ui.match(/^ const pb=proverProblem\(S\.danus\);return`<section class="panel run-form">[\s\S]*?Start proving<\/button><\/section>`\};$/m)[0];
-  const grid = form.match(/<div class="grid run-target">([\s\S]*?)<\/div>/)[1];
-  assert.match(grid, /<label class=f>Project<select[\s\S]*<label class=f>Goal<select/, 'project and goal side by side');
-  assert.doesNotMatch(grid, /questionTree|data-r=prompt/, 'neither the tree nor the instructions share a column');
+  const form = ui.match(/^ const pb=proverProblem\(S\.danus\);return`<section class="panel run-form">[\s\S]*?Start proving<\/button>[^\n]*<\/section>`\};$/m)[0];
   const at = (s) => form.indexOf(s);
-  assert.ok(at('questionTree(o)') > at('<div class="grid run-target">') && at('questionTree(o)') < at('How long, and with how many agents'));
+  assert.ok(at('questionTree(o)') > at('class="f run-project"') && at('questionTree(o)') < at('How long, and with how many agents'));
   assert.ok(at('data-keep=danus-instructions') > at('How long, and with how many agents'), 'the instructions come after the settings');
   assert.ok(at('data-r=prompt') > at('data-keep=danus-instructions') && at('data-r=prompt') < at('data-keep=danus-advanced'), 'inside their own line, before Advanced');
   assert.match(form, /<summary>Instructions for the agents \(optional\)<span id=rpw>\$\{\(R\.prompt\|\|''\)\.trim\(\)\?' · written':''\}<\/span><\/summary>/, 'closed, the line says when some are written');

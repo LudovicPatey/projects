@@ -4,18 +4,18 @@ import { timeAgo, fullDate } from '../util.js';
 import { texToUnicode } from '../bare-tex.js';
 import { Pill, Kpi, StackBar } from '../dashboard.js';
 import { RunProgress } from '../run-progress.js';
-import { bibProgress, privateExtractionNotice, clientBanner, clientStatus, splitClients, computeTime, timeByKind, CLIENT_PERIODS, AI_KINDS, TASK_SEGMENTS, TASK_STATUS, filterTasks, requestBody, requestError, resultLinks, suggestionLink, taskActions, taskTitle, queueGroups, groupSummary, kindInfo, usageView } from '../ai-model.js';
+import { bibProgress, privateExtractionNotice, clientBanner, clientStatus, clientLines, splitClients, computeTime, timeByKind, CLIENT_PERIODS, AI_KINDS, TASK_SEGMENTS, TASK_STATUS, filterTasks, requestBody, requestError, resultLinks, suggestionLink, taskActions, taskTitle, queueGroups, groupSummary, kindInfo, usageView } from '../ai-model.js';
 
 /** One AI client on the AI page: who runs it, what it does now, and how much it computed in the period. */
 const AiClientCard = {
   props: { c: Object, period: String, latest: String },
-  methods: { link, timeAgo, clientStatus, computeTime },
+  methods: { link, timeAgo, clientStatus, clientLines, computeTime },
   template: `<article class="ai-client" :class="'is-' + clientStatus(c).tone">
   <span class="ai-client-dot" :title="clientStatus(c).label" aria-hidden="true"></span>
   <div class="ai-client-main">
     <b>{{ c.name }}</b>
     <small>{{ c.user_name }}<template v-if="c.ai_model"> · {{ c.ai_model }}</template><template v-if="c.version"> · v{{ c.version }}</template><span v-if="c.outdated" class="pill t-warn" :title="'Version ' + latest + ' is available'">Update available</span></small>
-    <small class="ai-client-now" :title="clientStatus(c).hint || null"><span v-if="!clientStatus(c).text.startsWith(clientStatus(c).label)" class="sr-only">{{ clientStatus(c).label }}: </span><a v-if="c.working?.id" :href="link('ai', c.working.id)"><math-text :text="clientStatus(c).text"/></a><math-text v-else :text="clientStatus(c).text"/><template v-if="clientStatus(c).since"> · {{ clientStatus(c).since }}</template><template v-if="!c.online && c.last_seen_at"> · seen {{ timeAgo(c.last_seen_at) }}</template></small>
+    <small v-for="(l, i) in clientLines(c)" :key="l.id || i" class="ai-client-now" :title="l.status.hint || null"><span v-if="!l.status.text.startsWith(l.status.label)" class="sr-only">{{ l.status.label }}: </span><a v-if="l.id" :href="link('ai', l.id)"><math-text :text="l.status.text"/></a><math-text v-else :text="l.status.text"/><template v-if="l.status.since"> · {{ l.status.since }}</template><template v-if="i === 0 && !c.online && c.last_seen_at"> · seen {{ timeAgo(c.last_seen_at) }}</template></small>
   </div>
   <div class="ai-client-stats"><b>{{ computeTime(c.stats[period].ms) }}</b><small>{{ c.stats[period].done }} done<template v-if="c.stats[period].failed"> · {{ c.stats[period].failed }} failed</template></small><small v-if="c.stats[period].proving_ms">{{ computeTime(c.stats[period].proving_ms) }} proving</small></div>
 </article>`,

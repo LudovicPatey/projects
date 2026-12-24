@@ -32,7 +32,7 @@ test('a proof search finishing its rounds is still in progress: it can be stoppe
 try: run.start({}); second = "started"
 except oq.Stop as e: second = str(e)
 print(json.dumps([run.alive(), run.public()["status"], bool(oq.update_blocker({}, run.alive(), False, False)), second, run.request_stop(), run.wants_stop()]))`);
-  assert.deepEqual(got, [true, 'finishing', true, 'A proof search is already in progress.', true, true]);
+  assert.deepEqual(got, [true, 'finishing', true, 'This proof search is already in progress.', true, true]);
 });
 
 // Two clicks, or two windows: each found no search in progress while the other checked the sign-in and the limits, and both started.
@@ -48,7 +48,7 @@ ts = [threading.Thread(target=go) for _ in range(3)]
 for t in ts: t.start()
 for t in ts: t.join()
 print(json.dumps([len(ran), said]))`);
-  assert.deepEqual(got, [1, ['A proof search is already starting.', 'A proof search is already starting.']]);
+  assert.deepEqual(got, [1, ['Another proof search is starting. Try again in a few seconds.', 'Another proof search is starting. Try again in a few seconds.']]);
 });
 
 // Restarted within a minute and a half, the app still found its run alive, and looked only once: the run was never taken up again nor

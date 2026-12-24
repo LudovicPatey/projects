@@ -2,6 +2,19 @@
 // improvements, `fixed` lists bugs, each in one sentence a member understands. A version is released only with its entry here
 // (tests/client-changelog.test.mjs compares the first one with VERSION in client/oq.py).
 export const CLIENT_VERSIONS = [
+  { version: '1.27.0', date: '2026-12-24', title: 'Several proof searches and several agents at once', new: [
+    '**Prove new facts** opens on the list of your proof searches. Start as many as eight at the same time: each has its own question, main agent, conversation, time and **Stop**.',
+    'A proof search works on one question, chosen in the tree of the project’s questions, so that its main agent thinks about that question only. For several questions, start a search for each.',
+    '**Agents working at the same time**, on Home, sets how many tasks this computer does at once, of any kind: notation, rewrites, reviews and the rest. It is one by default, and Home shows what each agent is doing.',
+    'A search in progress during the update goes on, as the first of the list.',
+    'From the command line: `oq.py run --agents 3` and `oq.py limits --agents 3`. `oq.py prove run` now needs one `--question`; run it several times for several searches.',
+  ], fixed: [
+    'On Home, formulas in the title of a task were shown as raw LaTeX between dollars.',
+    'On Limits, **Working hours** was marked as changed when it was at its default, all day.',
+    'A task that needed something missing on this computer, such as a tool to read PDFs, stopped all the background work. It now goes back to the queue for another computer, and the rest goes on.',
+    'After the computer slept, a proof search in progress could look ended for a moment, and an update could interrupt it.',
+    'The AI page of a project showed only one of the tasks a computer had under way. It now shows them all.',
+  ] },
   { version: '1.26.54', date: '2026-12-24', title: 'A main agent that judges the whole search', new: [
     'At each plan of a proof search, the main agent names the one obstacle left, says which rounds moved it and which only went around it, and since when it has not moved. When the last plan did not move it, the first task attacks it directly or tries a really different idea.',
   ], fixed: [

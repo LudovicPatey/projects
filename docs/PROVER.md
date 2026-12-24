@@ -202,14 +202,29 @@ manifest of where each one is used. `npm run danus:upstream` reports what change
 ## From the client app
 
 The **Prove new facts** page runs the native prover, on the AI chosen there (`engine` in `danus.json`, `POST /api/prover/choice`
-on the local page). A run keeps the names of the earlier Danus run (`danus_run.json`, `danus_stop`, `DanusRun` in `client/oq.py`,
-`/api/danus/run` on the local page), so that a run in progress continues across the update, and the page, Home, the time and usage stops, waiting through a limit, resuming after a restart and the
-platform's view of the run are the same:
+on the local page; a search in progress keeps the AI it started with).
+
+**Several searches at the same time** (client 1.27.0, asked on 24 December 2026). `ProofRuns` holds the searches of the computer, 8 at
+most in progress (`MAX_RUNS`), each a `DanusRun` with its own number, state file (`proof_run_<number>.json`), stop
+(`proof_stop_<number>`), agents, limits, conversation and `derive` task. Rules:
+
+- one search works on **one question** (or one waiting request of the team), with one lead. The local page and `oq.py prove run` refuse
+  several questions, or none. The platform still accepts `question_ids` from earlier clients, whose searches go on;
+- a question has one search at a time on a computer: a second one would join the same campaign and share its lead. Checked under the
+  lock of the starts, with the question the platform gives;
+- stopping, talking to the lead, and the facts of a run take its number (`run`) in `/api/danus/stop`, `/api/prover/chat` and
+  `/api/prover/consulted`; `/api/danus/forget` takes an ended one off the list (its data stays on the platform). The last 30 ended are kept;
+- after a restart each search resumes or closes by itself, and an update waits until all have ended;
+- the search of a client from before 1.27.0 is in `danus_run.json` (stop: `danus_stop`): it keeps these files, as the run `first`, and
+  goes on across the update. The names `DanusRun` and `/api/danus/run` come from the earlier Danus engine;
+- all share the subscription: nothing is reserved for one of them, and a limit holds each until the reset.
+
+For each search:
 
 - a member starts it manually in the client or CLI. The desktop client creates a `derive` task (or takes an older waiting request explicitly selected by the member), claims it as `<computer> (prover)`, and sends with each heartbeat where it stands
   (`prover_progress`: its agents, their rounds, its facts, its latest steps); its facts are linked to its question when it stops;
-- whole-project runs and the latest lead plan, routes and lanes are shown in the **Questions** overview from the saved campaign data;
-- it joins the campaign of the question (or of the project) and runs its agents as workers; the first takes the lead round, and on a campaign with no plan yet the others wait for that first plan (at most the lead's time limit) so that none works without a lane;
+- runs on the whole project (earlier clients) and the latest lead plan, routes and lanes are shown in the **Questions** overview from the saved campaign data;
+- it joins the campaign of the question and runs its agents as workers; the first takes the lead round, and on a campaign with no plan yet the others wait for that first plan (at most the lead's time limit) so that none works without a lane;
 - rounds last at most 30 minutes; at the time limit, the agents finish their round when the member chose so, otherwise they stop;
   **Stop now** stops the rounds in progress;
 - the member accepts once, for each AI, that its agents run on the computer: Claude's read only their folder, Codex's run in the
@@ -246,7 +261,7 @@ platform's view of the run are the same:
   and the initial run settings (40% for the session, 50% for the week). **Use general limits for this run** copies both
   caps into the current draft. It does not change settings or start a search. If every project is paused, activate one on **Home** first.
 
-  From client 1.26.27 the conversation fills the **Prove new facts** view once the main agent is ready. **Run details** opens
+  From client 1.26.27 the conversation fills the view of a search once the main agent is ready; a draft, and a reply under way, stay with their search while another one is shown. **Run details** opens
   the run's card: its state, its new facts, the time and usage meters while it runs, and its Facts. **Talk to the main agent**
   returns to the chat, including after the search ends. From 1.26.30 the AI of the agents is the form's first question and the
   models of the main agent and the sub-agents are under **Advanced**. Suggested questions

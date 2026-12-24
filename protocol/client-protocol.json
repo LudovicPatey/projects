@@ -1,7 +1,7 @@
 {
  "min_version": "1.0.0",
- "client_version": "1.26.54",
- "fingerprint": "3b36bb29b66a5787383c41c64517b4c4376ab925e6796452c462c153867edaf6",
+ "client_version": "1.27.0",
+ "fingerprint": "900067f2e986e9f70f4e4dce0fe81402177732219c2770c7f6c139c7ba80a9ba",
  "routes": [
   "GET /api/ai/procedures AiTaskController::procedures",
   "GET /api/audit/traces AuditController::traces",
@@ -124,7 +124,7 @@
   "AiTaskController::commentsHash": "630765097ec5fae62ebec20279c59a6df062d1aba2f7192890142dc62a439cb7",
   "AiTaskController::complete": "fa0f1d91b8e7d37cc0dadffe32cbcd7fc43bb2d348f8b0820c33d7ca7a208d7f",
   "AiTaskController::computeSummaries": "0ff973cd40faef524ee9204fd3cb986a904e2cc3932c318854e92d26477038cb",
-  "AiTaskController::computers": "80801f4e65cd43c35f7edd7c2b3b6afe9377d8d6cd703befbaf3815bb4b8c9cf",
+  "AiTaskController::computers": "39dbab72429ae6ca3e15f1edc05a2bd2398e759695eb19a30b964bfe47ffb532",
   "AiTaskController::constructionsUsed": "6031a5d5d7c3dc8cee1abfa394a2cf05b800ec5024d4299aa5a48fb5c393ff9e",
   "AiTaskController::context": "1139200b1b8e1aa88e7e9b75a1360958bb3d812692f2a7c7a63917ba2aacd1d0",
   "AiTaskController::conversationBlocked": "f32758b0c318c285be52be714f866a1368c141c814a73ed17274f29767916a6e",
@@ -165,7 +165,7 @@
   "AiTaskController::priority": "bce9900af6621865fac1430acc4ac7ea341f97a3f169926f1a0cae7e04758a4a",
   "AiTaskController::procedures": "e5d55088db572092cfb2de8db046aa025f175b3e5887e2c0cb03aafa08751ce0",
   "AiTaskController::progress": "3348b5e347b9cb93ea6de6440eb96d8852120de98eb851bf36839e2d86a7f94d",
-  "AiTaskController::proofRequests": "0d262e7af2a9428b48c230c4335206de0c10eef6a4d386726eee699b54f257ee",
+  "AiTaskController::proofRequests": "fffbcc0f31f535e6c4897cbdecf7656a683e1c1a781264b2002c052d4a29b42f",
   "AiTaskController::queueConsolidation": "c0f98a4aa66e7ef1186659aa9607c9d9dd99fe2614570f0b8319860e5468b3d7",
   "AiTaskController::queueFor": "644356739f197bc171668970bd3a4235465e9bda76a2d3a1c5d05925e209f202",
   "AiTaskController::queueSweep": "d071ab43a085e8aff57bef9139b00eef148a037aa5bb604d20bc1824f1750e1d",
@@ -3534,6 +3534,27 @@
     "ProverController::lead",
     "+ProverController::TASK_CUT",
     "+ProverController::TASK_MAX"
+   ]
+  },
+  {
+   "date": "2026-12-24",
+   "decision": "compatible",
+   "client_version": "1.27.0",
+   "min_version": "1.0.0",
+   "note": "The list of clients and of waiting requests only gains fields (tasks, question_id): earlier clients ignore them.",
+   "changed": [
+    "AiTaskController::computers",
+    "AiTaskController::proofRequests"
+   ]
+  },
+  {
+   "date": "2026-12-24",
+   "decision": "compatible",
+   "client_version": "1.27.0",
+   "min_version": "1.0.0",
+   "note": "The list of clients and of waiting requests only gains fields and lines (tasks, question_id, one line for each proof search of a terminal): earlier clients ignore them.",
+   "changed": [
+    "AiTaskController::computers"
    ]
   }
  ]

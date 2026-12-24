@@ -5,7 +5,7 @@ import { execFileSync } from 'node:child_process';
 import vm from 'node:vm';
 
 const page = execFileSync('python3', ['-B', '-c', 'import sys; sys.path.insert(0,"client"); import oq; print(oq.client_page("test") if hasattr(oq,"client_page") else oq.UI_HTML)'], { encoding:'utf8' });
-const run = { task_id:21, project_id:2, campaign_id:8, lead_model:'gpt-6.2-sol', lead_effort:'high', active:true, status:'running', fact_count:2 };
+const run = { id:'a1b2c3d4e5', task_id:21, project_id:2, campaign_id:8, lead_model:'gpt-6.2-sol', lead_effort:'high', active:true, status:'running', fact_count:2 };
 function ui(fetch) {
   const box = vm.createContext({ location:{hash:'#danus'}, document:{compatMode:'CSS1Compat',addEventListener(){},getElementById(){},querySelector(){}}, fetch, console, setTimeout, clearTimeout });
   for (const [,script] of page.matchAll(/<script>([\s\S]*?)<\/script>/g)) {
@@ -13,10 +13,10 @@ function ui(fetch) {
   }
   box.run = run;
   return vm.runInContext(`
-    S={danus_run:run,projects:[{id:2,title:'Finite sets'}],danus:{},tools:{},url:'https://example.test'};
+    RV=run.id;S={runs:[run],projects:[{id:2,title:'Finite sets'}],danus:{},tools:{},url:'https://example.test'};
     ({markdown:chatMarkdown, key:chatSendKey, position:chatPosition, render:(data,extra={})=>{
       PC={...chatState(run),data,...extra}; return proverConversation(run)
-    },state:()=>PC,request:requestLead, leave:()=>{view='home'}, switchRun:()=>{PC=chatState({...run,task_id:22})}})
+    },state:()=>PC,request:requestLead, leave:()=>{view='home'}, switchRun:()=>{PC=chatState({...run,id:'ffffffffff',task_id:22})}})
   `,box);
 }
 
@@ -65,7 +65,7 @@ test('a late reply cannot overwrite a different conversation', async () => {
   chat.switchRun();
   finish({ok:true,json:async()=>({messages:[{text:'Answer'}]})});
   await pending;
-  assert.equal(chat.state().id,22);
+  assert.equal(chat.state().id,'ffffffffff');
   assert.equal(chat.state().data,null);
 });
 
@@ -90,5 +90,5 @@ test('after a lost response, recover the pending question from Mail without post
   await chat.request({question:'Progress?'});
   assert.equal(chat.state().draft,'');
   assert.equal(chat.state().data.pending_id,12);
-  assert.deepEqual(calls,[{task_id:21,question:'Progress?'},{task_id:21}]);
+  assert.deepEqual(calls,[{run:run.id,task_id:21,question:'Progress?'},{run:run.id,task_id:21}]);
 });
