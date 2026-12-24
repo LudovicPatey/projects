@@ -80,11 +80,11 @@ final class AuditController
         $byId = $ids ? array_column(FactController::graph($pid)['facts'], null, 'id') : [];
         if ($ids) \App\Sweeps::readMany($pid); // read-only: what waits for each AI pass, computed once for the page
         $out = [];
-        foreach ($ids as $id) {
-            $f = FactController::present(Db::one('SELECT * FROM facts WHERE id = ?', [$id]), $byId);
+        \App\Ahead::over($ids, function (int $id) use (&$out, $byId) {
+            $f = FactController::present(\App\Ahead::rows('id', 'SELECT * FROM facts WHERE id {id}', $id)[0], $byId);
             unset($f['last_activity_id'], $f['starred']);
             $out[] = $f;
-        }
+        });
         Response::json(['facts' => $out, 'offset' => $offset, 'total' => $total, 'next' => $offset + count($ids) < $total ? $offset + count($ids) : null]);
     }
 

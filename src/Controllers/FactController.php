@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace App\Controllers;
 
+use App\Ahead;
 use App\{FactBasis, FactKind, Access, Activity, Auth, Db, HttpError, Notify, Provenance, Request, Response, Sanitizer};
 
 /**
@@ -290,6 +291,7 @@ final class FactController
             $f['basis'] = FactBasis::of($f['display_kind'], $f['labels'], $hasProof || !empty($proofs[$id]));
             if ($f['basis'] === 'cited') $f['status'] = FactBasis::citedStatus($f['retracted_at'], $reviews[$id] ?? [], $checks[$id] ?? [], $f['ai_model']);
             $f['source_verdict'] = $f['basis'] === 'cited' ? FactBasis::sourceVerdict($checks[$id] ?? [], $f['ai_model']) : null;
+            $f['source_differs'] = $f['basis'] === 'cited' && FactBasis::sourceDiffers($checks[$id] ?? [], $f['ai_model']);
             if ($f['display_kind'] === 'definition' && !in_array($f['status'], ['retracted', 'disputed'], true)) $f['status'] = 'definition';
             // A conjecture is open by definition: it is shown as one, never as a result waiting for a check, and nothing builds on it.
             if ($f['display_kind'] === 'conjecture' && !in_array($f['status'], ['retracted', 'disputed'], true)) $f['status'] = 'conjecture';
@@ -381,7 +383,7 @@ final class FactController
             if (isset($seen[$id]) || !isset($byId[$id])) return false;
             $f = $byId[$id];
             if ($f['status'] === 'conjecture') $good = false; // a proof search may try to prove it, never build on it
-            elseif ($f['basis'] === 'cited') $good = FactBasis::citedUsable($f['status'], $f['source_verdict'] ?? null);
+            elseif ($f['basis'] === 'cited') $good = FactBasis::citedUsable($f['status'], $f['source_differs'] ?? false);
             else {
                 $checked = ($f['review_counts']['correct'] ?? 0) > 0 && !in_array($f['status'], ['disputed', 'proof_disputed', 'retracted'], true);
                 $good = (in_array($f['status'], self::ESTABLISHED, true) || $checked) && !$f['incomplete'];
@@ -956,7 +958,7 @@ final class FactController
     {
         // "asked": a variant a member asked for (it has a correction); else the consolidation linked two facts already there.
         $q = fn(string $mine, string $other, string $relation) => array_map(fn($x) => ['id' => (int)$x['id'], 'label' => $x['label'], 'title' => $x['title'], 'from_source' => (bool)$x['from_source'], 'retracted' => $x['retracted_at'] !== null, 'asked' => $x['correction_id'] !== null],
-            Db::all("SELECT f.id, f.label, f.title, f.retracted_at, s.from_source, s.correction_id FROM fact_supersessions s JOIN facts f ON f.id = s.$other WHERE s.$mine = ? AND s.relation = ? AND s.undone_at IS NULL ORDER BY s.from_source DESC, s.id", [$fid, $relation]));
+            Ahead::rows("s.$mine", "SELECT f.id, f.label, f.title, f.retracted_at, s.from_source, s.correction_id FROM fact_supersessions s JOIN facts f ON f.id = s.$other WHERE s.$mine {id} AND s.relation = ? AND s.undone_at IS NULL ORDER BY s.from_source DESC, s.id", $fid, [], [$relation]));
         return ['superseded_by' => $q('old_fact_id', 'new_fact_id', 'supersedes'), 'supersedes' => $q('new_fact_id', 'old_fact_id', 'supersedes'),
             'variants' => $q('old_fact_id', 'new_fact_id', 'variant'), 'variant_of' => $q('new_fact_id', 'old_fact_id', 'variant'),
             'repaired_by' => array_values(array_filter($q('old_fact_id', 'new_fact_id', 'repairs'), fn($x) => !$x['retracted'])), 'repair_of' => $q('new_fact_id', 'old_fact_id', 'repairs')];
@@ -1042,22 +1044,22 @@ final class FactController
      */
     public static function aiQuestions(int $pid, ?int $fid = null): array
     {
-        $only = $fid ? ' AND f.id = ' . (int)$fid : '';
+        // All those of the project, or one fact's.
+        $read = fn(string $sql, string $order) => $fid ? Ahead::rows('f.id', "$sql AND f.id {id} $order", $fid, [$pid]) : Db::all("$sql $order", [$pid]);
         $hashes = null;
         $out = [];
-        foreach (Db::all("SELECT x.fact_id, x.doubt_text, x.ai_model, x.created_at, x.notation_hash, f.label, f.title FROM fact_rephrasings x
+        foreach ($read("SELECT x.fact_id, x.doubt_text, x.ai_model, x.created_at, x.notation_hash, f.label, f.title FROM fact_rephrasings x
                           JOIN facts f ON f.id = x.fact_id AND x.revision_no = f.current_revision
-                          WHERE f.project_id = ? AND f.deleted_at IS NULL AND f.retracted_at IS NULL AND x.checked_by IS NULL AND x.doubt_text IS NOT NULL$only ORDER BY x.id DESC", [$pid]) as $x) {
+                          WHERE f.project_id = ? AND f.deleted_at IS NULL AND f.retracted_at IS NULL AND x.checked_by IS NULL AND x.doubt_text IS NOT NULL", 'ORDER BY x.id DESC') as $x) {
             $hashes ??= NotationController::factHashes($pid);
             if ($x['notation_hash'] !== ($hashes[(int)$x['fact_id']] ?? null) || isset($out['rewrite:' . $x['fact_id']])) continue;
             $out['rewrite:' . $x['fact_id']] = ['fact_id' => (int)$x['fact_id'], 'label' => $x['label'], 'title' => $x['title'], 'kind' => 'rewrite', 'text' => $x['doubt_text'], 'model' => $x['ai_model'], 'at' => $x['created_at']];
         }
-        foreach (Db::all("SELECT c.fact_id, c.doubt_text, c.ai_model, c.created_at, f.label, f.title FROM fact_source_checks c
+        foreach ($read("SELECT c.fact_id, c.doubt_text, c.ai_model, c.created_at, f.label, f.title FROM fact_source_checks c
                           JOIN facts f ON f.id = c.fact_id AND c.revision_no = f.current_revision
-                          WHERE f.project_id = ? AND f.deleted_at IS NULL AND f.retracted_at IS NULL AND c.doubt_text IS NOT NULL$only
+                          WHERE f.project_id = ? AND f.deleted_at IS NULL AND f.retracted_at IS NULL AND c.doubt_text IS NOT NULL
                             AND c.id = (SELECT MAX(c2.id) FROM fact_source_checks c2 WHERE c2.fact_id = c.fact_id AND c2.revision_no = c.revision_no)
-                            AND NOT EXISTS (SELECT 1 FROM fact_reviews v WHERE v.fact_id = f.id AND v.revision_no = f.current_revision AND v.reviewer_kind = 'human')
-                          ORDER BY c.id DESC", [$pid]) as $c) {
+                            AND NOT EXISTS (SELECT 1 FROM fact_reviews v WHERE v.fact_id = f.id AND v.revision_no = f.current_revision AND v.reviewer_kind = 'human')", 'ORDER BY c.id DESC') as $c) {
             $out['source:' . $c['fact_id']] = ['fact_id' => (int)$c['fact_id'], 'label' => $c['label'], 'title' => $c['title'], 'kind' => 'source', 'text' => $c['doubt_text'], 'model' => $c['ai_model'], 'at' => $c['created_at']];
         }
         return array_values($out);
@@ -2059,31 +2061,32 @@ final class FactController
     public static function presentSources(int $id, int $revision): array
     {
         $out = [];
-        foreach (Db::all('SELECT s.*, u.orcid AS author_orcid, u.kind AS author_kind FROM fact_sources s LEFT JOIN users u ON u.id = s.author_user_id
-                          WHERE s.fact_id = ? AND s.revision_no = ? ORDER BY s.id', [$id, $revision]) as $s) {
+        foreach (Ahead::rows('s.fact_id', 'SELECT s.*, u.orcid AS author_orcid, u.kind AS author_kind FROM fact_sources s LEFT JOIN users u ON u.id = s.author_user_id
+                          WHERE s.fact_id {id} ORDER BY s.id', $id) as $s) {
+            if ((int)$s['revision_no'] !== $revision) continue;
             $item = ['type' => $s['source_type'], 'page' => $s['page'] ? (int)$s['page'] : null, 'quote' => $s['quote'], 'is_human' => (bool)$s['is_human'], 'hidden' => false,
                 'covers' => $s['covers'], 'comment_role' => $s['comment_role'] ?? null,
                 'author' => $s['author_name'] === null ? null : [
                     'name' => $s['author_name'], 'basis' => $s['author_basis'], 'user_id' => $s['author_user_id'] ? (int)$s['author_user_id'] : null,
                     'orcid' => $s['author_kind'] === 'human' ? $s['author_orcid'] : null,
                 ]];
-            if ($s['conversation_id'] && !Db::value('SELECT 1 FROM conversation_participants WHERE conversation_id = ? AND user_id = ?', [$s['conversation_id'], Auth::id()])) {
+            if ($s['conversation_id'] && !Ahead::same('SELECT 1 FROM conversation_participants WHERE conversation_id = ? AND user_id = ?', [$s['conversation_id'], Auth::id()])) {
                 $out[] = ['type' => 'private', 'page' => null, 'quote' => null, 'is_human' => (bool)$s['is_human'], 'hidden' => true, 'label' => 'A private conversation', 'link' => null, 'covers' => $s['covers'], 'author' => null];
                 continue;
             }
             $sid = (int)$s['source_id'];
             switch ($s['source_type']) {
                 case 'document':
-                    $d = Db::one('SELECT d.title, v.version_no FROM documents d LEFT JOIN document_versions v ON v.id = ? WHERE d.id = ?', [$s['version_id'], $sid]);
+                    $d = Ahead::same('SELECT d.title, v.version_no FROM documents d LEFT JOIN document_versions v ON v.id = ? WHERE d.id = ?', [$s['version_id'], $sid])[0] ?? null;
                     $item['label'] = ($d['title'] ?? 'Deleted file') . ' (v' . ($d['version_no'] ?? '?') . ')';
                     $item['link'] = ['view' => 'files', 'id' => $sid, 'query' => ['v' => (int)$s['version_id'], 'fact' => $id]];
                     break;
                 case 'bib':
-                    $item['label'] = (string)(Db::value("SELECT COALESCE(NULLIF(title, ''), cite_key) FROM bib_entries WHERE id = ?", [$sid]) ?: 'Deleted reference');
+                    $item['label'] = (string)((Ahead::same("SELECT COALESCE(NULLIF(title, ''), cite_key) AS name FROM bib_entries WHERE id = ?", [$sid])[0]['name'] ?? '') ?: 'Deleted reference');
                     $item['link'] = ['view' => 'bib', 'id' => $sid, 'query' => ['fact' => $id]];
                     break;
                 case 'message':
-                    $item['label'] = 'Conversation: ' . (Db::value('SELECT subject FROM conversations WHERE id = ?', [$s['conversation_id']]) ?: 'deleted');
+                    $item['label'] = 'Conversation: ' . ((Ahead::same('SELECT subject FROM conversations WHERE id = ?', [$s['conversation_id']])[0]['subject'] ?? '') ?: 'deleted');
                     $item['link'] = ['view' => 'conversations', 'id' => (int)$s['conversation_id']];
                     break;
                 default:
@@ -2095,6 +2098,21 @@ final class FactController
             $out[] = $item;
         }
         return $out;
+    }
+
+    /** The latest consolidation changes applied to a fact, on either side of them. */
+    private static function changesOf(int $id): array
+    {
+        $rows = [];
+        foreach (['fact_id', 'other_fact_id'] as $side) {
+            foreach (Ahead::rows("s.$side", "SELECT s.id, s.kind, s.status, s.fact_id, s.other_fact_id, s.data_json, s.undo_json, s.reason_text, s.confidence, s.auto_applied, s.ai_model,
+                           s.second_verdict, s.second_reason, s.second_ai_model, s.decided_at, s.undone_at, d.name AS decided_by_name, ub.name AS undone_by_name, a.label AS fact_label, b.label AS other_label
+                    FROM fact_suggestions s LEFT JOIN users d ON d.id = s.decided_by LEFT JOIN users ub ON ub.id = s.undone_by
+                    LEFT JOIN facts a ON a.id = s.fact_id LEFT JOIN facts b ON b.id = s.other_fact_id
+                    WHERE s.$side {id} AND s.status IN ('accepted', 'undone') ORDER BY s.decided_at DESC, s.id DESC", $id, [], [], 100) as $s) $rows[(int)$s['id']] = $s;
+        }
+        usort($rows, fn($x, $y) => [(string)$y['decided_at'], (int)$y['id']] <=> [(string)$x['decided_at'], (int)$x['id']]);
+        return array_slice($rows, 0, 100);
     }
 
     /** @param ?array $byId the project's graph by id, when the caller already has it */
@@ -2112,15 +2130,15 @@ final class FactController
         $out['chain_cause'] = $cause && isset($byId[$cause]) ? $brief($cause) + ['retracted' => $byId[$cause]['retracted_at'] !== null] : null;
         // The LaTeX document of this fact: why it cannot be made yet, and the file already made from it.
         $out['latex'] = ['problem' => \App\LatexExport::problem($byId, $id),
-            'document' => Db::one('SELECT id, title, updated_at FROM documents WHERE project_id = ? AND exported_fact_id = ? AND deleted_at IS NULL ORDER BY id DESC LIMIT 1', [$pid, $id])];
+            'document' => Ahead::rows('exported_fact_id', 'SELECT id, title, updated_at FROM documents WHERE project_id = ? AND exported_fact_id {id} AND deleted_at IS NULL ORDER BY id DESC', $id, [$pid], [], 1)[0] ?? null];
         $out['last_activity_id'] = Activity::latest($pid, 'fact', $id);
         $out['retract_reason'] = $f['retract_reason'];
         $out['retracted_by_name'] = $f['retracted_by'] ? Db::value('SELECT name FROM users WHERE id = ?', [$f['retracted_by']]) : null;
         $out['deps'] = array_map($brief, $out['deps']);
         $out['dependents'] = array_map($brief, $out['dependents']);
-        $out['revisions'] = Db::all(
+        $out['revisions'] = Ahead::rows('r.fact_id',
             'SELECT r.*, u.name AS author_name, u.kind AS author_kind, au.name AS ai_user_name FROM fact_revisions r JOIN users u ON u.id = r.author_id
-             LEFT JOIN users au ON au.id = r.ai_user_id WHERE r.fact_id = ? ORDER BY r.revision_no DESC', [$id]);
+             LEFT JOIN users au ON au.id = r.ai_user_id WHERE r.fact_id {id} ORDER BY r.revision_no DESC', $id);
         $cur = $out['revisions'][0];
         foreach (['statement', 'proof', 'intuition'] as $k) {
             $out[$k . '_html'] = $cur[$k . '_html'];
@@ -2140,7 +2158,7 @@ final class FactController
             if ($c['current'] && $c['independent']) $latest ??= (int)$c['id'];
             $c['body_text'] = Sanitizer::toText((string)$c['body_html']);
             return $c;
-        }, Db::all('SELECT c.*, au.name AS ai_user_name FROM fact_source_checks c LEFT JOIN users au ON au.id = c.ai_user_id WHERE c.fact_id = ? ORDER BY c.id DESC LIMIT 20', [$id]));
+        }, Ahead::rows('c.fact_id', 'SELECT c.*, au.name AS ai_user_name FROM fact_source_checks c LEFT JOIN users au ON au.id = c.ai_user_id WHERE c.fact_id {id} ORDER BY c.id DESC', $id, [], [], 20));
         // Flaws an AI found without the paper the fact was taken from, once an AI reviewed it with the paper: shown, not counted.
         $replaced = array_flip(\App\ProofRepair::replacedByPaper($id, (int)$f['current_revision']));
         $out['reviews'] = array_map(function ($v) use ($f, $replaced) {
@@ -2149,11 +2167,11 @@ final class FactController
             $v['replaced_by_paper'] = isset($replaced[(int)$v['id']]);
             $v['body_text'] = Sanitizer::toText((string)$v['body_html']);
             return $v;
-        }, Db::all('SELECT v.*, u.name AS reviewer_name, au.name AS ai_user_name FROM fact_reviews v JOIN users u ON u.id = v.reviewer_id
-                    LEFT JOIN users au ON au.id = v.ai_user_id WHERE v.fact_id = ? ORDER BY v.revision_no DESC, v.updated_at DESC', [$id]));
+        }, Ahead::rows('v.fact_id', 'SELECT v.*, u.name AS reviewer_name, au.name AS ai_user_name FROM fact_reviews v JOIN users u ON u.id = v.reviewer_id
+                    LEFT JOIN users au ON au.id = v.ai_user_id WHERE v.fact_id {id} ORDER BY v.revision_no DESC, v.updated_at DESC, v.id DESC', $id));
         $proofReviews = [];
-        foreach (Db::all('SELECT v.*, u.name AS reviewer_name, au.name AS ai_user_name FROM fact_proof_reviews v JOIN users u ON u.id = v.reviewer_id LEFT JOIN users au ON au.id = v.ai_user_id
-                          JOIN fact_proofs p ON p.id = v.proof_id WHERE p.fact_id = ? ORDER BY v.updated_at DESC', [$id]) as $v) {
+        foreach (Ahead::rows('p.fact_id', 'SELECT v.*, u.name AS reviewer_name, au.name AS ai_user_name FROM fact_proof_reviews v JOIN users u ON u.id = v.reviewer_id LEFT JOIN users au ON au.id = v.ai_user_id
+                          JOIN fact_proofs p ON p.id = v.proof_id WHERE p.fact_id {id} ORDER BY v.updated_at DESC, v.id DESC', $id) as $v) {
             $v['body_text'] = Sanitizer::toText((string)$v['body_html']);
             $proofReviews[(int)$v['proof_id']][] = $v;
         }
@@ -2163,8 +2181,8 @@ final class FactController
             $bad = array_filter($p['reviews'], fn($v) => $v['verdict'] !== 'correct');
             $p['state'] = $bad ? 'flawed' : (array_filter($p['reviews'], fn($v) => $v['reviewer_kind'] === 'human' || !\App\Verification::shareName((string)$v['ai_model'], (string)$p['ai_model'])) ? 'accepted' : 'unchecked');
             return $p;
-        }, Db::all('SELECT p.*, u.name AS author_name, au.name AS ai_user_name FROM fact_proofs p JOIN users u ON u.id = p.author_id LEFT JOIN users au ON au.id = p.ai_user_id
-                    WHERE p.fact_id = ? ORDER BY p.revision_no DESC, p.id', [$id]));
+        }, Ahead::rows('p.fact_id', 'SELECT p.*, u.name AS author_name, au.name AS ai_user_name FROM fact_proofs p JOIN users u ON u.id = p.author_id LEFT JOIN users au ON au.id = p.ai_user_id
+                    WHERE p.fact_id {id} ORDER BY p.revision_no DESC, p.id', $id));
         $out['rephrasings'] = NotationController::forFact($id, $pid, (int)$f['current_revision']);
         // The facts its texts name the way its paper does ("Lemma 2.4"), which the page links, with a preview on hover.
         $texts = array_merge([$out['statement_text'], $out['proof_text']], array_column($out['proofs'], 'body_text'),
@@ -2178,11 +2196,7 @@ final class FactController
             $s['can_undo'] = $s['status'] === 'accepted' && $s['undo_json'] !== null;
             unset($s['data_json'], $s['undo_json']);
             return $s;
-        }, Db::all("SELECT s.id, s.kind, s.status, s.fact_id, s.other_fact_id, s.data_json, s.undo_json, s.reason_text, s.confidence, s.auto_applied, s.ai_model,
-                           s.second_verdict, s.second_reason, s.second_ai_model, s.decided_at, s.undone_at, d.name AS decided_by_name, ub.name AS undone_by_name, a.label AS fact_label, b.label AS other_label
-                    FROM fact_suggestions s LEFT JOIN users d ON d.id = s.decided_by LEFT JOIN users ub ON ub.id = s.undone_by
-                    LEFT JOIN facts a ON a.id = s.fact_id LEFT JOIN facts b ON b.id = s.other_fact_id
-                    WHERE (s.fact_id = ? OR s.other_fact_id = ?) AND s.status IN ('accepted', 'undone') ORDER BY s.decided_at DESC, s.id DESC LIMIT 100", [$id, $id]));
+        }, self::changesOf($id));
         // The AI passes it still waits for: it is not in its final state, and people need not fix by hand what an AI is about to do.
         $out['ai_pending'] = \App\Sweeps::pendingForFact($pid, $id, $byId);
         $out['repairs'] = \App\ProofRepair::forFact($id, (int)$out['current_revision']);
@@ -2198,18 +2212,18 @@ final class FactController
         // The agreed notation, so that a reader sees the meaning of each symbol the fact uses.
         // Each with its parameters and their types: an entry applies to those objects only.
         $out['notation'] = array_map(fn($n) => ['id' => (int)$n['id'], 'symbol' => $n['symbol'], 'meaning_html' => $n['meaning_html'], 'params' => NotationController::paramsOf($n)],
-            Db::all("SELECT id, symbol, meaning_html, params_json FROM notations WHERE project_id = ? AND status = 'agreed' ORDER BY id", [$pid]));
+            Ahead::same("SELECT id, symbol, meaning_html, params_json FROM notations WHERE project_id = ? AND status = 'agreed' ORDER BY id", [$pid]));
         // The local entries of its paper, which say what a symbol means here when the project gives it another meaning.
         $out['local_entries'] = NotationController::localFor($pid, $id);
-        $out['starred_by'] = Db::all('SELECT u.id, u.name FROM fact_stars s JOIN users u ON u.id = s.user_id WHERE s.fact_id = ? ORDER BY s.created_at', [$id]);
+        $out['starred_by'] = Ahead::rows('s.fact_id', 'SELECT u.id, u.name FROM fact_stars s JOIN users u ON u.id = s.user_id WHERE s.fact_id {id} ORDER BY s.created_at, u.id', $id);
         foreach ($out['starred_by'] as &$u) $u['id'] = (int)$u['id'];
         unset($u);
         $out['starred'] = in_array(Auth::id(), array_column($out['starred_by'], 'id'), true);
-        $out['lean_proofs'] = Db::all(
+        $out['lean_proofs'] = Ahead::rows('l.fact_id',
             'SELECT l.*, u.name AS created_by_name, c.name AS checked_by_name, au.name AS ai_user_name, cu.name AS check_user_name FROM fact_lean l
              JOIN users u ON u.id = l.created_by LEFT JOIN users c ON c.id = l.checked_by
              LEFT JOIN users au ON au.id = l.ai_user_id LEFT JOIN users cu ON cu.id = l.check_user_id
-             WHERE l.fact_id = ? ORDER BY l.revision_no DESC, l.id DESC', [$id]);
+             WHERE l.fact_id {id} ORDER BY l.revision_no DESC, l.id DESC', $id);
         // Each assumed dependency, with its own Lean state: the chain is formalized once each of them has a Lean proof.
         $assumed = [];
         foreach ($out['lean_proofs'] as $l) foreach (json_decode((string)$l['assumes_json'], true) ?: [] as $a) $assumed[(int)$a['fact_id']] = true;

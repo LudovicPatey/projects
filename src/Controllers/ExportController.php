@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace App\Controllers;
 
+use App\Ahead;
 use App\{Access, Auth, Config, Db, HttpError, Request, Sanitizer, Storage};
 
 /**
@@ -139,8 +140,8 @@ final class ExportController
         if (!$out) throw new HttpError(500, 'Cannot prepare the export.');
         fwrite($out, "[");
         $count = 0; $notation = null;
-        foreach (array_keys($byId) as $id) {
-            $row = Db::one('SELECT * FROM facts WHERE id = ?', [$id]);
+        Ahead::over(array_keys($byId), function (int $id) use ($x, $byId, $out, &$count, &$notation) {
+            $row = Ahead::rows('id', 'SELECT * FROM facts WHERE id {id}', $id)[0];
             $f = FactController::present($row, $byId);
             foreach ($f['revisions'] as &$rev) {
                 $rev['sources'] = FactController::presentSources($id, (int)$rev['revision_no']);
@@ -154,7 +155,7 @@ final class ExportController
                 self::text($x, 'facts/lean/' . self::fileSlug($f['label']) . "-{$l['id']}.lean", (string)$l['code']);
             }
             fwrite($out, ($count++ ? ",\n" : "\n") . json_encode($f, self::JSON));
-        }
+        });
         fwrite($out, $count ? "\n]\n" : "]\n");
         fclose($out);
         $x->zip->addFile("{$x->tmp}.facts.json", "{$x->root}/facts/facts.json");
@@ -277,11 +278,11 @@ final class ExportController
 
     private static function comments(string $type, int $id): array
     {
-        $rows = Db::all(
+        $rows = Ahead::rows('c.target_id',
             'SELECT c.id, c.parent_id, c.author_id, u.name AS author_name, u.kind AS author_kind, c.ai_model, c.ai_user_id, au.name AS ai_user_name, c.ai_generation_ms,
                     c.body_html, c.anchor_json, c.resolved, c.created_at, c.edited_at
              FROM comments c JOIN users u ON u.id = c.author_id LEFT JOIN users au ON au.id = c.ai_user_id
-             WHERE c.target_type = ? AND c.target_id = ? ORDER BY c.created_at, c.id', [$type, $id]);
+             WHERE c.target_type = ? AND c.target_id {id} ORDER BY c.created_at, c.id', $id, [$type]);
         foreach ($rows as &$c) {
             $c['anchor'] = $c['anchor_json'] ? json_decode($c['anchor_json'], true) : null;
             unset($c['anchor_json']);

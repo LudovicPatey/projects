@@ -38,17 +38,18 @@ final class NotificationController
     {
         $me = Auth::id();
         $pid = (int)($r->query['project'] ?? 0);
-        $state = $pid && Access::role($pid) ? Activity::unread($pid, $me) : ['items' => [], 'totals' => []];
+        $in = $pid && Access::role($pid); // asked once: this answers every 15 seconds, for each open tab
+        $state = $in ? Activity::unread($pid, $me) : ['items' => [], 'totals' => []];
         // Asked every 15 seconds by the interface: a person with the tab in front is online. A hidden tab says "away".
         if (!Auth::isClient() && !Auth::isAgent() && ($r->query['away'] ?? '') !== '1') \App\Presence::seen($me);
         Response::json([
-            'online' => $pid && Access::role($pid) ? \App\Presence::online($pid) : [],
-            'chat' => $pid && Access::role($pid) && !Auth::isAi() ? ChatController::unread($pid, $me) : 0,
+            'online' => $in ? \App\Presence::online($pid) : [],
+            'chat' => $in && !Auth::isAi() ? ChatController::unread($pid, $me) : 0,
             'notifications' => (int)Db::value('SELECT COUNT(*) FROM notifications WHERE user_id = ? AND read_at IS NULL', [$me]),
             'conversations' => $state['totals']['conversation'] ?? 0,
             'feedback' => FeedbackController::unseen($me),
             'join_requests' => $pid ? JoinController::pendingFor($pid, $me) : 0,
-            'ai_suggestions' => $pid && Access::role($pid) ? (int)Db::value("SELECT COUNT(*) FROM bib_suggestions WHERE project_id = ? AND status = 'proposed'", [$pid]) : 0,
+            'ai_suggestions' => $in ? (int)Db::value("SELECT COUNT(*) FROM bib_suggestions WHERE project_id = ? AND status = 'proposed'", [$pid]) : 0,
             'totals' => (object)$state['totals'],
             'unread' => (object)array_map(fn($list) => (object)$list, $state['items']),
         ]);

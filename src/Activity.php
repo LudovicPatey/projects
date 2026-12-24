@@ -26,7 +26,7 @@ final class Activity
 
     public static function latest(int $pid, string $type, int $id): int
     {
-        return (int)Db::value('SELECT COALESCE(MAX(id), 0) FROM activity WHERE project_id = ? AND item_type = ? AND item_id = ?', [$pid, $type, $id]);
+        return (int)(Ahead::rows('item_id', 'SELECT MAX(id) AS last FROM activity WHERE project_id = ? AND item_type = ? AND item_id {id} GROUP BY item_id', $id, [$pid, $type])[0]['last'] ?? 0);
     }
 
     /** A new member starts with everything that already exists marked as read. */

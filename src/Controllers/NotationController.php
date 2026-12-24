@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace App\Controllers;
 
+use App\Ahead;
 use App\{Access, Activity, Auth, Db, HttpError, Notify, Provenance, Request, Response, Sanitizer};
 
 /**
@@ -494,12 +495,12 @@ final class NotationController
     {
         $out = [];
         // Match all definition facts from this paper in a single join.
-        $samePaper = array_flip(array_column(Db::all("SELECT DISTINCT d.fact_id FROM facts f
+        $samePaper = array_flip(array_column(Ahead::rows('f.id', "SELECT DISTINCT d.fact_id FROM facts f
             JOIN fact_sources s ON s.fact_id = f.id AND s.revision_no = f.current_revision
             JOIN fact_sources d ON d.source_type = s.source_type AND d.source_id = s.source_id AND d.covers <> 'context'
             JOIN facts g ON g.id = d.fact_id AND g.current_revision = d.revision_no AND g.project_id = f.project_id
-            WHERE f.id = ? AND f.project_id = ? AND s.covers <> 'context' AND s.source_type IN ('bib', 'document')", [$fid, $pid]), 'fact_id'));
-        foreach (Db::all("SELECT id, symbol, meaning_html, facts_json, definition_fact_id, params_json FROM notations WHERE project_id = ? AND status = 'local' ORDER BY id", [$pid]) as $n) {
+            WHERE f.id {id} AND f.project_id = ? AND s.covers <> 'context' AND s.source_type IN ('bib', 'document')", $fid, [], [$pid]), 'fact_id'));
+        foreach (Ahead::same("SELECT id, symbol, meaning_html, facts_json, definition_fact_id, params_json FROM notations WHERE project_id = ? AND status = 'local' ORDER BY id", [$pid]) as $n) {
             $def = (int)$n['definition_fact_id'];
             $applies = $def === $fid || in_array($fid, array_map('intval', json_decode((string)$n['facts_json'], true) ?: []), true);
             if (!$applies && $def) $applies = isset($samePaper[$def]);
@@ -581,8 +582,8 @@ final class NotationController
             unset($x['uses_json'], $x['local_json']);
             $x['current'] = $x['revision_no'] === $revision && $x['notation_hash'] === $hash;
             return $x;
-        }, Db::all('SELECT x.*, u.name AS checked_by_name, au.name AS ai_user_name, cu.name AS check_ai_user_name FROM fact_rephrasings x LEFT JOIN users u ON u.id = x.checked_by LEFT JOIN users au ON au.id = x.ai_user_id LEFT JOIN users cu ON cu.id = x.check_ai_user_id
-                    WHERE x.fact_id = ? ORDER BY x.id DESC LIMIT 20', [$factId]));
+        }, Ahead::rows('x.fact_id', 'SELECT x.*, u.name AS checked_by_name, au.name AS ai_user_name, cu.name AS check_ai_user_name FROM fact_rephrasings x LEFT JOIN users u ON u.id = x.checked_by LEFT JOIN users au ON au.id = x.ai_user_id LEFT JOIN users cu ON cu.id = x.check_ai_user_id
+                    WHERE x.fact_id {id} ORDER BY x.id DESC', $factId, [], [], 20));
     }
 
     // ----- helpers -----

@@ -102,9 +102,19 @@ final class FactBasis
      * Whether a proof search may build on a cited result. People check the results of the literature that matter, not all of them,
      * so it may build on one nobody accepted yet, unless people dispute it or its source says something else.
      */
-    public static function citedUsable(string $status, ?string $sourceVerdict): bool
+    public static function citedUsable(string $status, bool $sourceDiffers): bool
     {
         if ($status === 'accepted') return true; // a person read the source: that settles it, whatever an AI check said
-        return !in_array($status, ['disputed', 'retracted'], true) && $sourceVerdict !== 'differs';
+        return !in_array($status, ['disputed', 'retracted'], true) && !$sourceDiffers;
+    }
+
+    /**
+     * Whether the source says something else, as far as the checks tell. A model does not confirm its own citation, but when it finds
+     * that its own citation is wrong, that counts, until another model has checked it: a search where one AI both cites and checks
+     * went on building on a result it had just found to differ from the paper (24 December 2026, fact 12623).
+     */
+    public static function sourceDiffers(array $checks, ?string $factModel): bool
+    {
+        return (self::sourceVerdict($checks, $factModel) ?? ($checks[0]['verdict'] ?? null)) === 'differs';
     }
 }

@@ -90,7 +90,7 @@ final class Sweeps
     /** A sweep of this kind waits or runs. */
     public static function open(int $pid, string $sweep): ?int
     {
-        $id = Db::value("SELECT id FROM ai_tasks WHERE project_id = ? AND kind = ? AND source_type = 'sweep' AND status IN ('pending', 'running')", [$pid, self::KINDS[$sweep]]);
+        $id = Ahead::same("SELECT id FROM ai_tasks WHERE project_id = ? AND kind = ? AND source_type = 'sweep' AND status IN ('pending', 'running')", [$pid, self::KINDS[$sweep]])[0]['id'] ?? null;
         return $id ? (int)$id : null;
     }
 
@@ -157,13 +157,13 @@ final class Sweeps
      */
     public static function pendingForFact(int $pid, int $fid, ?array $facts = null): array
     {
-        $f = Db::one('SELECT id, deleted_at, retracted_at FROM facts WHERE id = ? AND project_id = ?', [$fid, $pid]);
+        $f = Ahead::rows('id', 'SELECT id, deleted_at, retracted_at FROM facts WHERE id {id} AND project_id = ?', $fid, [], [$pid])[0] ?? null;
         if (!$f || $f['deleted_at'] !== null || $f['retracted_at'] !== null) return [];
         $w = self::$waiting[$pid] ?? self::waiting($pid, $facts);
         $out = [];
         if (isset($w['rewrite'][$fid])) $out[] = 'rewrite';
         else {
-            $mine = array_map('intval', array_column(Db::all('SELECT id FROM fact_rephrasings WHERE fact_id = ?', [$fid]), 'id'));
+            $mine = array_map('intval', array_column(Ahead::rows('fact_id', 'SELECT id FROM fact_rephrasings WHERE fact_id {id}', $fid), 'id'));
             if (array_intersect_key(array_flip($mine), $w['check'])) $out[] = 'check';
         }
         if (isset($w['source'][$fid])) $out[] = 'source';

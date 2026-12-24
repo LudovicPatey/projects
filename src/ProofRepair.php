@@ -428,13 +428,13 @@ final class ProofRepair
             'counterexample' => $r['counterexample_fact_id'] ? Db::one('SELECT id, label, title FROM facts WHERE id = ? AND deleted_at IS NULL', [$r['counterexample_fact_id']]) : null,
             'asked_by' => $r['asked_by'] ? (string)Db::value('SELECT name FROM users WHERE id = ?', [$r['asked_by']]) : null, 'review_id' => (int)$r['review_id'],
             'steps' => json_decode((string)$r['steps_json'], true) ?: [], 'updated_at' => $r['updated_at']],
-            Db::all("SELECT * FROM proof_repairs WHERE kind = 'proof' AND fact_id = ? AND revision_no = ? ORDER BY id DESC", [$fid, $revision]));
+            array_values(array_filter(Ahead::rows('fact_id', "SELECT * FROM proof_repairs WHERE kind = 'proof' AND fact_id {id} ORDER BY id DESC", $fid), fn($r) => (int)$r['revision_no'] === $revision)));
     }
 
     /** The step a fact waits for, if any: "repair" or "check". */
     public static function pendingStep(int $fid): ?string
     {
-        $s = Db::value("SELECT r.state FROM proof_repairs r JOIN facts f ON f.id = r.fact_id AND f.current_revision = r.revision_no WHERE r.fact_id = ? AND r.kind = 'proof' AND r.state IN ('repair', 'check') LIMIT 1", [$fid]);
+        $s = Ahead::rows('r.fact_id', "SELECT r.state FROM proof_repairs r JOIN facts f ON f.id = r.fact_id AND f.current_revision = r.revision_no WHERE r.fact_id {id} AND r.kind = 'proof' AND r.state IN ('repair', 'check')", $fid, [], [], 1)[0]['state'] ?? null;
         return $s ? (string)$s : null;
     }
 
@@ -455,8 +455,9 @@ final class ProofRepair
     /** The reviews of a fact that a review with its paper replaced: AI reviews of its revision that found a flaw without the paper. */
     public static function replacedByPaper(int $fid, int $revision): array
     {
-        if (!Db::value("SELECT 1 FROM fact_reviews WHERE fact_id = ? AND revision_no = ? AND reviewer_kind <> 'human' AND with_source = 1", [$fid, $revision])) return [];
-        return array_map('intval', array_column(Db::all("SELECT id FROM fact_reviews WHERE fact_id = ? AND revision_no = ? AND reviewer_kind <> 'human' AND verdict <> 'correct' AND COALESCE(with_source, 0) = 0", [$fid, $revision]), 'id'));
+        $reviews = array_filter(Ahead::rows('fact_id', "SELECT id, revision_no, verdict, with_source FROM fact_reviews WHERE fact_id {id} AND reviewer_kind <> 'human' ORDER BY id", $fid), fn($v) => (int)$v['revision_no'] === $revision);
+        if (!array_filter($reviews, fn($v) => (int)$v['with_source'] === 1)) return [];
+        return array_values(array_map(fn($v) => (int)$v['id'], array_filter($reviews, fn($v) => $v['verdict'] !== 'correct' && !(int)$v['with_source'])));
     }
 
     /**

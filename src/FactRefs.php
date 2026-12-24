@@ -53,26 +53,11 @@ final class FactRefs
         $batch = self::batchRefs($pid, $fid, implode("\n", $texts));
         $names = self::names(implode("\n", $texts));
         if (!$names) return $batch;
-        $deps = array_map('intval', array_column(Db::all('SELECT depends_on_id FROM fact_deps WHERE fact_id = ?', [$fid]), 'depends_on_id'));
-        $same = array_map('intval', array_column(Db::all("SELECT DISTINCT o.fact_id FROM fact_sources s
-            JOIN facts f ON f.id = s.fact_id AND s.revision_no = f.current_revision
-            JOIN fact_sources o ON o.source_type = s.source_type AND o.source_id = s.source_id AND o.covers <> 'context'
-            JOIN facts g ON g.id = o.fact_id AND o.revision_no = g.current_revision AND g.project_id = f.project_id
-            WHERE s.fact_id = ? AND s.covers <> 'context' AND s.source_type IN ('bib', 'document') AND o.fact_id <> ?", [$fid, $fid]), 'fact_id'));
-        $ids = array_values(array_unique(array_merge($deps, $same)));
-        if (!$ids) return $batch;
-        [$in, $p] = Db::in($ids);
-        // The first five quotes of each candidate's current sources, read together: one query per candidate made a page of the
-        // audit export ask 5,000 queries.
-        $quotes = [];
-        foreach (Db::all("SELECT s.fact_id, s.quote FROM fact_sources s JOIN facts f ON f.id = s.fact_id AND s.revision_no = f.current_revision
-                          WHERE s.fact_id IN $in AND s.covers <> 'context' ORDER BY s.fact_id, s.id", $p) as $q) {
-            if (count($quotes[(int)$q['fact_id']] ?? []) < 5) $quotes[(int)$q['fact_id']][] = $q['quote'];
-        }
-        $facts = [];
-        foreach (Db::all("SELECT id, kind, title, external_id FROM facts WHERE id IN $in AND project_id = ? AND deleted_at IS NULL AND retracted_at IS NULL", array_merge($p, [$pid])) as $f) {
-            $facts[(int)$f['id']] = ['kind' => $f['kind'], 'numbers' => self::numbers($f['external_id'], (string)$f['title'], $quotes[(int)$f['id']] ?? [])];
-        }
+        $deps = self::dependencies($fid);
+        $same = self::samePaper($fid);
+        if (!$deps && !$same) return $batch;
+        // The candidates of every fact shown together are read together.
+        $facts = Ahead::shared("candidates-$pid", $fid, fn() => self::candidates($pid, array_values(array_unique(array_merge(...array_map(fn($id) => array_merge(self::dependencies($id), self::samePaper($id)), Ahead::together($fid)))))));
         $out = [];
         foreach ($names as [$name, $kind, $number]) {
             foreach ([$deps, $same] as $pool) {
@@ -85,6 +70,42 @@ final class FactRefs
         return array_merge($batch, $out);
     }
 
+    /** @return list<int> the facts a fact relies on */
+    private static function dependencies(int $fid): array
+    {
+        return array_map('intval', array_column(Ahead::rows('fact_id', 'SELECT depends_on_id FROM fact_deps WHERE fact_id {id}', $fid), 'depends_on_id'));
+    }
+
+    /** @return list<int> the other facts taken from the same paper */
+    private static function samePaper(int $fid): array
+    {
+        return array_map('intval', array_column(Ahead::rows('s.fact_id', "SELECT DISTINCT o.fact_id FROM fact_sources s
+            JOIN facts f ON f.id = s.fact_id AND s.revision_no = f.current_revision
+            JOIN fact_sources o ON o.source_type = s.source_type AND o.source_id = s.source_id AND o.covers <> 'context'
+            JOIN facts g ON g.id = o.fact_id AND o.revision_no = g.current_revision AND g.project_id = f.project_id
+            WHERE s.fact_id {id} AND s.covers <> 'context' AND s.source_type IN ('bib', 'document') AND o.fact_id <> s.fact_id", $fid), 'fact_id'));
+    }
+
+    /** The kind of each fact a text may name, and the numbers its paper gives it. @return array<int, array{kind: string, numbers: array}> */
+    private static function candidates(int $pid, array $ids): array
+    {
+        $facts = [];
+        foreach (array_chunk($ids, 1000) as $some) {
+            [$in, $p] = Db::in($some);
+            // The first five quotes of each candidate's current sources, read together: one query per candidate made a page of the
+            // audit export ask 5,000 queries.
+            $quotes = [];
+            foreach (Db::run("SELECT s.fact_id, s.quote FROM fact_sources s JOIN facts f ON f.id = s.fact_id AND s.revision_no = f.current_revision
+                              WHERE s.fact_id IN $in AND s.covers <> 'context' ORDER BY s.fact_id, s.id", $p) as $q) {
+                if (count($quotes[(int)$q['fact_id']] ?? []) < 5) $quotes[(int)$q['fact_id']][] = $q['quote'];
+            }
+            foreach (Db::all("SELECT id, kind, title, external_id FROM facts WHERE id IN $in AND project_id = ? AND deleted_at IS NULL AND retracted_at IS NULL", array_merge($p, [$pid])) as $f) {
+                $facts[(int)$f['id']] = ['kind' => $f['kind'], 'numbers' => self::numbers($f['external_id'], (string)$f['title'], $quotes[(int)$f['id']] ?? [])];
+            }
+        }
+        return $facts;
+    }
+
     /**
      * Facts an AI sent in one answer name each other by the refs it gave them ("By lem:full-match-gives-left-match"), kept in
      * their external ids (oq-t{task}-{ref}). Such a name in the text links to that fact. Clients before 1.22.6 cut refs to 32
@@ -93,10 +114,12 @@ final class FactRefs
      */
     private static function batchRefs(int $pid, int $fid, string $text): array
     {
-        $ext = (string)Db::value('SELECT external_id FROM facts WHERE id = ?', [$fid]);
+        $ext = (string)(Ahead::rows('id', 'SELECT external_id FROM facts WHERE id {id}', $fid)[0]['external_id'] ?? '');
         if (!preg_match('/^(oq-t\d+-)/', $ext, $m) || !preg_match_all('/(?<![\w:\/-])[a-z]{2,8}:[A-Za-z0-9][\w.:-]*[A-Za-z0-9]/', $text, $found)) return [];
         $refs = [];
-        foreach (Db::all('SELECT id, external_id FROM facts WHERE project_id = ? AND id <> ? AND external_id LIKE ? AND deleted_at IS NULL AND retracted_at IS NULL', [$pid, $fid, $m[1] . '%']) as $f) {
+        $answer = Ahead::shared("answer-$pid-$m[1]", $fid, fn() => Db::all('SELECT id, external_id FROM facts WHERE project_id = ? AND external_id LIKE ? AND deleted_at IS NULL AND retracted_at IS NULL', [$pid, $m[1] . '%']));
+        foreach ($answer as $f) {
+            if ((int)$f['id'] === $fid) continue;
             $refs[substr((string)$f['external_id'], strlen($m[1]))] = (int)$f['id'];
         }
         $out = [];

@@ -1,5 +1,6 @@
 // The native prover on the platform: campaigns, rounds, notes, verified facts, citations, and the comparison with Danus.
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { after, before, test } from 'node:test';
 import { startApp } from './harness.mjs';
 
@@ -259,4 +260,22 @@ test('a fact that repairs a refused one is linked to it both ways, and the refus
   assert.ok((await app.call(ann, 'POST', `/api/facts/${r.data.id}/retract`, { reason: 'Wrong.' })).status < 300);
   assert.deepEqual((await get(made.refused)).repaired_by, []);
   await app.call(key, 'POST', `/api/prover/rounds/${w.id}/finish`, { seconds: 1 });
+});
+
+test('a citation that its own model finds to differ from the source is no brick, until another model says otherwise', async () => {
+  // Checks by the model that wrote the citation were left out whole: its "confirmed" rightly, but its "differs" too, and a search where
+  // Claude both cites and checks was told "usable: true" beside "the source says something else" (24 December 2026).
+  const w = (await claim()).data.round;
+  const cite = async (title, verdict, model) => (await app.call(key, 'POST', `/api/prover/rounds/${w.id}/cited`, { title, statement: `${title}.`, reference: { title: 'A work', year: 1974, cited_for: title }, check: { verdict, model, explanation: 'x' } })).data.id;
+  const own = w.ai_model ?? (await app.call(ann, 'GET', `/api/facts/${await cite('Probe', 'secondhand', 'claude-sonnet-5-5')}`)).data.ai_model;
+  const ids = [await cite('Theorem A', 'differs', own), await cite('Theorem B', 'confirmed', own), await cite('Theorem C', 'secondhand', own)];
+  const facts = (await app.call(key, 'GET', `/api/projects/${pid}/proving-context`)).data.facts;
+  assert.deepEqual(ids.map((id) => facts.find((x) => x.id === id).usable), [false, true, true]);
+  assert.equal((await app.call(ann, 'GET', `/api/facts/${ids[1]}`)).data.status, 'unchecked', 'and its own confirmation still confirms nothing');
+  const rule = (checks) => JSON.parse(execFileSync('php', ['-r', `require 'src/bootstrap.php'; echo json_encode(App\\FactBasis::sourceDiffers(json_decode($argv[1], true), 'claude-opus-5-6'));`, JSON.stringify(checks)], { cwd: app.dir, encoding: 'utf8' }));
+  const by = (verdict, ai_model) => ({ verdict, ai_model });
+  assert.equal(rule([by('differs', 'claude-opus-5-6'), by('confirmed', 'gpt-6-astra')]), false, 'another model settles it');
+  assert.equal(rule([by('confirmed', 'claude-opus-5-6'), by('differs', 'gpt-6-astra')]), true);
+  assert.equal(rule([]), false);
+  await app.call(key, 'POST', `/api/prover/rounds/${w.id}/finish`, { seconds: 60 });
 });

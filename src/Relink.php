@@ -231,12 +231,12 @@ final class Relink
             return ['id' => (int)$r['id'], 'state' => $r['state'], 'round' => (int)$r['round'], 'rounds' => self::ROUNDS,
                 'superseded' => $old ? ['id' => (int)$old['id'], 'label' => $old['label'], 'title' => $old['title']] : null,
                 'steps' => json_decode((string)$r['steps_json'], true) ?: [], 'updated_at' => $r['updated_at']];
-        }, Db::all("SELECT * FROM proof_repairs WHERE kind = 'relink' AND fact_id = ? ORDER BY id DESC LIMIT 5", [$fid]));
+        }, Ahead::rows('fact_id', "SELECT * FROM proof_repairs WHERE kind = 'relink' AND fact_id {id} ORDER BY id DESC", $fid, [], [], 5));
     }
 
     public static function pendingStep(int $fid): ?string
     {
-        $s = Db::value("SELECT r.state FROM proof_repairs r JOIN facts f ON f.id = r.fact_id AND f.current_revision = r.revision_no WHERE r.fact_id = ? AND r.kind = 'relink' AND r.state IN ('relink', 'relcheck') LIMIT 1", [$fid]);
+        $s = Ahead::rows('r.fact_id', "SELECT r.state FROM proof_repairs r JOIN facts f ON f.id = r.fact_id AND f.current_revision = r.revision_no WHERE r.fact_id {id} AND r.kind = 'relink' AND r.state IN ('relink', 'relcheck')", $fid, [], [], 1)[0]['state'] ?? null;
         return $s ? (string)$s : null;
     }
 }

@@ -513,13 +513,13 @@ final class StatementFix
                 'asked_by' => $r['asked_by'] ? (string)Db::value('SELECT name FROM users WHERE id = ?', [$r['asked_by']]) : null,
                 'proposals' => array_map(fn($x) => array_intersect_key($x, array_flip(['title', 'statement', 'proof', 'from_source', 'why', 'verdict', 'check', 'checked_by', 'as_proof'])), $p['proposals'] ?? []),
                 'mode' => $p['mode'] ?? 'correction', 'beside' => self::beside($r, $p), 'unblocks' => in_array($r['state'], ['applied', 'undone', 'closed'], true) ? 0 : self::unblocks($r, $p), 'by' => $p['model'] ?? null, 'steps' => json_decode((string)$r['steps_json'], true) ?: [], 'updated_at' => $r['updated_at']];
-        }, Db::all("SELECT * FROM proof_repairs WHERE kind = 'statement' AND fact_id = ? ORDER BY id DESC LIMIT 5", [$fid]));
+        }, Ahead::rows('fact_id', "SELECT * FROM proof_repairs WHERE kind = 'statement' AND fact_id {id} ORDER BY id DESC", $fid, [], [], 5));
     }
 
     /** The step a fact waits for: "revise", "verify" (an AI) or "decide" (a member). */
     public static function pendingStep(int $fid): ?string
     {
-        $s = Db::value("SELECT r.state FROM proof_repairs r JOIN facts f ON f.id = r.fact_id AND f.current_revision = r.revision_no WHERE r.fact_id = ? AND r.kind = 'statement' AND r.state IN ('revise', 'verify', 'decide') LIMIT 1", [$fid]);
+        $s = Ahead::rows('r.fact_id', "SELECT r.state FROM proof_repairs r JOIN facts f ON f.id = r.fact_id AND f.current_revision = r.revision_no WHERE r.fact_id {id} AND r.kind = 'statement' AND r.state IN ('revise', 'verify', 'decide')", $fid, [], [], 1)[0]['state'] ?? null;
         return $s ? (string)$s : null;
     }
 }

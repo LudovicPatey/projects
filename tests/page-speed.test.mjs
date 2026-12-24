@@ -3,7 +3,9 @@
 // and a page's queries do not grow with the size of the project. Measured on the Hindman project (5,111 facts): a fact page took
 // 0.87 s and 70 queries on a laptop, the notation page 1.24 s, the overview 0.77 s; the live server is about eight times slower.
 import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import path from 'node:path';
 import { after, before, test } from 'node:test';
 import { startApp } from './harness.mjs';
 
@@ -126,6 +128,66 @@ test('a page of the audit export walks the project once, and reads a fact in as 
   assert.equal(many.facts.find((f) => f.title === 'hub').deps.length, 24);
   assert.ok(many.walks <= 1, `the chains are walked once for the page, not once per fact: ${many.walks}`);
   assert.equal(many.queries, few.queries, 'no query per fact the hub relies on');
+});
+
+// Each fact of a project's export was read with 37 queries of its own: about 218,000 for the 5,902 facts of the Hindman project, at each
+// weekly backup of a member and again every hour after a failure. The host then blocked the queries of the whole site (24 December 2026).
+// The audit export read its pages the same way.
+test('a backup and an audit page read facts a hundred at a time, and show each one as its own page does', async () => {
+  const project = async (n) => {
+    const p = (await app.call(ann, 'POST', '/api/projects', { title: `Backup ${n}`, question_html: '<p>Q</p>' })).data.id;
+    const paper = (await app.call(ann, 'POST', `/api/projects/${p}/bib`, { fields: { title: 'A paper', author: 'A, B.', year: '2000' }, cite_key: 'a00' })).data.created[0];
+    const facts = Array.from({ length: n }, (_, i) => F(`b${i}`, { title: `Lemma ${i + 1}`, depends_on: i ? [`b${i - 1}`] : [], proof_text: i ? `By Lemma ${i}.` : 'P.',
+      sources: [{ type: 'bib', id: paper, quote: `Lemma ${i + 1}. A quote.`, covers: 'statement' }] }));
+    const made = (await app.call(key, 'POST', `/api/projects/${p}/facts/batch`, { format: 'native', ai_model: 'claude-opus-5-5', facts })).data.created.map((x) => x.id);
+    // The first facts have what a fact can carry: reviews, a second revision, a star, a comment, a source and a question left by an AI.
+    assert.equal((await app.call(ann, 'POST', `/api/facts/${made[0]}/reviews`, { verdict: 'incorrect', body_text: 'The induction fails.' })).status, 201);
+    assert.ok((await app.call(key, 'PATCH', `/api/facts/${made[1]}`, { proof_text: 'Another proof.', ai_model: 'm' })).status < 300);
+    assert.ok((await app.call(ann, 'POST', `/api/facts/${made[2]}/star`, {})).status < 300);
+    assert.ok((await app.call(ann, 'POST', '/api/comments', { target_type: 'fact', target_id: made[2], body_html: '<p>Why?</p>' })).status < 300);
+    return { p, made };
+  };
+  // The statements an export sends, counted in its own process: the answer itself is a file.
+  const exported = (p) => {
+    const file = path.join(app.dir, 'storage', `counted-${p}.zip`);
+    const code = `require 'src/bootstrap.php'; $_SERVER['HTTP_AUTHORIZATION'] = 'Bearer ' . $argv[1];
+      register_shutdown_function(function () { fwrite(STDERR, 'QUERIES=' . App\\Db::$queries); });
+      App\\Controllers\\ExportController::project(App\\Request::internal([], ['id' => ${p}]));`;
+    const run = spawnSync('php', ['-r', code, key.token], { cwd: app.dir, maxBuffer: 64 * 1024 * 1024 });
+    fs.writeFileSync(file, run.stdout);
+    const facts = JSON.parse(execFileSync('python3', ['-c', 'import sys,zipfile\nz=zipfile.ZipFile(sys.argv[1])\nsys.stdout.write(z.read([x for x in z.namelist() if x.endswith("facts/facts.json")][0]).decode())', file], { encoding: 'utf8' }));
+    return { facts, queries: Number(String(run.stderr).match(/QUERIES=(\d+)/)?.[1]) };
+  };
+  const small = await project(10); const large = await project(90);
+  const few = exported(small.p); const many = exported(large.p);
+  assert.equal(few.facts.length, 10); assert.equal(many.facts.length, 90);
+  assert.ok(many.queries <= few.queries + 5, `no query per fact: ${few.queries} for 10 facts, ${many.queries} for 90`);
+  for (const id of large.made.slice(0, 4)) {
+    const page = (await app.call(key, 'GET', `/api/facts/${id}`)).data;
+    const copy = many.facts.find((f) => f.id === id);
+    for (const k of ['revisions', 'reviews', 'deps', 'dependents', 'sources', 'starred_by', 'source_checks', 'proofs', 'rephrasings', 'text_refs', 'ai_pending', 'repairs', 'history', 'latex', 'last_activity_id', 'status', 'proof_text']) {
+      const plain = k === 'revisions' ? copy[k].map(({ sources, ...r }) => r) : copy[k];
+      assert.deepEqual(plain, page[k], `${k} of fact ${id}`);
+    }
+  }
+  assert.equal(many.facts.find((f) => f.id === large.made[2]).comments.length, 1, 'comments stay with their own fact');
+  assert.equal(many.facts.filter((f) => f.comments.length).length, 1);
+  assert.equal(many.facts.find((f) => f.id === large.made[1]).revisions.length, 2);
+  const page = async (p) => {
+    const audit = (await app.call(ann, 'POST', `/api/projects/${p}/audit-keys`, { label: 'ahead', days: 1 })).data.token;
+    const r = await fetch(`${app.base}/api/audit/facts?offset=0`, { headers: { Authorization: `Bearer ${audit}`, Accept: 'application/json' } });
+    return Number((r.headers.get('server-timing') || '').match(/db;desc="(\d+) queries"/)?.[1]);
+  };
+  const [a, b] = [await page(small.p), await page(large.p)];
+  assert.ok(b <= a + 5, `no query per fact on an audit page: ${a} for 10 facts, ${b} for a full page`);
+});
+
+// The tests run on SQLite, which accepts "SELECT id, * FROM facts"; the live site runs MySQL, which does not. Found on rereading, before release.
+test('queries read ahead are written the way MySQL accepts them', () => {
+  const many = (column, sql) => execFileSync('php', ['-r', "require 'src/Ahead.php'; echo App\\Ahead::many($argv[1], $argv[2]);", column, sql], { encoding: 'utf8' });
+  assert.equal(many('id', 'SELECT * FROM facts WHERE id IN (?)'), 'SELECT *, id AS ahead_id FROM facts WHERE id IN (?)');
+  assert.equal(many('s.fact_id', 'SELECT s.*, u.name FROM fact_sources s'), 'SELECT s.fact_id AS ahead_id, s.*, u.name FROM fact_sources s');
+  assert.equal(many('f.id', 'SELECT DISTINCT d.fact_id FROM facts f'), 'SELECT DISTINCT f.id AS ahead_id, d.fact_id FROM facts f');
 });
 
 // The page names every module main.js imports, so that a browser asks for all of them at once rather than one level at a time.
