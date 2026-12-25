@@ -346,6 +346,8 @@ final class Db
         self::pdo()->exec("UPDATE ai_tasks SET kind = 'consolidate' WHERE kind = 'consolidat'");
         // Reference titles lost the braces of their formulas ($\emptyset^{(\omega)}$ became $\emptyset^(ω)$): read again from their BibTeX.
         self::retitleBibFormulas();
+        // The facts earlier proof searches found, linked to their questions: only searches started from the app had linked theirs.
+        FoundFacts::backfill();
         // "Seen" in Mail starts from the last reading already recorded.
         self::pdo()->exec('UPDATE conversation_participants SET seen_at = last_read_at WHERE seen_at IS NULL AND last_read_at IS NOT NULL');
         // Every member takes part in a whole-project conversation, whichever way they joined.

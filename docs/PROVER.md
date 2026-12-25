@@ -222,7 +222,7 @@ most in progress (`MAX_RUNS`), each a `DanusRun` with its own number, state file
 For each search:
 
 - a member starts it manually in the client or CLI. The desktop client creates a `derive` task (or takes an older waiting request explicitly selected by the member), claims it as `<computer> (prover)`, and sends with each heartbeat where it stands
-  (`prover_progress`: its agents, their rounds, its facts, its latest steps); its facts are linked to its question when it stops;
+  (`prover_progress`: its agents, their rounds, its facts, its latest steps); the platform links each fact to its question as soon as it is recorded (`src/FoundFacts.php`), whether the search was started from the app or from the command line, and never links again one a member removed;
 - runs on the whole project (earlier clients) and the latest lead plan, routes and lanes are shown in the **Questions** overview from the saved campaign data;
 - it joins the campaign of the question and runs its agents as workers; the first takes the lead round, and on a campaign with no plan yet the others wait for that first plan (at most the lead's time limit) so that none works without a lane;
 - rounds last at most 30 minutes; at the time limit, the agents finish their round when the member chose so, otherwise they stop;

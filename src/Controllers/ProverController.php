@@ -7,6 +7,7 @@ use App\Access;
 use App\Activity;
 use App\Auth;
 use App\Db;
+use App\FoundFacts;
 use App\HttpError;
 use App\Provenance;
 use App\Request;
@@ -610,7 +611,7 @@ final class ProverController
         $glossary = array_filter((array)$r->input('glossary', []), fn($v, $k) => is_string($k) && is_string($v), ARRAY_FILTER_USE_BOTH);
         [$repairs, $refused] = self::repairs($pid, (array)$r->input('repairs', []));
         // The fact, its review, the round's count and the note in one step: a failure halfway left a verified fact with no review.
-        [$fid, $f] = Db::tx(function () use ($r, $x, $pid, $kind, $glossary, $deps, $vModel, $v, $repairs) {
+        [$fid, $f] = Db::tx(function () use ($r, $x, $c, $pid, $kind, $glossary, $deps, $vModel, $v, $repairs) {
         if (!Db::isSqlite()) Db::value('SELECT id FROM prover_rounds WHERE id = ? FOR UPDATE', [$x['id']]);
         $n = (int)Db::value('SELECT COUNT(*) FROM facts WHERE project_id = ? AND external_id LIKE ?', [$pid, "prover-r{$x['id']}-%"]) + 1;
         $fid = FactController::addFact($pid, ['title' => $r->str('title'), 'kind' => $kind, 'labels' => [$kind === 'counterexample' ? 'counterexample' : 'conclusion'], 'method' => 'deduced',
@@ -625,6 +626,7 @@ final class ProverController
         Db::run('UPDATE prover_rounds SET facts = facts + 1 WHERE id = ?', [$x['id']]);
         foreach ($repairs as $old) Db::insert('fact_supersessions', ['project_id' => $pid, 'old_fact_id' => $old, 'new_fact_id' => $fid, 'correction_id' => null,
             'from_source' => 0, 'relation' => 'repairs', 'created_by' => Auth::id(), 'created_at' => $now]);
+        FoundFacts::link($c, $fid);
         self::note($x, 'conclusion', $r->str('statement'), 'Verified and recorded as ' . $f['label'] . ($repairs ? '. It repairs fact ' . implode(', ', $repairs) : ''), $fid, false);
         return [$fid, $f];
         });

@@ -3,7 +3,7 @@ declare(strict_types=1);
 
 namespace App\Controllers;
 
-use App\{Access, Activity, Auth, Db, HttpError, Notify, Provenance, Request, Response, Sanitizer};
+use App\{Access, Activity, Auth, Db, FoundFacts, HttpError, Notify, Provenance, Request, Response, Sanitizer};
 
 /**
  * Open questions of a project: a tree of big questions and sub-questions, each with proof
@@ -257,7 +257,9 @@ final class QuestionController
             throw new HttpError(422, 'This strategy does not belong to the question.');
         }
         $exists = Db::value('SELECT 1 FROM question_links WHERE question_id = ? AND strategy_id = ? AND target_type = ? AND target_id = ?', [$q['id'], $sid, $type, $target]);
-        if (!$exists) {
+        // A client links again, when its search stops, every fact it found: a link a member removed meanwhile stays removed.
+        $removed = !$exists && !$sid && $type === 'fact' && Auth::isAi() && isset(FoundFacts::removed($pid)[$q['id'] . ':' . $target]);
+        if (!$exists && !$removed) {
             // An AI client links the facts it found while working on the question: the link names its model. An older client that
             // sends none is not refused for it.
             $model = Auth::isAi() ? (mb_substr(trim($r->str('ai_model')), 0, 120) ?: 'unspecified') : null;
@@ -265,7 +267,7 @@ final class QuestionController
                 'created_by' => Auth::id(), 'ai_model' => $model, 'created_at' => Db::now()]);
             if ($sid) Activity::touch($pid, 'strategy', $sid, 'link'); else Activity::touch($pid, 'oquestion', (int)$q['id'], 'link');
         }
-        Response::json(self::present($q), $exists ? 200 : 201);
+        Response::json(self::present($q), $exists || $removed ? 200 : 201);
     }
 
     public static function deleteLink(Request $r): never

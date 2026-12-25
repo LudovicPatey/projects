@@ -1,7 +1,7 @@
 {
  "min_version": "1.0.0",
  "client_version": "1.27.0",
- "fingerprint": "84e629446d6b621e88dd43ec371a7055942f4b21693f9bd2b9be0e49d4fd3688",
+ "fingerprint": "201776b7be04c3626f918911f16708222e4bbd62f952430cd5a8848ec53e15b9",
  "routes": [
   "GET /api/ai/procedures AiTaskController::procedures",
   "GET /api/audit/traces AuditController::traces",
@@ -415,6 +415,10 @@
   "FactRefs::pattern": "ca67d5c52c28a34975887d8307ac342403572e2257653dcd82bcfcef7d739d69",
   "FactRefs::resolve": "c193344ec4f88bcc04585e6244ba76752363faff06c0cf6a6f2e06e2594551d4",
   "FactRefs::samePaper": "2fcb0addf32c3b277357c213cece76d2818975a2e7fc5f85171173996da79e1c",
+  "FoundFacts::insert": "1187a8dba150e03ae0c0192d5c159c45b360ae001763d0698f35ae80130a5cfe",
+  "FoundFacts::link": "dbd1b7dddfe8367e74b77cf4e1241cb8e4991b728b37aaa289315ab63b2d8499",
+  "FoundFacts::questions": "188c660bf4d407ee8609f5762568cc8c04881f53f7fd01bc4ec6c8413c2a2678",
+  "FoundFacts::removed": "d11f7305845735d719c09ac20ae638923617aee7b32d4ceeef3a21c2a3d2021d",
   "Instructions::ACTIONS": "b5bea14839f7381256a56dc9d2e8f2992a86c52974b740d7d1afd5628f65e936",
   "Instructions::NAMES": "5da731323fa8200fc47cd391f1a7516e69f51465639907579916e4065bf89f22",
   "Instructions::SUBJECT": "1079450bbaf3949d5c95bb07dc43876bebd46f018bff05bed73f80305b7726b4",
@@ -615,7 +619,7 @@
   "ProverController::TASK_CUT": "87f4e316de027eb4183dfa7d0537abf2be1fcc873a0086f894487ba655d65aa6",
   "ProverController::TASK_MAX": "b0cb359b67b01d2ca1132d13be27a1ea016a65c8055bf4932720fdf4cb5a826b",
   "ProverController::addCited": "01bf60fac1b2fbaa318c769bfe5e42f63bd2498d21ee417362bc64876985ceef",
-  "ProverController::addFact": "8f57c0d1c745e6d73a80dff5658e3fef041ae6aed22eebd642ef51896c251def",
+  "ProverController::addFact": "f2bfbe3dee40177c2ffe43fbe3f168d7471c57186f241ecae42d64ca43c247b6",
   "ProverController::addNote": "21459754e160a1a9bf7530e7e0b0f37b2f82940a592d2e3fb643791f594d37ae",
   "ProverController::applyInstructions": "d2d03f70fe355aa3dbf17ac39916841db1fb8b428656638b7fe0dfdd67725cce",
   "ProverController::assertUsable": "a641dcfbfd60a388ded083c2cfab6ff1f42e5e27c01a47e5622164fba51b0d5e",
@@ -664,7 +668,7 @@
   "QuestionController::RUN_SHOWN_HOURS": "d92a77885a02c033f0e3eb7451bebc649bfb63c2609bb47aba236b81498cd25d",
   "QuestionController::STATUSES": "489682761bb3bb282f174a63e7c4c8469fea92a9b4ca3810ff9f03f2e5074018",
   "QuestionController::STRATEGY_STATUSES": "2c86026481fc637b59dc4d6ff5c9aa3fb0352cfdaad01a7feedba609e9b7fa51",
-  "QuestionController::addLink": "2b51b1603c63a36350046183376d4eb3a7c003a7920dda37dd28938db9b0eda4",
+  "QuestionController::addLink": "d779dc6cf9489841b85c42183fe37570e881b1bf959632193d9706936c57a8fa",
   "QuestionController::aiWork": "f5d7609d167f13e5dc30dd8b2320179c2d4c75e4a8b808bd8c1898b0c77b3177",
   "QuestionController::aiWorkSelect": "3fc2eedc324e8b8e05406ea6da5cc8486effd362e3f27abd6dfbf483579ab73e",
   "QuestionController::answerRow": "4db533b94dc10334e735af2f2a76160c6bc571881d4a7c325b322622be5e1e4a",
@@ -3630,6 +3634,21 @@
    "changed": [
     "Ahead::rows",
     "+Ahead::many"
+   ]
+  },
+  {
+   "date": "2026-12-25",
+   "decision": "compatible",
+   "client_version": "1.27.0",
+   "min_version": "1.0.0",
+   "note": "The platform links the facts of a proof search to its question by itself; the links older clients post when a search stops are answered 200 as already made",
+   "changed": [
+    "ProverController::addFact",
+    "QuestionController::addLink",
+    "+FoundFacts::insert",
+    "+FoundFacts::link",
+    "+FoundFacts::questions",
+    "+FoundFacts::removed"
    ]
   }
  ]
