@@ -1,7 +1,7 @@
 {
  "min_version": "1.0.0",
  "client_version": "1.27.0",
- "fingerprint": "201776b7be04c3626f918911f16708222e4bbd62f952430cd5a8848ec53e15b9",
+ "fingerprint": "3b81ac9d9253de5efea777ac090ccef5acb7b0ba7747e44321db20a3e3bc2e1c",
  "routes": [
   "GET /api/ai/procedures AiTaskController::procedures",
   "GET /api/audit/traces AuditController::traces",
@@ -628,10 +628,10 @@
   "ProverController::chatRun": "5c6bfce52f931befd5c0f981309a3d5cbd0fd9e20105632f4fe08ff6e4b5b4a2",
   "ProverController::chatState": "e54288e39943c13e9a5f27783fe9844bf1c195303211a32ca0bce325a9ca5763",
   "ProverController::checkpoint": "196c86794fe74a2a1ca44ba2ae18d0457c1c3464f05ef102f76ae438acc37921",
-  "ProverController::claim": "027267e10e3397b959f90db9a54b0b926d53120a9b1071d491991906fd454a53",
+  "ProverController::claim": "0fd6984c71fd45bf916779f58123a4dc9857760b5a767430f45a9633acc17efc",
   "ProverController::consulted": "7b38e38b94bc87b19b90aac04823e23dd905565ad2c616cd095c05330c4973e3",
   "ProverController::consultedList": "1a3e1bea88d2d4de1d84874dfb1a575a4ffcfa3ca59af4fbd4a897c8b6edaa6f",
-  "ProverController::escalation": "757c7f9606cbf91e1e2d18cdd5fc8b850ddb8eb552c9b4cf4b8a244c487b68ea",
+  "ProverController::escalation": "1ea71bb74d5e2798ea261c7bf07c458d3266a0e84cbcc72e4bde0c4ded6a04f0",
   "ProverController::finish": "df78be4bf73d7cb8b7733a5b2c6b07ed92fa132b38c4fa1f77209146a814f0b5",
   "ProverController::guidance": "f87f9e79e943b9910579c549ccaea3dc5074c6b75aff46e5851519dcd4bd3cbe",
   "ProverController::instructions": "fdf95edc6147e7fb6a27e7aa56def07dff54ace1b17438f84acb4ad98facbe44",
@@ -653,6 +653,7 @@
   "ProverController::roundStats": "a6dd8bedb721a98ebbd70a9195d37e6cdda1e8b3f2b740d51baa7384728abb46",
   "ProverController::routes": "1a4418004370ed6a17fbd353a5b696af5b98c11e5591c3a86eb43c0e384a1d10",
   "ProverController::show": "3a3908a7080c27543c6713c41bcea9b5cd9214f5e8b77e39107555e6000063e3",
+  "ProverController::since": "b805bff2d1319b2232b60ea1fbb883282de067945868432fb851afa408845e65",
   "ProverController::start": "1ab9d596d1bace036d8e8c9daf84b13671362bcd34c7d9e9303f7997fdb83231",
   "ProverController::stats": "830971a963cefacd8cb62eb5227ac10e621086e2a6207bd85fb1632965075564",
   "ProverController::strategyPlans": "4705d83d1ddc53449aa59cdb1700f81f8a61ef88d0c9d3bb50f57e10d8b6e88e",
@@ -3649,6 +3650,18 @@
     "+FoundFacts::link",
     "+FoundFacts::questions",
     "+FoundFacts::removed"
+   ]
+  },
+  {
+   "date": "2026-12-25",
+   "decision": "compatible",
+   "client_version": "1.27.0",
+   "min_version": "1.0.0",
+   "note": "Only the choice of the lane a round gets has changed: the answers keep their form, and any client works on the lane it is given",
+   "changed": [
+    "ProverController::claim",
+    "ProverController::escalation",
+    "+ProverController::since"
    ]
   }
  ]

@@ -93,7 +93,8 @@ and fact graph and redesigns the main agent. Its first improvements are adapted 
 1. A member starts a campaign (`oq.py prove start`), on a question or on the whole project.
 2. A client that runs the prover asks for a round: the platform answers with a lead round when one is due
    (none yet, the last is older than 30 minutes, or every lane of the plan is finished), otherwise with a worker round on the
-   unfinished lane worked least recently. A lane is finished when its worker says so (`lane_done`, `POST /api/prover/rounds/{id}/lane-done`):
+   unfinished lane worked least recently under this plan: first those not worked yet, the main obstacle (`hard`) before the others,
+   then in the lead's order. A lane is finished when its worker says so (`lane_done`, `POST /api/prover/rounds/{id}/lane-done`):
    the mark stays in the plan (`lanes[].done`: round, report, time) until the next one. A lead that failed is not due again before the
    30 minutes; workers then get the finished lanes with their outcome, and work on the main problem.
    A lead stopped before its answer does not count, so the next round is a lead's again; one that failed does.

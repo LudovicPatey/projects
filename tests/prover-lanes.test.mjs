@@ -25,7 +25,7 @@ const campaign = async (goal) => { // a project each: the same project would giv
 };
 const claim = async (c) => (await post(`/api/prover/campaigns/${c.id}/rounds`, { engine: 'claude', ai_model: 'claude-opus-5-5' })).data;
 const end = (r, body = {}) => post(`/api/prover/rounds/${r.id}/finish`, { seconds: 1, summary: 'Worked.', ...body });
-const plan = async (r, titles) => assert.equal((await post(`/api/prover/rounds/${r.id}/lead`, { summary: 'S', guidance: 'G', lanes: titles.map((t) => ({ title: t, task: `Do ${t}.` })) })).status, 200);
+const plan = async (r, titles) => assert.equal((await post(`/api/prover/rounds/${r.id}/lead`, { summary: 'S', guidance: 'G', lanes: titles.map((t) => ({ title: t.replace('!', ''), task: `Do ${t}.`, hard: t.endsWith('!') })) })).status, 200);
 const done = (r, p, report = 'Settled by fact 1.') => post(`/api/prover/rounds/${r.id}/lane-done`, { plan: p, report });
 
 test('a finished lane is not handed out again, and the lead plans anew when all are finished', async () => {
@@ -206,4 +206,38 @@ for down in (False, True):
     except KeyboardInterrupt: pass
 print(json.dumps(seen))`);
   assert.deepEqual(r, [[3], []]);
+});
+
+// 25 December 2026: both searches gave the main obstacle of a new plan last, because an earlier plan's lane of the same number had just been worked.
+test('a new plan starts with its main obstacle, whatever the lanes of the plan before', async () => {
+  const c = await campaign('Lanes of two plans');
+  const first = (await claim(c)).round;
+  await plan(first, ['A']);
+  await end(first);
+  const a = (await claim(c)).round;
+  assert.equal((await done(a, first.id)).data.open_lanes, 0);
+  await end(a);
+
+  const lead = (await claim(c)).round;
+  assert.equal(lead.kind, 'lead');
+  const early = (await claim(c)).round; // it works on the old plan, although it began after the lead's round
+  assert.equal(early.lane, 0);
+  await new Promise((ok) => setTimeout(ok, 1100)); // times are in seconds
+  await plan(lead, ['Main!', 'B', 'C']);
+  await end(lead);
+  const got = [];
+  for (let i = 0; i < 4; i++) got.push((await claim(c)).round);
+  assert.deepEqual(got.slice(0, 3).map((x) => x.lane_task.title), ['Main', 'B', 'C']);
+  for (const x of [early, ...got]) await end(x);
+
+  const again = (await claim(c)).round;
+  assert.equal(again.lane_task.title, 'B', 'then the lane worked least recently: the main obstacle had the fourth round');
+});
+
+test('the main obstacle goes first wherever the lead lists it', async () => {
+  const c = await campaign('The order of the lanes');
+  const lead = (await claim(c)).round;
+  await plan(lead, ['A', 'Main!', 'B']);
+  await end(lead);
+  assert.deepEqual([(await claim(c)).round.lane_task.title, (await claim(c)).round.lane_task.title, (await claim(c)).round.lane_task.title], ['Main', 'A', 'B']);
 });

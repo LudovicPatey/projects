@@ -246,7 +246,7 @@ final class ProverController
     // ----- rounds -----
 
     /**
-     * The next round for a client: the lead when one is due, otherwise a worker on the lane worked least recently.
+     * The next round for a client: the lead when one is due, otherwise a worker on the lane worked least recently under the plan.
      * Continuous mode: a client that offers to lead takes a lead session whenever none runs, so that one always does.
      * Without such a client, a periodic lead still runs every 30 minutes. `session` tells the client which kind of lead to run.
      */
@@ -283,13 +283,17 @@ final class ProverController
             if (!$leadRunning && ($session || $due)) { $kind = 'lead'; $lane = null; }
             else {
                 $kind = 'worker';
+                // Only the rounds under this plan count: a lane is a number in its plan, so an earlier plan's lane of the same number says
+                // nothing about it, and once put a new plan's main obstacle last (25 December 2026, rounds 652 to 655). Among lanes not
+                // worked yet the main obstacle goes first, then the lead's order.
                 $last = [];
-                foreach (Db::all("SELECT lane, MAX(id) AS last, SUM(status = 'running') AS busy FROM prover_rounds WHERE campaign_id = ? AND kind = 'worker' GROUP BY lane", [$cid]) as $x) $last[(int)$x['lane']] = [(int)$x['busy'], (int)$x['last']];
+                foreach (Db::all("SELECT lane, MAX(id) AS last, SUM(status = 'running') AS busy FROM prover_rounds WHERE campaign_id = ? AND kind = 'worker' AND id > ? AND started_at >= ? GROUP BY lane", [$cid, ...self::since($plan, $c['lead_mode'])]) as $x) $last[(int)$x['lane']] = [(int)$x['busy'], (int)$x['last']];
+                $rank = fn($i) => [...($last[$i] ?? [0, 0]), empty($plan['lanes'][$i]['hard']) ? 1 : 0, $i];
                 $order = $open ?: $all;
-                usort($order, fn($a, $b) => ($last[$a] ?? [0, 0]) <=> ($last[$b] ?? [0, 0]));
+                usort($order, fn($a, $b) => $rank($a) <=> $rank($b));
                 $lane = $order[0];
             }
-            $escalation = $kind === 'worker' && $strongModel !== null && $strongModel !== $workerModel ? self::escalation($cid, $plan, $lane) : null;
+            $escalation = $kind === 'worker' && $strongModel !== null && $strongModel !== $workerModel ? self::escalation($cid, $plan, $lane, $c['lead_mode']) : null;
             $model = $kind === 'lead' ? $leadModel : ($escalation ? $strongModel : $workerModel);
             $id = Db::insert('prover_rounds', ['ai_user_id' => Provenance::stamp($model, null)['ai_user_id'], 'campaign_id' => $cid, 'kind' => $kind, 'lane' => $lane, 'engine' => $engine, 'ai_model' => $model, 'escalation' => $escalation,
                 'user_id' => Auth::id(), 'client_name' => mb_substr($r->str('client_name'), 0, 120) ?: null, 'status' => 'running', 'started_at' => $now]);
@@ -303,18 +307,27 @@ final class ProverController
     }
 
     /**
+     * The rounds under a plan: after the lead's round that wrote it, and not begun while the lead was still writing, since those work on
+     * the plan before. A continuous lead revises its plan during its session: there the rounds of the whole session count.
+     */
+    private static function since(array $plan, string $mode): array
+    {
+        return [(int)($plan['round'] ?? 0), $mode === 'continuous' ? '' : (string)($plan['at'] ?? '')];
+    }
+
+    /**
      * Why the stronger model of an adaptive worker takes this round, or null for its usual model: "hard" when the lead marked the lane as
      * the main obstacle, "stuck" when a round under this plan ended without finishing the lane. The signal is what happened in the
      * rounds, never a guess at the difficulty. A round stopped by a person or a limit says nothing about the lane. Read under the
      * campaign's lock, so that two claims together do not both take the last strong round.
      */
-    private static function escalation(int $cid, array $plan, int $lane): ?string
+    private static function escalation(int $cid, array $plan, int $lane, string $mode): ?string
     {
         $l = $plan['lanes'][$lane] ?? null;
         if (!$l || !empty($l['done'])) return null;
         $last = Db::all("SELECT escalation FROM prover_rounds WHERE campaign_id = ? AND kind = 'worker' ORDER BY id DESC LIMIT " . (self::STRONG_OF - 1), [$cid]);
         if (count(array_filter(array_column($last, 'escalation'))) >= self::STRONG_SHARE) return null;
-        $here = Db::all("SELECT status, escalation, summary_text FROM prover_rounds WHERE campaign_id = ? AND kind = 'worker' AND lane = ? AND id > ?", [$cid, $lane, (int)($plan['round'] ?? 0)]);
+        $here = Db::all("SELECT status, escalation, summary_text FROM prover_rounds WHERE campaign_id = ? AND kind = 'worker' AND lane = ? AND id > ? AND started_at >= ?", [$cid, $lane, ...self::since($plan, $mode)]);
         if (count(array_filter(array_column($here, 'escalation'))) >= self::STRONG_LANE) return null;
         if (!empty($l['hard'])) return 'hard';
         foreach ($here as $x) if ($x['status'] === 'done' && !str_starts_with((string)$x['summary_text'], 'Stopped ')) return 'stuck';
