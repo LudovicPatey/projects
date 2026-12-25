@@ -1,7 +1,7 @@
 {
  "min_version": "1.0.0",
  "client_version": "1.27.0",
- "fingerprint": "3b81ac9d9253de5efea777ac090ccef5acb7b0ba7747e44321db20a3e3bc2e1c",
+ "fingerprint": "c9c429b2483d55fbb0c7cabb5a89fc7c52c71559e04c87d3cd59a97ce391b36c",
  "routes": [
   "GET /api/ai/procedures AiTaskController::procedures",
   "GET /api/audit/traces AuditController::traces",
@@ -653,7 +653,7 @@
   "ProverController::roundStats": "a6dd8bedb721a98ebbd70a9195d37e6cdda1e8b3f2b740d51baa7384728abb46",
   "ProverController::routes": "1a4418004370ed6a17fbd353a5b696af5b98c11e5591c3a86eb43c0e384a1d10",
   "ProverController::show": "3a3908a7080c27543c6713c41bcea9b5cd9214f5e8b77e39107555e6000063e3",
-  "ProverController::since": "b805bff2d1319b2232b60ea1fbb883282de067945868432fb851afa408845e65",
+  "ProverController::since": "546a91677a882205238a0a3d5f75078b27b1a2f7307df3bab7aeacc51134490c",
   "ProverController::start": "1ab9d596d1bace036d8e8c9daf84b13671362bcd34c7d9e9303f7997fdb83231",
   "ProverController::stats": "830971a963cefacd8cb62eb5227ac10e621086e2a6207bd85fb1632965075564",
   "ProverController::strategyPlans": "4705d83d1ddc53449aa59cdb1700f81f8a61ef88d0c9d3bb50f57e10d8b6e88e",
@@ -3662,6 +3662,16 @@
     "ProverController::claim",
     "ProverController::escalation",
     "+ProverController::since"
+   ]
+  },
+  {
+   "date": "2026-12-25",
+   "decision": "compatible",
+   "client_version": "1.27.0",
+   "min_version": "1.0.0",
+   "note": "Only the date the rounds under a plan are compared with has changed: the answers keep their form",
+   "changed": [
+    "ProverController::since"
    ]
   }
  ]

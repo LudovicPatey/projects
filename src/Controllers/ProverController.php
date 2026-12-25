@@ -312,7 +312,9 @@ final class ProverController
      */
     private static function since(array $plan, string $mode): array
     {
-        return [(int)($plan['round'] ?? 0), $mode === 'continuous' ? '' : (string)($plan['at'] ?? '')];
+        // A real date where there is none to compare with: MySQL refuses '' beside a date, SQLite does not.
+        $at = $mode === 'continuous' ? '' : (string)($plan['at'] ?? '');
+        return [(int)($plan['round'] ?? 0), $at !== '' ? $at : '1970-01-01 00:00:00'];
     }
 
     /**

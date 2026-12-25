@@ -241,3 +241,12 @@ test('the main obstacle goes first wherever the lead lists it', async () => {
   await end(lead);
   assert.deepEqual([(await claim(c)).round.lane_task.title, (await claim(c)).round.lane_task.title, (await claim(c)).round.lane_task.title], ['Main', 'A', 'B']);
 });
+
+// MySQL refuses a date compared with '', and the tests run on SQLite, which does not: the source is read instead.
+test('the rounds under a plan are never compared with an empty date', () => {
+  const src = fs.readFileSync(new URL('../src/Controllers/ProverController.php', import.meta.url), 'utf8');
+  const since = src.slice(src.indexOf('function since('), src.indexOf('function escalation('));
+  const code = `$f = function (array $plan, string $mode): array ${since.slice(since.indexOf('{'), since.indexOf('\n    }') + 6)}; echo json_encode([$f([], 'periodic'), $f(['round' => 3, 'at' => '2026-12-25 16:00:00'], 'continuous'), $f(['round' => 3, 'at' => '2026-12-25 16:00:00'], 'periodic')]);`;
+  const r = spawnSync('php', ['-r', code], { encoding: 'utf8' });
+  assert.deepEqual(JSON.parse(r.stdout || '[]'), [[0, '1970-01-01 00:00:00'], [3, '1970-01-01 00:00:00'], [3, '2026-12-25 16:00:00']], r.stderr);
+});
