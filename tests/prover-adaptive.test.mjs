@@ -98,6 +98,76 @@ test('a client without a stronger model, or with the same one, runs every round 
   }
 });
 
+// ----- a stalled search (asked on 26 December 2026): the stronger model writes one plan -----
+const LEADS = { strong_model: STRONG, strong_lead_model: STRONG };
+const route = (progress, name = 'R') => ({ id: null, name, mechanism: 'M', status: 'primary', progress });
+const fresh = async (goal) => {
+  const pid = (await app.call(owner, 'POST', '/api/projects', { title: goal })).data.id;
+  return (await post(`/api/projects/${pid}/prover/campaigns`, { goal })).data;
+};
+// One turn: a lead's plan with these grades, then one worker's round that finishes the lane, so that a lead is due again.
+const turn = async (c, grades, { body = LEADS, work = {}, worker = true } = {}) => {
+  const lead = await claim(c, body);
+  assert.equal(lead.kind, 'lead');
+  const r = await post(`/api/prover/rounds/${lead.id}/lead`, { summary: 'S', guidance: 'G', lanes: [lane('A')], routes: grades.map((g, i) => route(g, `R${i}`)) });
+  assert.equal(r.status, 200);
+  await end(lead);
+  if (worker) {
+    const w = await claim(c, body);
+    assert.equal(w.kind, 'worker');
+    assert.equal((await post(`/api/prover/rounds/${w.id}/lane-done`, { plan: lead.id, report: 'Settled.' })).status, 200);
+    await end(w, work);
+  }
+  return [lead.ai_model, lead.escalation];
+};
+const USUAL = [LIGHT, null], CALLED = [STRONG, 'stalled'];
+
+test('after two plans without substantial progress the stronger model leads once, and the count starts again', async () => {
+  const c = await fresh('A search that stalls');
+  const seen = [];
+  for (const g of [['untested'], ['modest'], ['none', 'modest'], ['modest'], ['modest'], ['none'], ['none']]) seen.push(await turn(c, g));
+  assert.deepEqual(seen, [USUAL, USUAL, USUAL, CALLED, USUAL, USUAL, CALLED]);
+});
+
+test('substantial progress on one route, or an old grade the lead did not repeat, count as they should', async () => {
+  const c = await fresh('A search that moves');
+  const seen = [];
+  for (const g of [['untested'], ['modest'], ['none', 'substantial'], ['modest'], [], ['modest']]) seen.push(await turn(c, g));
+  assert.deepEqual(seen, [USUAL, USUAL, USUAL, USUAL, USUAL, CALLED], 'the board still shows the old substantial grade, which no longer counts');
+});
+
+test('a plan that follows no finished worker round says nothing about progress', async () => {
+  const c = await fresh('Rounds stopped');
+  const seen = [];
+  for (let i = 0; i < 5; i++) seen.push(await turn(c, ['none'], { work: { summary: 'Stopped before its end, as asked; its facts and notes are kept.' } }));
+  assert.deepEqual(seen, Array(5).fill(USUAL));
+});
+
+test('a lead whose model was chosen, an older client and a client with one model keep their lead', async () => {
+  for (const body of [{ strong_model: STRONG }, {}, { strong_lead_model: LIGHT }]) {
+    const c = await fresh(`Kept ${JSON.stringify(body)}`);
+    const seen = [];
+    for (let i = 0; i < 4; i++) seen.push(await turn(c, ['none'], { body }));
+    assert.deepEqual(seen, Array(4).fill(USUAL));
+  }
+});
+
+test('when the stronger lead fails the usual one writes the plan; when it is stopped it is asked again', async () => {
+  const c = await fresh('A stronger lead that fails');
+  for (let i = 0; i < 3; i++) await turn(c, ['none']);
+  const stopped = await claim(c, LEADS);
+  assert.deepEqual([stopped.kind, stopped.escalation], ['lead', 'stalled']);
+  await end(stopped, { summary: 'Stopped at a usage limit (Reached); its facts and notes are kept.' });
+  const failed = await claim(c, LEADS);
+  assert.deepEqual([failed.kind, failed.escalation], ['lead', 'stalled']);
+  await end(failed, { error: 'No answer.' });
+  const old = spawnSync('python3', ['-c', 'import sqlite3, sys; d = sqlite3.connect(sys.argv[1], timeout=10); d.execute("UPDATE prover_campaigns SET lead_at = ? WHERE id = ?", ("2020-01-01 00:00:00", int(sys.argv[2]))); d.commit()', path.join(app.dir, 'storage/t.sqlite'), String(c.id)], { encoding: 'utf8' });
+  assert.equal(old.status, 0, old.stderr); // the next lead is due
+  const next = await claim(c, LEADS);
+  assert.equal(next.kind, 'lead');
+  assert.deepEqual([next.ai_model, next.escalation], USUAL);
+});
+
 // ----- the client -----
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'oq-adaptive-'));
 const LOAD = 'import argparse, importlib.util, json, sys, os, time, pathlib, types\nspec = importlib.util.spec_from_file_location("oq", sys.argv[1]); oq = importlib.util.module_from_spec(spec); spec.loader.exec_module(oq)\n';
@@ -200,4 +270,59 @@ print(json.dumps(got))`);
   assert.match(r[1], /never give a lane that asks the workers to check facts their own\s+model wrote/);
   assert.ok(r[2].required.includes('hard'));
   assert.deepEqual(r[3], { model: LIGHT, stronger_model: STRONG });
+});
+
+test('adaptive is the default of the lead too; a chosen model, its usual one included, writes every plan, also after a restart', () => {
+  const r = python(`${ASTRA}pick = lambda s: [s["lead_model"], s["strong_lead_model"]]
+d, chosen = oq.prover_settings("claude"), oq.prover_settings("claude", {"lead_model": "sonnet"})
+saved = {**d, "lead_model": "claude-opus-5-6"}
+out = [pick(d), pick(oq.prover_settings("codex")), pick(chosen), pick(oq.prover_settings("claude", chosen)), pick(oq.prover_settings("claude", saved)), pick(oq.prover_settings("claude", {"lead_model": "opus", "model": "fable"})), pick(oq.prover_settings("claude", {"lead_model": "adaptive"}))]
+posts = []
+class Api:
+    def post(self, p, body): posts.append([body.get("strong_model"), body.get("strong_lead_model")]); return {}
+asked = []
+oq.resolve_prover_model = lambda provider, model: asked.append(model) or "${STRONG}"
+for strong, lead in (("fable", "fable"), (None, "fable"), ("fable", None)):
+    opts = types.SimpleNamespace(provider="claude", model="opus", lead_model="opus", model_used="${LIGHT}", lead_model_used="${LIGHT}", strong_model=strong, strong_lead_model=lead)
+    oq.claim_round(Api(), 1, opts, False)
+    posts[-1].append(oq.workers_name(opts))
+print(json.dumps([out, posts, asked]))`);
+  assert.deepEqual(r[0], [['opus', 'fable'], ['gpt-6.1-sol', 'gpt-6.2-astra'], ['sonnet', null], ['sonnet', null], ['claude-opus-5-6', 'fable'], ['opus', null], ['opus', 'fable']], 'Opus chosen for the lead writes every plan');
+  assert.equal(r[2].length, 3, 'the same model is asked for once, not once for each role');
+  assert.deepEqual(r[1], [[STRONG, STRONG, `${LIGHT}, then ${STRONG}`], [null, STRONG, LIGHT], [STRONG, null, `${LIGHT}, then ${STRONG}`]], 'the lead’s stronger model is not named as a worker');
+});
+
+test('the lead round of a stalled search runs on the stronger model and is told so; every prompt starts with its context', () => {
+  const r = python(`got = []
+class Box:
+    facts, notes = {}, []
+    def __init__(self, *a): pass
+    def closest(self, n): return []
+    def saw(self, *a): pass
+    def waiting_instructions(self): return []
+    def flush(self, force=False): pass
+oq.ProverToolbox, oq.questions_text, oq.prover_problem = Box, (lambda *a: ""), (lambda *a: "")
+def ai(provider, prompt, schema, folder, model, web, timeout, **kw):
+    got.append([model, oq.PROVER_STALLED in prompt, prompt.startswith("Context: this is research in pure mathematics"), prompt.rstrip().endswith("to begin.")]); raise KeyboardInterrupt
+oq.run_ai = ai
+class Api:
+    def get(self, p): return {"recent_rounds": []}
+opts = argparse.Namespace(provider="claude", model="opus", model_used="${LIGHT}", lead_model="opus", lead_model_used="${LIGHT}", strong_model=None, workers=1, round_seconds=1800, lead_seconds=3600)
+for x in ({"escalation": "stalled", "ai_model": "${STRONG}"}, {"escalation": None, "ai_model": "${LIGHT}"}):
+    try: oq.prover_round(Api(), {"id": 1}, {"id": 7, "kind": "lead", "lane": None, **x}, opts)
+    except KeyboardInterrupt: pass
+print(json.dumps([got, opts.lead_model, oq.round_said({"escalation": "stalled", "ai_model": "${STRONG}"}), oq.build_prompt({"kind": "consolidate"})[:50]]))`);
+  assert.deepEqual(r[0], [[STRONG, true, true, true], ['opus', false, true, true]]);
+  assert.equal(r[1], 'opus', 'the run keeps its own lead');
+  assert.match(r[2], /the last two plans saw no substantial progress/);
+  assert.match(r[3], /^Context: this is research in pure mathematics/);
+});
+
+test('a lead saved as Opus before it was adaptive follows the default; chosen since, it stays', () => {
+  const r = python(`out = []
+for saved in ({"lead_model": "opus", "adaptive": True}, {"lead_model": "opus", "adaptive": True, "adaptive_lead": True}, {"lead_model": "sonnet", "adaptive": True}, {"adaptive": True, "adaptive_lead": True}):
+    oq.save_prefs(prover_models={"claude": saved})
+    out.append(oq.saved_prover_models("claude"))
+print(json.dumps(out))`);
+  assert.deepEqual(r, [{}, { lead_model: 'opus' }, { lead_model: 'sonnet' }, {}]);
 });

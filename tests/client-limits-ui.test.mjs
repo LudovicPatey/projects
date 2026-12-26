@@ -209,7 +209,12 @@ test('the models of the main agent and the sub-agents are lists that offer every
   assert.match(sub, /value="" selected>Default · Adaptive</);
   assert.match(html, /Adaptive sub-agents:<\/b> Opus 5.5 starts each task. Fable 5.2/, 'the page says when each model works');
   assert.match(form({ model: 'opus' }), /does every round/);
-  assert.match(html, /Changed · default: Opus 5\.5/, 'a choice that is not the default is marked, with the default beside it'); assert.match(html, /data-a=defaults-proof/);
+  assert.match(html, /<b>Main agent:<\/b> the model you chose writes every plan/, 'a chosen main agent is never replaced');
+  assert.match(form({}), /After two plans in a row without substantial progress, Fable 5\.2, stronger and heavier on your plan, writes the next one, then Opus 5\.5 leads again/, 'and the default says when the stronger model writes one');
+  assert.equal(form({}).match(/selected>Default · Adaptive</g).length, 2, 'both roles are adaptive by default');
+  const opus = form({ lead_model: 'opus' }); // the usual model, chosen for every plan (asked on 26 December 2026)
+  assert.match(opus, /<select data-pm=lead_model class="mod".*?value="opus" selected/); assert.match(opus, /Changed · default: Adaptive/); assert.match(opus, /<b>Main agent:<\/b> the model you chose writes every plan/);
+  assert.match(html, /Changed · default: Adaptive/, 'a choice that is not the default is marked, with the default beside it'); assert.match(html, /data-a=defaults-proof/);
   assert.doesNotMatch(form({}), /Changed · default|defaults-proof/, 'nothing changed: no mark, no reset');
   assert.match(form({}, {}, null), /data-pm=model [^>]*><option value="" selected>Default · Opus 5.5</, 'one model only: nothing adaptive to explain');
   assert.doesNotMatch(form({}, {}, null), /daptive/);

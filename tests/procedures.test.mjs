@@ -100,7 +100,7 @@ a = sys.argv[1:]
 if a == ["--version"]: print("1.0 (Claude Code)"); sys.exit()
 prompt = sys.stdin.read()
 task = json.load(open("task.json"))
-assert prompt.startswith("You are working for a team") and "TASK: say yes." in prompt and task["facts"] == [1], prompt
+assert prompt.startswith("Context: this is research in pure mathematics") and "You are working for a team" in prompt and "TASK: say yes." in prompt and task["facts"] == [1], prompt
 assert a[a.index("--tools") + 1] == "Read,Grep" and a[a.index("--model") + 1] == "sonnet", a
 print(json.dumps({"is_error": False, "result": "", "structured_output": {"summary": "ok", "verdict": "yes"}, "modelUsage": {"claude-sonnet-5-5": {"inputTokens": 1, "outputTokens": 1}}}))
 `, { mode: 0o755 });

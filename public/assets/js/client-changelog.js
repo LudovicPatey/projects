@@ -2,6 +2,10 @@
 // improvements, `fixed` lists bugs, each in one sentence a member understands. A version is released only with its entry here
 // (tests/client-changelog.test.mjs compares the first one with VERSION in client/oq.py).
 export const CLIENT_VERSIONS = [
+  { version: '1.27.1', date: '2026-12-26', title: 'An adaptive main agent', new: [
+    'The main agent of a proof search is now adaptive by default, like the sub-agents: Opus (or Sol) writes the plans, and after two plans in a row without substantial progress, Fable (or Astra) writes the next one, once, with a fresh look at the problem. To keep one model for every plan, choose it under **Advanced**.',
+    'Every request to the AI now begins by saying that it is research in pure mathematics. Claude’s safety check sometimes takes mathematics for something else and moves the work to an earlier model: this should make it rarer, and the client still tells you when it happens.',
+  ], fixed: [] },
   { version: '1.27.0', date: '2026-12-24', title: 'Several proof searches and several agents at once', new: [
     '**Prove new facts** opens on the list of your proof searches. Start as many as eight at the same time: each has its own question, main agent, conversation, time and **Stop**.',
     'A proof search works on one question, chosen in the tree of the project’s questions, so that its main agent thinks about that question only. For several questions, start a search for each.',

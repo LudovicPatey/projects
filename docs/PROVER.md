@@ -251,6 +251,17 @@ For each search:
   reaches its own limit or is refused, the usual one takes every round until the hold ends (`strong_model_now`). A model chosen for the
   sub-agents does every round. A saved choice of the strongest model from before 1.26.47, when it was the default, is read as the
   default once (`saved_prover_models`). An older platform ignores `strong_model`: every round then runs on the usual model.
+- **Adaptive lead** (client 1.27.1, the default). Its usual model is Opus (or Sol). The lead grades each route it gives in `progress`. After two plans in a row in which it graded
+  none `substantial`, the platform gives the next lead round to the stronger model, once (`escalation`: `stalled`), and that lead is told
+  to read the problem afresh, question the previous plans and try an idea of a really different kind (`PROVER_STALLED`). The usual lead
+  then goes on, and the count (`guidance.stalled`) starts again. The number of facts plays no part: a stalled search can still prove
+  many small ones. The lead judges its own search, which is the weak point of the signal. A plan that follows no worker's round does not
+  count, nor does a round that was stopped or failed, and a continuous lead counts once for its session. If the stronger model is at its
+  limit, or its round failed, the usual lead writes the plan. A model chosen for the lead, Opus or Sol included, writes every plan: the client then sends no
+  `strong_lead_model` (`ProverController::leadStalled`, `stalledPlans`).
+- **Context first** (client 1.27.1). Every prompt of the client begins by saying that the work is research in pure mathematics (`SAFETY`).
+  Claude Code's safety check flags some mathematics and then moves the session to an earlier model; Anthropic advises stating the
+  context at the start. This makes a wrong flag less likely and does not rule it out: a move is still reported and recorded as above.
 - The lead reads who works for it (`workers`: `model`, `stronger_model`), so that it does not ask an AI to check its own proofs, whose
   verdict cannot count. A periodic lead has one and a half times a worker's round to answer (45 minutes) and is told so (client
   1.26.47): on 22 December 2026 round 368 was cut at 30 minutes while it wrote its plan, and the plan was lost.

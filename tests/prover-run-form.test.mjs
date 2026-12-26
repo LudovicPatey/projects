@@ -20,14 +20,16 @@ print(json.dumps([oq.clean_run({"project_id": 1})["finish_round"], oq.clean_run(
 test('Claude’s "5-hour limit" is a limit to wait for, with its reset time', () => {
   const out = JSON.parse(py(`
 import time
+# Three hours from now: with a fixed "1pm" the test failed from 13:00 to 13:05, when that reset had just passed (26 December 2026).
+h = (time.localtime().tm_hour + 3) % 24
 res = []
-for t in ["You've hit your 5-hour limit \\u00b7 resets 1pm (Europe/Paris)", "You've hit your weekly limit \\u00b7 resets Dec 3", "You have hit your usage limit"]:
+for t in [f"You've hit your 5-hour limit \\u00b7 resets {(h % 12) or 12}{'am' if h < 12 else 'pm'}", "You've hit your weekly limit \\u00b7 resets Dec 3", "You have hit your usage limit"]:
     try:
         oq.check_limit_text(t); res.append(None)
     except oq.LimitReached as e:
         res.append(time.strftime("%H:%M", time.localtime(e.until)) if e.until else "no time")
-print(json.dumps(res))`));
-  assert.equal(out[0], '13:00');
+print(json.dumps(res + [f"{h:02d}:00"]))`));
+  assert.equal(out[0], out[3]);
   assert.ok(out[1] && out[2], 'the other wordings still count');
 });
 

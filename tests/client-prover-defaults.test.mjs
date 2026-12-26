@@ -203,8 +203,8 @@ oq.tools_command = lambda *a: ["python3", "tools.py"]
 lead = oq.provider_command("claude", pathlib.Path("schema"), {}, pathlib.Path("output"), pathlib.Path("."), a["lead_model"], False, effort=a["lead_effort"])
 worker = oq.worker_command("codex", None, pathlib.Path("."), c["model"], False, effort=c["worker_effort"])
 print(json.dumps([a,b,c,lead,worker]))`);
-  assert.deepEqual(claude, { lead_model: 'opus', model: 'opus', strong_model: 'fable', lead_effort: 'high', worker_effort: 'high' });
-  assert.deepEqual(codex, { lead_model: 'gpt-6.2-sol', model: 'gpt-6.2-sol', strong_model: 'gpt-6.3-astra', lead_effort: 'high', worker_effort: 'high' });
+  assert.deepEqual(claude, { lead_model: 'opus', model: 'opus', strong_model: 'fable', strong_lead_model: 'fable', lead_effort: 'high', worker_effort: 'high' });
+  assert.deepEqual(codex, { lead_model: 'gpt-6.2-sol', model: 'gpt-6.2-sol', strong_model: 'gpt-6.3-astra', strong_lead_model: 'gpt-6.3-astra', lead_effort: 'high', worker_effort: 'high' });
   assert.equal(custom.lead_effort, 'low'); assert.equal(custom.worker_effort, 'xhigh');
   assert.deepEqual(claudeLead.slice(-4), ['--model', 'opus', '--effort', 'high']);
   assert.deepEqual(codexWorker.slice(-5), ['--model', 'gpt-6.2-sol', '-c', 'model_reasoning_effort="xhigh"', '-']);

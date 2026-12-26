@@ -38,6 +38,9 @@ final class ProverController
     private const STRONG_LANE = 2;
     private const STRONG_SHARE = 5;
     private const STRONG_OF = 10;
+    // An adaptive lead (client 1.27.1) gives one plan to the stronger model after this many plans in a row without
+    // substantial progress on any route.
+    private const STALLED_PLANS = 2;
     private const MAX_LANES = 8;
     private const TASK_MAX = 12000;
     private const TASK_CUT = "\n\n[The rest of this task was cut: a lane's task has at most 12000 characters.]";
@@ -260,8 +263,10 @@ final class ProverController
         $workerModel = Provenance::agentModel($r);
         $leadModel = $r->str('lead_model') !== '' ? Provenance::model($r->str('lead_model')) : $workerModel;
         $strongModel = $r->str('strong_model') !== '' ? Provenance::model($r->str('strong_model')) : null;
+        // Its own field: a client that does not know this rule would run the lead on its usual model whatever the answer says.
+        $strongLead = $r->str('strong_lead_model') !== '' ? Provenance::model($r->str('strong_lead_model')) : null;
         AiTaskController::seen(Auth::id(), $r->str('client_name'), $workerModel); // a search started from a terminal has no task that says its client is there
-        $round = Db::tx(function () use ($c, $engine, $workerModel, $leadModel, $strongModel, $r) {
+        $round = Db::tx(function () use ($c, $engine, $workerModel, $leadModel, $strongModel, $strongLead, $r) {
             $cid = (int)$c['id'];
             $now = Db::now();
             // One claim at a time per campaign: two clients asking at once each found no lead running and both became the lead,
@@ -294,7 +299,8 @@ final class ProverController
                 $lane = $order[0];
             }
             $escalation = $kind === 'worker' && $strongModel !== null && $strongModel !== $workerModel ? self::escalation($cid, $plan, $lane, $c['lead_mode']) : null;
-            $model = $kind === 'lead' ? $leadModel : ($escalation ? $strongModel : $workerModel);
+            if ($kind === 'lead' && $strongLead !== null && $strongLead !== $leadModel && self::leadStalled($cid, $plan)) $escalation = 'stalled';
+            $model = $kind === 'lead' ? ($escalation ? $strongLead : $leadModel) : ($escalation ? $strongModel : $workerModel);
             $id = Db::insert('prover_rounds', ['ai_user_id' => Provenance::stamp($model, null)['ai_user_id'], 'campaign_id' => $cid, 'kind' => $kind, 'lane' => $lane, 'engine' => $engine, 'ai_model' => $model, 'escalation' => $escalation,
                 'user_id' => Auth::id(), 'client_name' => mb_substr($r->str('client_name'), 0, 120) ?: null, 'status' => 'running', 'started_at' => $now]);
             if ($kind === 'lead') Db::update('prover_campaigns', ['lead_at' => $now], 'id = :id', ['id' => $cid]);
@@ -334,6 +340,33 @@ final class ProverController
         if (!empty($l['hard'])) return 'hard';
         foreach ($here as $x) if ($x['status'] === 'done' && !str_starts_with((string)$x['summary_text'], 'Stopped ')) return 'stuck';
         return null;
+    }
+
+    /**
+     * Whether the stronger model writes the next plan: the last STALLED_PLANS plans saw no substantial progress. Its own plan starts the
+     * count again. When its round failed, the usual lead writes the plan: a model that cannot answer must not keep the search without one.
+     */
+    private static function leadStalled(int $cid, array $plan): bool
+    {
+        return (int)($plan['stalled'] ?? 0) >= self::STALLED_PLANS
+            && !Db::value("SELECT 1 FROM prover_rounds WHERE campaign_id = ? AND kind = 'lead' AND escalation = 'stalled' AND status = 'failed' AND id > ?", [$cid, (int)($plan['round'] ?? 0)]);
+    }
+
+    /**
+     * How many plans in a row, up to the one this lead gives, saw no substantial progress. The signal is the lead's own grade of the
+     * routes it gives in this answer, not the number of facts: a stalled search can still prove many small ones. A route it leaves out did
+     * not change, so an old grade on the board does not count. A plan that follows no worker's round says nothing (a member's instruction
+     * makes a lead due at once), and a continuous lead that revises its plan counts once for its session.
+     */
+    private static function stalledPlans(array $x, array $was, mixed $routes): int
+    {
+        foreach (is_array($routes) ? $routes : [] as $route) if (is_array($route) && ($route['progress'] ?? null) === 'substantial') return 0;
+        if (($x['escalation'] ?? null) === 'stalled' || !$was) return 0;
+        $n = (int)($was['stalled'] ?? 0);
+        if ((int)($was['round'] ?? 0) === (int)$x['id']) return $n;
+        $worked = Db::value("SELECT 1 FROM prover_rounds WHERE campaign_id = ? AND kind = 'worker' AND status = 'done' AND (id > ? OR finished_at >= ?) AND COALESCE(summary_text, '') NOT LIKE 'Stopped %'",
+            [$x['campaign_id'], (int)($was['round'] ?? 0), (string)($was['at'] ?? '9999-12-31 00:00:00')]);
+        return $worked ? $n + 1 : $n;
     }
 
     public static function finish(Request $r): never
@@ -406,8 +439,9 @@ final class ProverController
         $c = Db::one('SELECT * FROM prover_campaigns WHERE id = ?' . (Db::isSqlite() ? '' : ' FOR UPDATE'), [$x['campaign_id']]);
         $sid = $c['strategy_id'] ? (int)$c['strategy_id'] : null;
         // A route is never forgotten because an answer left it out, and none is dead without a fact that says so.
-        [$routes, $parked] = self::routes($x, self::guidance($c), $r->input('routes'), count($lanes), mb_substr(trim($r->str('worker_model')), 0, 120) ?: null);
-        $g = ['summary' => $text('summary', 2000), 'elaboration' => $text('elaboration', 20000), 'guidance' => $text('guidance', 20000), 'lanes' => $lanes, 'routes' => $routes, 'model' => $x['ai_model'], 'at' => Db::now()];
+        $was = self::guidance($c);
+        [$routes, $parked] = self::routes($x, $was, $r->input('routes'), count($lanes), mb_substr(trim($r->str('worker_model')), 0, 120) ?: null);
+        $g = ['stalled' => self::stalledPlans($x, $was, $r->input('routes')), 'summary' => $text('summary', 2000), 'elaboration' => $text('elaboration', 20000), 'guidance' => $text('guidance', 20000), 'lanes' => $lanes, 'routes' => $routes, 'model' => $x['ai_model'], 'at' => Db::now()];
         if ($c['question_id']) {
             // A route that develops a team strategy names it: only a live strategy of the question, never the prover's own.
             $team = array_column(self::teamStrategies($c), 'title', 'id');
