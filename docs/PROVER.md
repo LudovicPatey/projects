@@ -286,6 +286,7 @@ For each search:
   `default_tools_approval_mode="approve"`. Without it, on 8 December 2026, nine ChatGPT rounds ended in 30 seconds each, every call
   refused; a round whose every tool call fails is now recorded as failed, with the reason. A Codex round's summary is its last
   agent message.
+- A limit of ChatGPT ends at the reset time its account gives (`limit_until`); an hour later when that cannot be read.
 - Limits: the run's own running time, the session and weekly stops, working hours and the AI's own limit messages. The daily caps of
   background work (tasks, computing minutes, tokens) and the longest task do not apply to a proof search. A limit of one Claude model
   ("You've hit your Fable limit · resets Dec 15 at 3am") holds that family only (`Ledger.model_holds`, `check_model_hold`): a run on it

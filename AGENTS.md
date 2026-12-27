@@ -21,6 +21,11 @@ A new or changed feature is not finished until all of the following are part of 
    - sizes: anything that grows with the project (facts, notes, contexts, logs, request and response bodies, columns, prompts, argv, memory), with a cap and a clear message when it is reached;
    - restarts: what happens when the client, the app or the server stops in the middle.
    Each risk found is fixed with a test that exercises it (several processes, a failing server, an oversized input).
+10. **Latest AI models.** At every update of the client or the platform, whatever the feature, check that both have the latest models of Claude and of ChatGPT:
+   - Claude: compare Anthropic's current model list with `CLAUDE_VERSIONS` in `client/oq.py`; add a new version first in its family, and the first Claude Code that knows it to `CLAUDE_CODE_SINCE`.
+   - ChatGPT: the client reads the list from the installed Codex, and an older Codex hides newer models. Read the list with the newest Codex, and check that `codex_newest` picks the newest version of each family and that a new family is offered.
+   - Both: run one short request on each new model through the client. Check that no default is a fixed version, and that the platform, the help center, the front page and the docs accept the new names and name no outdated version as the latest.
+   - Say in the summary of the update which latest models were found, and what was added.
 
 Tests catch a missing article, tour step or front-page decision, but not a stale explanation, so reread the affected text, including the front page.
 
