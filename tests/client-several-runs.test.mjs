@@ -303,14 +303,14 @@ print(json.dumps(seen))`);
 
 test('the daily caps of time and tokens hold for all agents together', () => {
   // Work is counted when a task ends: eight agents that checked the cap at the same moment used eight times what one could.
-  const agents = (minutes, tokens) => python(`${WORK}
-def started(minutes, tokens, agents=8):
+  const agents = (minutes, tokens, expected) => python(`${WORK}
+def started(minutes, tokens, expected, agents=8):
     oq.guard = lambda p: (True, None, None, {**oq.DEFAULT_LIMITS, "minutes_per_day": minutes, "tokens_per_day": tokens, "kinds": list(oq.KINDS)})
-    left[:] = range(1, 13); gate = threading.Event(); oq.process = lambda *a: (gate.wait(8), {"summary": "ok"})[1]
-    oq.save_limits({"agents": agents}); s = oq.Service(); s.start("claude"); until(lambda: len(oq.NOW) == agents, 0.7)
+    left[:] = range(1, 13); gate = threading.Event(); oq.process = lambda *a: (gate.wait(30), {"summary": "ok"})[1]
+    oq.save_limits({"agents": agents}); s = oq.Service(); s.start("claude"); until(lambda: len(oq.NOW) >= expected, 15); time.sleep(0.7)  # a busy computer starts them slowly; then none more may start
     n = len(oq.NOW); s.stop(); gate.set(); s.join(5); return n
-print(json.dumps(started(${minutes}, ${tokens})))`);
-  assert.deepEqual([agents(30, 0), agents(120, 0), agents(0, 300000), agents(0, 0)], [1, 4, 3, 8]);
+print(json.dumps(started(${minutes}, ${tokens}, ${expected})))`);
+  assert.deepEqual([agents(30, 0, 1), agents(120, 0, 4), agents(0, 300000, 3), agents(0, 0, 8)], [1, 4, 3, 8]);
   const v = python(`
 day = lambda **k: {"tasks": 0, "seconds": 0, "tokens": 0, **k}
 oq.NOW[1] = {"started": time.time()}

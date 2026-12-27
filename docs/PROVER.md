@@ -264,6 +264,13 @@ For each search:
   count, nor does a round that was stopped or failed, and a continuous lead counts once for its session. If the stronger model is at its
   limit, or its round failed, the usual lead writes the plan. A model chosen for the lead, Opus or Sol included, writes every plan: the client then sends no
   `strong_lead_model` (`ProverController::leadStalled`, `stalledPlans`).
+- **Adviser of a stalled search** (client 1.27.4). A client that sends `adviser: true` with its claim also gets such a round when it has no
+  stronger lead: the usual lead writes the plan, and the round's `escalation` is `advised`. In both cases (`stalled`, `advised`), the client first
+  asks an adviser (`ask_adviser`): the AI that checks the proofs, at its strongest model, or a fresh session of the agents' own AI when it is the only one or the
+  other is held. It reads the problem, the closest facts, the routes with what stopped them and the dead ends, never the lead's plans, so that it is not
+  drawn to the same ideas. The lead gets its diagnosis and proposals as an opinion, and says in `elaboration` which it takes up. The advice is sent with the
+  plan (`advice`), kept in `guidance` and written in the question's strategy under the adviser's model. The advisers have twenty minutes together, so that the lead keeps its own time within the 90 minutes of its round. Without advice the round goes on; a lead round stopped after it
+  reuses it. An independent critic of every plan was not added: one published test, on tool use and not mathematics, found that reviewing a strong planner's plans can make them worse.
 - **Context first** (client 1.27.1). Every prompt of the client begins by saying that the work is research in pure mathematics (`SAFETY`).
   Claude Code's safety check flags some mathematics and then moves the session to an earlier model; Anthropic advises stating the
   context at the start. This makes a wrong flag less likely and does not rule it out: a move is still reported and recorded as above.

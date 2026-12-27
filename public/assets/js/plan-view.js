@@ -84,7 +84,8 @@ export const PlanView = {
     <template v-else>
       <section v-if="g.summary || g.elaboration"><h3>Where it stands</h3>
         <p v-if="g.summary"><plan-text :text="g.summary" :facts="facts"/></p>
-        <details v-if="g.elaboration" class="pv-more"><summary>In detail</summary><p><plan-text :text="g.elaboration" :facts="facts"/></p></details></section>
+        <details v-if="g.elaboration" class="pv-more"><summary>In detail</summary><p><plan-text :text="g.elaboration" :facts="facts"/></p></details>
+        <details v-if="g.advice" class="pv-more"><summary>Independent advice, from {{ g.advice.model }}</summary><p class="muted small">Asked because the last plans saw no substantial progress. It is an opinion, not a checked result: the lead decides what to take up, and says so in its plan.</p><p><plan-text :text="g.advice.text" :facts="facts"/></p></details></section>
       <section v-if="g.routes?.length"><h3>Routes <span class="count">{{ g.routes.length }}</span></h3>
         <stack-bar :counts="m.counts" :segments="segments" label="Routes"/>
         <div v-if="m.routes.length" class="pv-list"><plan-route v-for="r in m.routes" :key="r.id" :r="r" :facts="facts" :strategies="strategies"/></div>

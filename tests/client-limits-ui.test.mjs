@@ -215,9 +215,10 @@ test('the models of the main agent and the sub-agents are lists that offer every
   const opus = form({ lead_model: 'opus' }); // the usual model, chosen for every plan (asked on 26 December 2026)
   assert.match(opus, /<select data-pm=lead_model class="mod".*?value="opus" selected/); assert.match(opus, /Changed · default: Adaptive/); assert.match(opus, /<b>Main agent:<\/b> the model you chose writes every plan/);
   assert.match(html, /Changed · default: Adaptive/, 'a choice that is not the default is marked, with the default beside it'); assert.match(html, /data-a=defaults-proof/);
+  for (const x of [form({}), form({ lead_model: 'opus' }), form({}, {}, null)]) assert.match(x, /When a search stalls<\/b>[^<]*an adviser[^<]*The main agent stays in charge/, 'the adviser is explained whatever the models');
   assert.doesNotMatch(form({}), /Changed · default|defaults-proof/, 'nothing changed: no mark, no reset');
   assert.match(form({}, {}, null), /data-pm=model [^>]*><option value="" selected>Default · Opus 5.5</, 'one model only: nothing adaptive to explain');
-  assert.doesNotMatch(form({}, {}, null), /daptive/);
+  assert.doesNotMatch(form({}, {}, null), /Adaptive/);
   assert.match(form({ model: 'opus' }), /<select data-pm=model .*?value="opus" selected>/);
   const other = form({ lead_model: 'my-model' }, { claudelead_model: 1 });
   assert.match(other, /value="__other" selected/); assert.match(other, /data-proof-setting=lead_model value="my-model"[^>]*required/);

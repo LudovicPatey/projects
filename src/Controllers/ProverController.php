@@ -265,8 +265,9 @@ final class ProverController
         $strongModel = $r->str('strong_model') !== '' ? Provenance::model($r->str('strong_model')) : null;
         // Its own field: a client that does not know this rule would run the lead on its usual model whatever the answer says.
         $strongLead = $r->str('strong_lead_model') !== '' ? Provenance::model($r->str('strong_lead_model')) : null;
+        $adviser = $r->input('adviser') === true; // the client asks an adviser before the plan of a stalled search
         AiTaskController::seen(Auth::id(), $r->str('client_name'), $workerModel); // a search started from a terminal has no task that says its client is there
-        $round = Db::tx(function () use ($c, $engine, $workerModel, $leadModel, $strongModel, $strongLead, $r) {
+        $round = Db::tx(function () use ($c, $engine, $workerModel, $leadModel, $strongModel, $strongLead, $adviser, $r) {
             $cid = (int)$c['id'];
             $now = Db::now();
             // One claim at a time per campaign: two clients asking at once each found no lead running and both became the lead,
@@ -299,8 +300,10 @@ final class ProverController
                 $lane = $order[0];
             }
             $escalation = $kind === 'worker' && $strongModel !== null && $strongModel !== $workerModel ? self::escalation($cid, $plan, $lane, $c['lead_mode']) : null;
-            if ($kind === 'lead' && $strongLead !== null && $strongLead !== $leadModel && self::leadStalled($cid, $plan)) $escalation = 'stalled';
-            $model = $kind === 'lead' ? ($escalation ? $strongLead : $leadModel) : ($escalation ? $strongModel : $workerModel);
+            // "stalled": the stronger model writes the plan. "advised": there is none, and the usual lead writes it with an adviser's advice.
+            $stronger = $strongLead !== null && $strongLead !== $leadModel;
+            if ($kind === 'lead' && ($stronger || $adviser) && self::leadStalled($cid, $plan)) $escalation = $stronger ? 'stalled' : 'advised';
+            $model = $kind === 'lead' ? ($escalation === 'stalled' ? $strongLead : $leadModel) : ($escalation ? $strongModel : $workerModel);
             $id = Db::insert('prover_rounds', ['ai_user_id' => Provenance::stamp($model, null)['ai_user_id'], 'campaign_id' => $cid, 'kind' => $kind, 'lane' => $lane, 'engine' => $engine, 'ai_model' => $model, 'escalation' => $escalation,
                 'user_id' => Auth::id(), 'client_name' => mb_substr($r->str('client_name'), 0, 120) ?: null, 'status' => 'running', 'started_at' => $now]);
             if ($kind === 'lead') Db::update('prover_campaigns', ['lead_at' => $now], 'id = :id', ['id' => $cid]);
@@ -343,13 +346,13 @@ final class ProverController
     }
 
     /**
-     * Whether the stronger model writes the next plan: the last STALLED_PLANS plans saw no substantial progress. Its own plan starts the
-     * count again. When its round failed, the usual lead writes the plan: a model that cannot answer must not keep the search without one.
+     * Whether the next plan is a stalled search's: the last STALLED_PLANS plans saw no substantial progress. The stronger model writes it,
+     * or the usual one with an adviser. That plan starts the count again. When its round failed, the usual lead writes the plan: a model that cannot answer must not keep the search without one.
      */
     private static function leadStalled(int $cid, array $plan): bool
     {
         return (int)($plan['stalled'] ?? 0) >= self::STALLED_PLANS
-            && !Db::value("SELECT 1 FROM prover_rounds WHERE campaign_id = ? AND kind = 'lead' AND escalation = 'stalled' AND status = 'failed' AND id > ?", [$cid, (int)($plan['round'] ?? 0)]);
+            && !Db::value("SELECT 1 FROM prover_rounds WHERE campaign_id = ? AND kind = 'lead' AND escalation IN ('stalled', 'advised') AND status = 'failed' AND id > ?", [$cid, (int)($plan['round'] ?? 0)]);
     }
 
     /**
@@ -361,7 +364,7 @@ final class ProverController
     private static function stalledPlans(array $x, array $was, mixed $routes): int
     {
         foreach (is_array($routes) ? $routes : [] as $route) if (is_array($route) && ($route['progress'] ?? null) === 'substantial') return 0;
-        if (($x['escalation'] ?? null) === 'stalled' || !$was) return 0;
+        if (in_array($x['escalation'] ?? null, ['stalled', 'advised'], true) || !$was) return 0;
         $n = (int)($was['stalled'] ?? 0);
         if ((int)($was['round'] ?? 0) === (int)$x['id']) return $n;
         $worked = Db::value("SELECT 1 FROM prover_rounds WHERE campaign_id = ? AND kind = 'worker' AND status = 'done' AND (id > ? OR finished_at >= ?) AND COALESCE(summary_text, '') NOT LIKE 'Stopped %'",
@@ -442,6 +445,7 @@ final class ProverController
         $was = self::guidance($c);
         [$routes, $parked] = self::routes($x, $was, $r->input('routes'), count($lanes), mb_substr(trim($r->str('worker_model')), 0, 120) ?: null);
         $g = ['stalled' => self::stalledPlans($x, $was, $r->input('routes')), 'summary' => $text('summary', 2000), 'elaboration' => $text('elaboration', 20000), 'guidance' => $text('guidance', 20000), 'lanes' => $lanes, 'routes' => $routes, 'model' => $x['ai_model'], 'at' => Db::now()];
+        if ($advice = self::advice($r->input('advice'))) $g['advice'] = $advice;
         if ($c['question_id']) {
             // A route that develops a team strategy names it: only a live strategy of the question, never the prover's own.
             $team = array_column(self::teamStrategies($c), 'title', 'id');
@@ -462,7 +466,8 @@ final class ProverController
             $cpIn = $r->input('checkpoint');
             $audit = is_array($cpIn) && ($cpIn['write'] ?? false) === true && trim((string)($cpIn['verdict'] ?? '')) !== ''
                 ? "\n\n**Audit of " . gmdate('Y-m-d H:i') . ' UTC**' . "\n\n" . mb_substr(trim((string)$cpIn['verdict']), 0, 4000) : '';
-            $html = Sanitizer::clean(Sanitizer::textToHtml("**State of the search**\n\n{$g['summary']}{$audit}\n\n{$g['elaboration']}{$board}\n\n**Guidance**\n\n{$g['guidance']}\n\n**Lanes**\n\n"
+            $advised = $advice ? "\n\n**Independent advice, from {$advice['model']}**\n\nAsked because the last plans saw no substantial progress. It is not a checked result.\n\n{$advice['text']}" : '';
+            $html = Sanitizer::clean(Sanitizer::textToHtml("**State of the search**\n\n{$g['summary']}{$audit}\n\n{$g['elaboration']}{$board}{$advised}\n\n**Guidance**\n\n{$g['guidance']}\n\n**Lanes**\n\n"
                 . implode("\n", array_map(fn($l) => "- **{$l['title']}**: {$l['task']}", $lanes)), (int)$c['project_id']))['html'];
             $stamp = Provenance::stamp($model, $r->input('generation_seconds'));
             Db::tx(function () use (&$sid, $c, $html, $model, $stamp, $follows) {
@@ -502,6 +507,18 @@ final class ProverController
         return [$checkpoint, $applied, $stop];
         });
         Response::json(['ok' => true, 'strategy_id' => $sid, 'paused' => $stop, 'checkpoint_id' => $checkpoint, 'instructions_applied' => $applied, 'routes_parked' => $parked]);
+    }
+
+    /**
+     * What an adviser proposed before the plan of a stalled search, kept with that plan under the adviser's own model: the lead's name is on
+     * the rest. One that is malformed is left out, since the plan it came with is worth more. @return array{model: string, text: string}|null
+     */
+    private static function advice(mixed $raw): ?array
+    {
+        if (!is_array($raw) || !is_string($raw['text'] ?? null) || !is_string($raw['model'] ?? null)) return null;
+        $text = mb_substr(trim($raw['text']), 0, 12000);
+        $model = trim($raw['model']);
+        return $text !== '' && strlen($model) <= 120 && preg_match('/^[\w.:\/\[\]-]+( or [\w.:\/\[\]-]+)*$/D', $model) === 1 ? ['model' => $model, 'text' => $text] : null;
     }
 
     /**

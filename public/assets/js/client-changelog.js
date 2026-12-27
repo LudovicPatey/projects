@@ -2,6 +2,10 @@
 // improvements, `fixed` lists bugs, each in one sentence a member understands. A version is released only with its entry here
 // (tests/client-changelog.test.mjs compares the first one with VERSION in client/oq.py).
 export const CLIENT_VERSIONS = [
+  { version: '1.27.4', date: '2026-12-27', title: 'An independent opinion when a search stalls', new: [
+    'After two plans in a row without substantial progress, a proof search now asks an adviser before its next plan. The adviser reads the problem and the routes tried, but not the main agent’s plans, and proposes other approaches. It is the AI that checks the proofs, or a fresh session of the same AI if you have only one.',
+    'The main agent stays in charge: it says which proposals it takes up, and why not the others. The advice is kept with the plan, in the strategy of the question, under the name of the model that gave it.',
+  ], fixed: ['With Claude, a stalled search got no fresh plan in version 1.27.3, because Opus 5.6 is both the usual and the strongest model.'] },
   { version: '1.27.3', date: '2026-12-27', title: 'Models chosen by their strength in mathematics', new: [
     'The adaptive main agent and sub-agents of a proof search now choose among the models your account offers, from their measured strength on research mathematics and their cost. With ChatGPT, that is still Sol, then Astra for the hard tasks. With Claude, it is Opus 5.6 for everything: on the same problems it did better than Fable 5.2, at a fraction of the cost.',
     'If Claude’s safety check moves a round from Opus 5.6 to an earlier version, Fable takes the hard rounds for six hours. The search says so.',

@@ -1,7 +1,7 @@
 {
  "min_version": "1.0.0",
- "client_version": "1.27.1",
- "fingerprint": "f7ba33feef946699759f2c0a74700b084c8604006a5b2e442c5d4e6a5f9d96e2",
+ "client_version": "1.27.4",
+ "fingerprint": "a841313511201324bd631b1a1aeedda79d360884dd1f0d326233bf686c989955",
  "routes": [
   "GET /api/ai/procedures AiTaskController::procedures",
   "GET /api/audit/traces AuditController::traces",
@@ -622,6 +622,7 @@
   "ProverController::addCited": "01bf60fac1b2fbaa318c769bfe5e42f63bd2498d21ee417362bc64876985ceef",
   "ProverController::addFact": "f2bfbe3dee40177c2ffe43fbe3f168d7471c57186f241ecae42d64ca43c247b6",
   "ProverController::addNote": "21459754e160a1a9bf7530e7e0b0f37b2f82940a592d2e3fb643791f594d37ae",
+  "ProverController::advice": "39adc4b2eea592d107c796097c30f8aaf5fe0b70b743cfcd8bd462d308fff0af",
   "ProverController::applyInstructions": "d2d03f70fe355aa3dbf17ac39916841db1fb8b428656638b7fe0dfdd67725cce",
   "ProverController::assertUsable": "a641dcfbfd60a388ded083c2cfab6ff1f42e5e27c01a47e5622164fba51b0d5e",
   "ProverController::campaign": "6a895adcbe2cabfc4158893958e81b896b1b6ba055b524039d8e829dc721a23e",
@@ -629,7 +630,7 @@
   "ProverController::chatRun": "5c6bfce52f931befd5c0f981309a3d5cbd0fd9e20105632f4fe08ff6e4b5b4a2",
   "ProverController::chatState": "e54288e39943c13e9a5f27783fe9844bf1c195303211a32ca0bce325a9ca5763",
   "ProverController::checkpoint": "196c86794fe74a2a1ca44ba2ae18d0457c1c3464f05ef102f76ae438acc37921",
-  "ProverController::claim": "0818a14ff972a3aa85508f98e9aae7cb99942b1f35e2b156832aa70dca9b4174",
+  "ProverController::claim": "20677eb82c1fd75b43d3834ef9767cbd466afcfa7cb5976178adafb6338514a2",
   "ProverController::consulted": "7b38e38b94bc87b19b90aac04823e23dd905565ad2c616cd095c05330c4973e3",
   "ProverController::consultedList": "1a3e1bea88d2d4de1d84874dfb1a575a4ffcfa3ca59af4fbd4a897c8b6edaa6f",
   "ProverController::escalation": "1ea71bb74d5e2798ea261c7bf07c458d3266a0e84cbcc72e4bde0c4ded6a04f0",
@@ -638,8 +639,8 @@
   "ProverController::instructions": "fdf95edc6147e7fb6a27e7aa56def07dff54ace1b17438f84acb4ad98facbe44",
   "ProverController::ints": "c95cedb8f2c6cce2480c4cddcfd15cf49165dc0e7871f35e4b47949d398c57b5",
   "ProverController::laneDone": "1b3a6981619a087982b6d8810141421bab4ac2071e8320d35ad517c3176a85cd",
-  "ProverController::lead": "ca8fc991350872109d2be2a29427b0a4f1307fb6e208d0d03d4bbddfed951e76",
-  "ProverController::leadStalled": "389838eea0c2e924523d88b93c89887909eb288beb3385b7220ff00729366807",
+  "ProverController::lead": "6eb02f5ea3652d41cc5750ccbf9265e28073b3d1dca92f50ba6e75de13ec930e",
+  "ProverController::leadStalled": "3dc6095390e6a3eb997b7534c41b703a958cad54f4394abb8f9e76fb766279b3",
   "ProverController::list": "18cf6aee0b859f4bd5ac095b55ff00a03b4555ffc9ca64cf3157b4ffe7ff0b26",
   "ProverController::namedFacts": "dd3f9f4a69021b74c53956599d6d8aa8ad137fcb271ecaf5fa78c3a11e70f953",
   "ProverController::note": "a5a29d9151e39aa3b9ae4d74ff4e5dc09e7c649510b73775ba72068e2bde7aa0",
@@ -656,7 +657,7 @@
   "ProverController::routes": "1a4418004370ed6a17fbd353a5b696af5b98c11e5591c3a86eb43c0e384a1d10",
   "ProverController::show": "3a3908a7080c27543c6713c41bcea9b5cd9214f5e8b77e39107555e6000063e3",
   "ProverController::since": "546a91677a882205238a0a3d5f75078b27b1a2f7307df3bab7aeacc51134490c",
-  "ProverController::stalledPlans": "c6d545e713317176eb1f0fb62a3ebc6cc269eef04ed3e74fd8267b3da87c22b0",
+  "ProverController::stalledPlans": "bd333c248c7fa5883cbb905ac4499a8bcf3e4654479b144b05666a570de7edf9",
   "ProverController::start": "1ab9d596d1bace036d8e8c9daf84b13671362bcd34c7d9e9303f7997fdb83231",
   "ProverController::stats": "830971a963cefacd8cb62eb5227ac10e621086e2a6207bd85fb1632965075564",
   "ProverController::strategyPlans": "4705d83d1ddc53449aa59cdb1700f81f8a61ef88d0c9d3bb50f57e10d8b6e88e",
@@ -3689,6 +3690,30 @@
     "+ProverController::STALLED_PLANS",
     "+ProverController::leadStalled",
     "+ProverController::stalledPlans"
+   ]
+  },
+  {
+   "date": "2026-12-27",
+   "decision": "compatible",
+   "client_version": "1.27.4",
+   "min_version": "1.0.0",
+   "note": "A client that does not send adviser gets the same rounds as before, and advice is an optional field of the lead's answer.",
+   "changed": [
+    "ProverController::claim",
+    "ProverController::lead",
+    "ProverController::leadStalled",
+    "ProverController::stalledPlans",
+    "+ProverController::advice"
+   ]
+  },
+  {
+   "date": "2026-12-27",
+   "decision": "compatible",
+   "client_version": "1.27.4",
+   "min_version": "1.0.0",
+   "note": "The optional advice of a lead's answer accepts the same model names as a round's record; older clients send none.",
+   "changed": [
+    "ProverController::advice"
    ]
   }
  ]

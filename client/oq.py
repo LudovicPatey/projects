@@ -58,7 +58,7 @@ import webbrowser
 import zipfile
 import zlib
 
-VERSION = "1.27.3"
+VERSION = "1.27.4"
 # The oldest desktop app this engine runs in. Raise it, with the app's version, only when the app itself must change (main.js,
 # engine.js, or a module the packaged build lacks): its users then get the full installer instead of an engine update.
 MIN_SHELL_VERSION = "1.26.0"
@@ -1303,13 +1303,78 @@ def workers_brief(opts):
 
 def claim_round(api, campaign_id, opts, offer_lead):
     strong, strong_lead = strong_model_now(opts), strong_model_now(opts, lead=True)
+    if getattr(opts, "advice", None) is None:
+        opts.advice = {}  # shared with the options of each round, like "moved": a lead round stopped after the advice does not pay for it twice
     return api.post(f"/api/prover/campaigns/{campaign_id}/rounds", {"engine": opts.provider, "ai_model": opts.model_used, "client_name": f"{platform.node() or 'computer'} (prover)",
                                                                     "offer_lead": offer_lead, "lead_model": opts.lead_model_used, **({"strong_model": strong} if strong else {}),
-                                                                    **({"strong_lead_model": strong_lead} if strong_lead else {})})
+                                                                    **({"strong_lead_model": strong_lead} if strong_lead else {}), "adviser": True})
 
 
 ESCALATED = {"hard": "the lead marked this lane as the main obstacle", "stuck": "an earlier round left this lane unfinished",
              "stalled": "the last two plans saw no substantial progress"}
+
+
+def ask_adviser(campaign, box, opts):
+    """What another mind proposes for a stalled search, {"model", "text"}, or None (asked on 27 December 2026). The AI that checks the
+    proofs gives it, the other company's when it is signed in, else a fresh session of the agents' own. It reads the problem and the
+    routes, never the lead's plan, which would lead it to the same ideas. The lead stays in charge, and the search goes on without
+    advice when none comes: only a limit of the agents' own AI ends the round, as it would a moment later."""
+    say_step = getattr(opts, "on_step", None) or (lambda text: say(f"{time.strftime('%H:%M:%S')}  {text}"))
+    kept = getattr(opts, "advice", None)
+    kept = {} if kept is None else kept
+    key = f"{campaign['id']}:{(campaign.get('guidance') or {}).get('round')}"
+    if kept.get("key") == key:
+        return kept["given"]
+    own, other = opts.provider, getattr(opts, "verifier", None) or opts.provider
+    routes = [{k: r.get(k) for k in ("name", "status", "mechanism", "frontier", "obstruction", "evidence")} for r in (campaign.get("guidance") or {}).get("routes") or []]
+    data = {"problem": prover_problem({**campaign, "guidance": None}, box, None), "routes_tried": routes, "closest_facts": [box.brief(f) for f in box.closest(60)],
+            "notes": [{k: n.get(k) for k in ("kind", "claim", "evidence")} for n in box.notes if n.get("kind") in ("dead_end", "obstacle", "counterexample")][-60:]}
+    end = time.time() + ADVISER_SECONDS
+    for provider in dict.fromkeys((other, own)):
+        left = end - time.time()
+        if left < 300:
+            break  # the first one used the time: the lead needs the rest of its round
+        held = verifier_block(provider, own) if provider != own else None
+        if held:
+            say_step(f"{TOOL_NAMES.get(provider, provider)} cannot advise now ({held[0].rstrip('.')}).")
+            continue
+        try:
+            with ai_folder("oq-advise-") as tmp:
+                folder = pathlib.Path(os.path.realpath(tmp))
+                (folder / "advise.json").write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+                answer, used, _ = run_ai(provider, f"{SAFETY}\n\n{PROVER_ADVISER}\n\nRead advise.json in the current folder to begin.", PROVER_SCHEMAS["advice"], folder,
+                                         prover_default_model(provider, True), True, left, **ai_options(PROVER_EFFORT, getattr(opts, "procs", None)))
+        except LimitReached as e:
+            if provider == own:
+                raise
+            hold_limit(e, provider)
+            say_step(f"{TOOL_NAMES.get(provider, provider)} cannot advise now ({str(e).rstrip('.')}).")
+            continue
+        except (RuntimeError, OSError, ValueError, subprocess.SubprocessError) as e:
+            say_step(f"No advice from {TOOL_NAMES.get(provider, provider)} ({str(e)[:200]}).")
+            continue
+        text = advice_text(answer)
+        if not text:
+            continue
+        given = {"model": str((getattr(LAST_RUN, "models", None) if provider == "claude" else None) or used or provider), "text": text}
+        kept.update(key=key, given=given)
+        n = len(answer.get("proposals") or [])
+        say_step(f"The search stalls: {given['model']} gave the lead an independent opinion, with {n} proposal{'' if n == 1 else 's'}.")
+        return given
+    return None
+
+
+def advice_text(answer):
+    """The advice as the lead and the members read it."""
+    s = lambda v: str(v or "").strip()
+    out = [s(answer.get("diagnosis"))]
+    for i, p in enumerate((answer.get("proposals") or [])[:4], 1):
+        if s(p.get("idea")):
+            out.append(f"{i}. {s(p.get('idea'))}\n\nWhy it differs: {s(p.get('difference'))}\n\nFirst step: {s(p.get('first_step'))}\n\nWhat would refute it: {s(p.get('refuted_by'))}")
+    return "\n\n".join(x for x in [*out, s(answer.get("doubts")) and "To check again: " + s(answer.get("doubts"))] if x)[:12000]
+
+
+ADVISER_SECONDS = 1200  # both AIs together: a lead round has 90 minutes on the platform, and the lead's own part takes 45 or 60
 
 
 def round_opts(opts, round_):
@@ -1322,7 +1387,9 @@ def round_opts(opts, round_):
 
 
 def round_said(round_):
-    """What a step of the run adds about a round taken by the stronger model."""
+    """What a step of the run adds about a round taken by the stronger model, or helped by an adviser."""
+    if round_.get("escalation") == "advised":
+        return f" (with an independent opinion first: {ESCALATED['stalled']})"
     return f" ({round_['ai_model']}, the stronger model: {ESCALATED.get(round_['escalation'], 'a hard lane')})" if round_.get("escalation") else ""
 
 
@@ -5080,13 +5147,34 @@ usable facts, or when nothing credible is left; people then decide. Use web sear
 {rules}"""
 
 # Added to the prompt of a lead round that the platform gives to the stronger model because the search stalls ("escalation": "stalled").
-PROVER_STALLED = """This search has stalled: in the last two plans, the lead found substantial progress on no route. You are a stronger model than
-the usual lead, called to write this plan; the usual lead goes on from it. Do not only revise the previous plan:
+PROVER_STALLED = """This search has stalled: in the last two plans, the lead found substantial progress on no route. Do not only revise the previous plan:
 - read the problem again as if no plan existed, and check the claims the previous plans rest on against the facts themselves;
 - say what the routes that stopped have in common, and whether the previous plans framed the problem badly: a goal split in the wrong
   place, a statement that is false or too strong, a side (proof or refutation) that nobody tried seriously, a closed route worth reopening;
 - give at least one lane to an idea of a really different kind, and drop the lanes that only repeat what failed;
 - write "elaboration" and "guidance" so that a lead who did not see your reasoning can follow them for several plans."""
+
+# Added when an adviser answered (ask_adviser).
+PROVER_ADVISED = """Another mathematician, who read the problem and the routes tried but not the plans, gave the advice below. You stay in charge: it is
+an opinion, not a fact, and it can be wrong. Judge each proposal on its mathematics, not on whether it fits the previous plans. Say in
+"elaboration" for each one whether you take it up, and why not otherwise; give a lane to the most promising one that no route has tried,
+beginning with its first step; and have the doubts it raises checked when a live route rests on them.
+
+The advice:
+
+{advice}"""
+
+PROVER_ADVISER = """A long search for a proof has stalled, and you are asked for an independent opinion. You do not lead it and you prove nothing for
+it: you say what you would try. In advise.json: the problem with the notation, the facts of the project closest to it, the routes tried,
+with what stopped them ("routes_tried"), and the dead ends and obstacles met ("notes").
+Think about the problem by yourself first, before you read the routes. Then answer:
+- "diagnosis": what the routes that stopped have in common, and whether the problem was framed badly, such as a statement that is too strong
+  or false, a reduction that loses what matters, or a side, proof or refutation, that nobody tried seriously;
+- "proposals": two to four approaches, the best first. "idea": the approach, precisely enough to start. "difference": why what stopped the
+  other routes does not stop it. "first_step": the one statement to prove or refute first, whose outcome tells the most. "refuted_by": what
+  would show that the approach fails. No variant of a route already tried, unless you say how it gets past its obstacle;
+- "doubts": the claims of the routes, not the facts, that you find fragile and why, or an empty text.
+Mark what you did not check. Use web search for the literature when it helps. Answer within 15 minutes."""
 
 PROVER_LEAD_SESSION = """You are the lead of the project's prover, in a session of {minutes} minutes: you own the strategy and the coordination,
 and you never create facts. Workers, on the computers of the team, prove in the lanes you define, round after round. PROBLEM.md in the
@@ -5136,6 +5224,8 @@ CHECKPOINT_FIELDS = {"write": {"type": "boolean"}, "trigger": {"type": "string"}
 PROVER_SCHEMAS = {
     "verify": strict({"verdict": {"type": "string", "enum": ["correct", "wrong"]}, "report": {"type": "string"}, "repair_hints": {"type": "string"},
                       "relies_on": {"type": "array", "items": {"type": "integer"}}}),
+    "advice": strict({"diagnosis": {"type": "string"}, "doubts": {"type": "string"},
+                      "proposals": {"type": "array", "items": strict({k: {"type": "string"} for k in ("idea", "difference", "first_step", "refuted_by")})}}),
     "source": strict({"verdict": {"type": "string", "enum": ["confirmed", "secondhand", "differs", "not_found"]}, "explanation": {"type": "string"}}),
     "lead": strict({"summary": {"type": "string"}, "elaboration": {"type": "string"}, "guidance": {"type": "string"},
                     "lanes": {"type": "array", "items": strict({"title": {"type": "string"}, "task": {"type": "string"}, "hard": {"type": "boolean"}})},
@@ -5547,7 +5637,7 @@ class ProverToolbox:
 
     def tool_set_guidance(self, summary, guidance, lanes, elaboration="", stop=False, routes=None, checkpoint=None, instructions=None):
         body = {"summary": summary, "elaboration": elaboration, "guidance": guidance, "lanes": lanes, "stop": bool(stop), "instructions": instructions or [],
-                "worker_model": workers_name(self.opts)}
+                "worker_model": workers_name(self.opts), **({"advice": self.advice} if getattr(self, "advice", None) else {})}
         self.saw("cited", self.named(summary, elaboration, guidance, json.dumps(lanes, ensure_ascii=False)))
         if routes is not None:
             body["routes"] = routes
@@ -6113,10 +6203,14 @@ def prover_round(api, campaign, round_, opts):
         session = lead and round_.get("session")
         model = getattr(opts, "lead_model", opts.model) if lead else opts.model
         effort = getattr(opts, "lead_effort" if lead else "worker_effort", None)
-        stalled = f"\n\n{PROVER_STALLED}" if lead and round_.get("escalation") == "stalled" else ""
         limit = opts.lead_seconds if session else opts.round_seconds
         box = ProverToolbox(api, campaign, round_, opts, workdir, "lead" if session else "worker", time.time() + limit)
         box.question = questions_text(api, campaign)
+        stalled = lead and round_.get("escalation") in ("stalled", "advised")
+        advice = box.advice = ask_adviser(campaign, box, opts) if stalled else None
+        stalled = (f"\n\n{PROVER_STALLED}" if stalled else "") + (f"\n\n{PROVER_ADVISED.format(advice=advice['text'])}" if advice else "")
+        if session:
+            box.deadline = time.time() + limit  # the adviser's time is not taken from the lead's
         if round_["kind"] == "lead" and not session:
             # Before 15 December 2026 this lead saw only the 400 newest usable facts, and on a project of 5,111 facts it missed fact
             # 2768, which answered half of its plan. It now gets the facts closest to the problem, the newest, and every fact in
@@ -6149,7 +6243,7 @@ def prover_round(api, campaign, round_, opts):
             box.flush(force=True)
             # Up to 45 minutes of work, lost when the network failed at that moment. Sent again, the platform records it once.
             api.post_result(f"/api/prover/rounds/{round_['id']}/lead", {**answer, "instructions": [i for i in answer.get("instructions") or [] if str(i.get("response") or "").strip()],
-                                                                "worker_model": workers_name(opts), "generation_seconds": seconds, **round_model(round_)})
+                                                                "worker_model": workers_name(opts), "generation_seconds": seconds, **round_model(round_), **({"advice": advice} if advice else {})})
             return round(seconds), str(answer.get("summary") or "")[:500]
         if not lead and round_.get("lane") is not None and "recent_rounds" not in campaign:
             try:
@@ -8802,7 +8896,7 @@ const proofModels=()=>{const p=proverTool(S.danus),cfg=S.models?.prover;if(!cfg)
  const pair=cfg.defaults.strong_model?[family(cfg.defaults.model),family(cfg.defaults.strong_model)]:null,spare=!pair&&cfg.defaults.standby_model?[family(cfg.defaults.model),family(cfg.defaults.standby_model)]:null;
  const was=(on,d)=>on?`<small class=was>Changed · default: ${e(d)}</small>`:'';
  const inputs=(title,m,k)=>{const val=proofModelChanged(m)?saved[m]:'',other=!!PO[p+m];return`<div><h3>${title}</h3><label class=f>Model<select data-pm=${m} class="${val?'mod':''}" aria-label="Model for ${title}">${optsHtml([{id:'',label:pair||spare?'Default · Adaptive':'Default · '+named(cfg.defaults[m])},...list.map(o=>({id:o.id,label:o.short?o.label:short(o.label),group:o.group})),...(!val||other||list.some(o=>o.id===val)?[]:[{id:val,label:named(val)}]),{id:'__other',label:'Other model…'}],other?'__other':val)}</select>${was(proofModelChanged(m),pair||spare?'Adaptive':named(cfg.defaults[m]))}</label>${other?`<label class=f>Exact model name<input type=text aria-label="Exact model name for ${title}" data-proof-setting=${m} value="${e(val)}" placeholder="${e(cfg.defaults[m])}" maxlength=120 required></label>`:''}<label class=f>Reasoning effort<select aria-label="Reasoning effort for ${title}" class="${proofEffortChanged(k)?'mod':''}" data-proof-setting=${k}>${optsHtml(cfg.efforts.map(x=>({id:x,label:LEVELS[x]})),saved[k]||cfg.defaults[k]||'high')}</select>${was(proofEffortChanged(k),LEVELS[cfg.defaults[k]]||'')}</label></div>`};
- const n=proofDiffs();return`<div class="grid proof-models">${n?`<div class=defaults><span><b>${n} of these ${n===1?'differs':'differ'} from the defaults.</b> A search you start with your own choices proposes them again next time.</span><button class=btn data-a=defaults-proof title="Puts the default models and efforts back in this form. A search under way keeps its own; nothing starts.">Reset to defaults</button></div>`:''}${inputs('Main agent', 'lead_model','lead_effort')}${inputs('Sub-agents','model','worker_effort')}${spare?`<p class="hint proof-adaptive" aria-live=polite><b>Adaptive</b>, the default, uses ${e(spare[0])} for every plan and every round: of your Claude models, it is the strongest measured in mathematics. If Claude’s safety check moves a round to an earlier version, ${e(spare[1])} takes the hard rounds for ${MOVED_H} hours.${proofModelChanged('lead_model')||PO[p+'lead_model']||proofModelChanged('model')||PO[p+'model']?' A model you choose does all the work of its role.':''}</p>`:''}${pair?`<p class="hint proof-adaptive" aria-live=polite>${proofModelChanged('lead_model')||PO[p+'lead_model']?`<b>Main agent:</b> the model you chose writes every plan. <b>Adaptive</b>, the default, is ${e(pair[0])}, with one plan by ${e(pair[1])} when the search stalls.`:`<b>Adaptive main agent:</b> ${e(pair[0])} writes the plans. After two plans in a row without substantial progress, ${e(pair[1])}, stronger and heavier on your plan, writes the next one, then ${e(pair[0])} leads again.`}<br>${proofModelChanged('model')||PO[p+'model']?`<b>Sub-agents:</b> the model you chose does every round. <b>Adaptive</b>, the default, is ${e(pair[0])} for most rounds and ${e(pair[1])} for the hard ones.`:`<b>Adaptive sub-agents:</b> ${e(pair[0])} starts each task. ${e(pair[1])} takes the tasks the main agent marks as the main obstacle and those a round left unfinished: at most half of the rounds.`}${proofModelChanged('lead_model')&&proofModelChanged('model')?'':`<br>If ${e(pair[1])} reaches its own limit, ${e(pair[0])} does its share.`}</p>`:''}</div>`};
+ const n=proofDiffs();return`<div class="grid proof-models">${n?`<div class=defaults><span><b>${n} of these ${n===1?'differs':'differ'} from the defaults.</b> A search you start with your own choices proposes them again next time.</span><button class=btn data-a=defaults-proof title="Puts the default models and efforts back in this form. A search under way keeps its own; nothing starts.">Reset to defaults</button></div>`:''}${inputs('Main agent', 'lead_model','lead_effort')}${inputs('Sub-agents','model','worker_effort')}${spare?`<p class="hint proof-adaptive" aria-live=polite><b>Adaptive</b>, the default, uses ${e(spare[0])} for every plan and every round: of your Claude models, it is the strongest measured in mathematics. If Claude’s safety check moves a round to an earlier version, ${e(spare[1])} takes the hard rounds for ${MOVED_H} hours.${proofModelChanged('lead_model')||PO[p+'lead_model']||proofModelChanged('model')||PO[p+'model']?' A model you choose does all the work of its role.':''}</p>`:''}${pair?`<p class="hint proof-adaptive" aria-live=polite>${proofModelChanged('lead_model')||PO[p+'lead_model']?`<b>Main agent:</b> the model you chose writes every plan. <b>Adaptive</b>, the default, is ${e(pair[0])}, with one plan by ${e(pair[1])} when the search stalls.`:`<b>Adaptive main agent:</b> ${e(pair[0])} writes the plans. After two plans in a row without substantial progress, ${e(pair[1])}, stronger and heavier on your plan, writes the next one, then ${e(pair[0])} leads again.`}<br>${proofModelChanged('model')||PO[p+'model']?`<b>Sub-agents:</b> the model you chose does every round. <b>Adaptive</b>, the default, is ${e(pair[0])} for most rounds and ${e(pair[1])} for the hard ones.`:`<b>Adaptive sub-agents:</b> ${e(pair[0])} starts each task. ${e(pair[1])} takes the tasks the main agent marks as the main obstacle and those a round left unfinished: at most half of the rounds.`}${proofModelChanged('lead_model')&&proofModelChanged('model')?'':`<br>If ${e(pair[1])} reaches its own limit, ${e(pair[0])} does its share.`}</p>`:''}${`<p class="hint proof-adaptive"><b>When a search stalls</b>, after two plans in a row without substantial progress, an adviser reads the problem and the routes tried, and proposes other approaches. It is the AI that checks the proofs, or a fresh session of the same AI if you have only one. The main agent stays in charge.</p>`}</div>`};
 // What already draws on the same subscription when a run is added.
 const beforeRun=()=>{const a=activeRuns(),n=a.reduce((x,r)=>x+(r.workers||1),0),w=S.running?S.limits.agents||1:0;return a.length||w?`<div class=note><b>Already at work on this computer:</b> ${[a.length?`${plural(a.length,'proof search','proof searches')} with ${plural(n,'agent')}`:'',w?`${plural(w,'agent')} on background tasks`:''].filter(Boolean).join(', and ')}. All share your subscription: one more search reaches its limits sooner. It has its own time, agents, conversation and Stop.</div>`:''};
 const runForm=()=>{const l=S.limits;if(!R||!S.projects.some(p=>p.id===R.project_id&&!p.paused)){R={project_id:(S.projects.find(p=>!p.paused)||{}).id||0,goal:'',prompt:R?.prompt||'',minutes:360,stop_session:Math.min(40,l.max_session_percent),stop_weekly:Math.min(50,l.max_weekly_percent),on_limit:'resume',workers:l.danus_workers,finish_round:1,preset:'suggested'};applyChoice('suggested')}

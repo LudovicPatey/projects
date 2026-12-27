@@ -304,6 +304,7 @@ class Box:
     def waiting_instructions(self): return []
     def flush(self, force=False): pass
 oq.ProverToolbox, oq.questions_text, oq.prover_problem = Box, (lambda *a: ""), (lambda *a: "")
+oq.ask_adviser = lambda *a: None  # tests/prover-adviser.test.mjs
 def ai(provider, prompt, schema, folder, model, web, timeout, **kw):
     got.append([model, oq.PROVER_STALLED in prompt, prompt.startswith("Context: this is research in pure mathematics"), prompt.rstrip().endswith("to begin.")]); raise KeyboardInterrupt
 oq.run_ai = ai
