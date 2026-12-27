@@ -68,7 +68,7 @@ test('while the list of models cannot be read, the last one seen is used; with n
 });
 
 test('no default of the client or the example agent names a version', () => {
-  const [auto, prover, verifier, tiers, rewrite] = python('print(json.dumps([oq.MODEL_AUTO, oq.PROVER_MODELS, oq.VERIFIER_MODELS, oq.TIER_MODEL, oq.REWRITE_AUTO]))');
+  const [auto, prover, verifier, tiers, rewrite] = python('print(json.dumps([oq.MODEL_AUTO, oq.PROVER_MODELS, oq.USUAL_WAS, oq.TIER_MODEL, oq.REWRITE_AUTO]))');
   assert.doesNotMatch(JSON.stringify([auto, prover, verifier, tiers, rewrite]), /\d/);
   assert.match(fs.readFileSync('examples/claude_agent.py', 'utf8'), /^MODEL = os\.environ\.get\("OQ_MODEL"\)/m);
 });

@@ -2,6 +2,10 @@
 // improvements, `fixed` lists bugs, each in one sentence a member understands. A version is released only with its entry here
 // (tests/client-changelog.test.mjs compares the first one with VERSION in client/oq.py).
 export const CLIENT_VERSIONS = [
+  { version: '1.27.3', date: '2026-12-27', title: 'Models chosen by their strength in mathematics', new: [
+    'The adaptive main agent and sub-agents of a proof search now choose among the models your account offers, from their measured strength on research mathematics and their cost. With ChatGPT, that is still Sol, then Astra for the hard tasks. With Claude, it is Opus 5.6 for everything: on the same problems it did better than Fable 5.2, at a fraction of the cost.',
+    'If Claude’s safety check moves a round from Opus 5.6 to an earlier version, Fable takes the hard rounds for six hours. The search says so.',
+  ], fixed: [] },
   { version: '1.27.2', date: '2026-12-27', title: 'Proof searches with ChatGPT', new: [], fixed: [
     'With GPT-6.2 Sol as main agent, the plans of a proof search failed with “The AI did not confirm it read lead.json”: the AI had been told to run no command, and ChatGPT opens a file only through one. It is now told that it may read the files of its task, and nothing else.',
     'After a ChatGPT limit, the work could wait up to an hour after the limit had reset. It now resumes when your ChatGPT account says that the limit ends.',

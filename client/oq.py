@@ -58,7 +58,7 @@ import webbrowser
 import zipfile
 import zlib
 
-VERSION = "1.27.2"
+VERSION = "1.27.3"
 # The oldest desktop app this engine runs in. Raise it, with the app's version, only when the app itself must change (main.js,
 # engine.js, or a module the packaged build lacks): its users then get the full installer instead of an engine update.
 MIN_SHELL_VERSION = "1.26.0"
@@ -1124,39 +1124,92 @@ def codex_models(wait=False):
     return CODEX_MODELS["rows"]
 
 
-# The models a proof search uses when the member chose none: the strongest of each AI. Proving new results is the hardest work the
-# client does. With ChatGPT, the newest Astra that the account offers, or else its default model ("gpt-6.2-astra is not supported
-# when using Codex with a ChatGPT account" on some accounts, December 2026).
+# The strength of each model in research mathematics, and what a problem costs with it. A proof search picks its models from this map
+# among those the account offers (asked on 27 December 2026); AGENTS.md, item 10, says how to measure a new model and update it.
+# Measured on 27 December 2026 on the 212 problems of MathArena's ArXivMath and BrokenArXiv of October and November 2026, all models at
+# the highest effort listed (Opus 5.5: high; Fable 5.2: 150 problems, not yet run on BrokenArXiv of November): (percent solved, US dollars
+# per problem at API prices). Opus 5.6 is rated on the 108 problems it answered, since
+# Anthropic's safety check refused the others: on those it solved 99%, GPT-6.3 Astra 99%, GPT-6.2 Sol 92%, Fable 5.2 82% (of 76), Opus 5.5 76%.
+MODEL_STRENGTH = {
+    "gpt-6.3-astra": (98, 6.86), "gpt-6.2-astra": (91, 3.00), "gpt-6.2-sol": (87, 0.95),
+    "claude-opus-5-6": (99, 4.64), "claude-fable-5-2": (80, 33.50), "claude-opus-5-5": (72, 3.07),
+}
+GOOD_ENOUGH = 0.85  # the usual model is the cheapest one with at least this share of the best score
+
+
+def model_family_of(model):
+    m = re.fullmatch(r"claude-([a-z]+)-\d+(?:-\d+)?", str(model or ""))
+    return m.group(1) if m else codex_family(model)
+
+
+def model_strength(model):
+    """(score, cost) of a model. A version not measured yet, newer or older, counts as the closest measured version of its family, so a
+    new one is used the day it comes out. None for a family never measured: it is not chosen on its own."""
+    if model in MODEL_STRENGTH:
+        return MODEL_STRENGTH[model]
+    kin = [m for m in MODEL_STRENGTH if model_family_of(model) and model_family_of(m) == model_family_of(model)]
+    if not kin:
+        return None
+    number = lambda m: (model_number(m) + [0, 0])[:2]
+    major, minor = number(model)
+    return MODEL_STRENGTH[min(kin, key=lambda m: (abs(number(m)[0] - major), abs(number(m)[1] - minor)))]
+
+
+def prover_models(provider, wait=False):
+    """{"usual", "strong", "standby"}: the models of a proof search, from the map of strengths and the models available here. The strong
+    one has the best score, the usual one is the cheapest that comes close to it; often enough they are the same. The standby is for
+    Claude: when its safety check moves the usual model to the version before, a model stronger than that one takes the hard rounds.
+    Every value is None when nothing measured is available."""
+    families = dict.fromkeys(model_family_of(m) for m in MODEL_STRENGTH if m.startswith("claude-") == (provider == "claude"))
+    if provider == "claude":
+        found = {alias: claude_newest(alias) for alias in families}
+    else:
+        found = {m: m for m in (codex_newest(f, wait) for f in families) if m}
+    rated = {name: model_strength(model) for name, model in found.items()}
+    if not rated:
+        return {"usual": None, "strong": None, "standby": None}
+    strong = max(rated, key=lambda n: (rated[n][0], -rated[n][1]))
+    usual = min((n for n in rated if rated[n][0] >= GOOD_ENOUGH * rated[strong][0]), key=lambda n: (rated[n][1], -rated[n][0]))
+    standby = None
+    versions = CLAUDE_VERSIONS.get(usual, ()) if provider == "claude" else ()
+    if usual == strong and found[usual] in versions[:-1]:
+        before = model_strength(versions[versions.index(found[usual]) + 1])
+        better = [n for n in rated if n != usual and before and rated[n][0] > before[0]]
+        standby = max(better, key=lambda n: rated[n][0], default=None)
+    return {"usual": usual, "strong": strong, "standby": standby}
+
+
+# The defaults of earlier clients, by family: a choice saved while it was the default is read as the default (saved_prover_models).
 PROVER_MODELS = {"claude": ("fable",), "codex": ("astra",)}
-
-
-# Checking a proof takes less than finding one (asked on 8 December 2026): the verifier's default is the next model down, Sol for
-# ChatGPT and Opus for Claude, which leaves more of the plan to the agents. A model chosen for proof reviews still comes first.
-VERIFIER_MODELS = {"claude": ("opus",), "codex": ("sol",)}
+USUAL_WAS = {"claude": "opus", "codex": "sol"}
 
 
 def prover_default_model(provider, wait=False, verifier=False):
-    models = (VERIFIER_MODELS if verifier else PROVER_MODELS)[provider]
+    """The strong model of a proof search, or its usual one, which also checks the proofs: checking takes less than finding (asked on
+    8 December 2026). A model chosen for proof reviews still comes first."""
+    found = prover_models(provider, wait)["usual" if verifier else "strong"]
     if provider == "claude":
-        return models[0]
-    return codex_newest(models[0], wait) or codex_fallback(wait) or models[0]
+        return found
+    return found or codex_fallback(wait) or (USUAL_WAS if verifier else {"codex": "astra"})[provider]
 
 
 def prover_settings(provider, raw=None, wait=False):
     """The two roles share the provider, with independent model and reasoning choices. With no model chosen for the sub-agents they are
-    adaptive: "model" is their usual one, and "strong_model" the strongest one, which takes the rounds that prove hard (the lead marked
+    adaptive: "model" is their usual one, and "strong_model" the strongest one (prover_models), which takes the rounds that prove hard (the lead marked
     the lane, or a round left it unfinished). A model chosen for them does every round, and strong_model is None. The
     lead is adaptive the same way: its "strong_lead_model" writes one plan when the search stalls (docs/PROVER.md). A model chosen for it,
-    its usual one included, writes every plan."""
+    its usual one included, writes every plan. When the usual model is also the strongest there is no strong_model, and "standby_model"
+    and "standby_lead_model" replace it if Claude's safety check moves the search to an earlier version."""
     raw = raw or {}
     settings = {}
     light, strong = prover_default_model(provider, wait, verifier=True), prover_default_model(provider, wait)
+    standby = prover_models(provider)["standby"] if strong == light else None
     if str(raw.get("model") or "adaptive") == "adaptive":
-        raw = {**raw, "model": light, "strong_model": strong if strong != light else None}  # an account may offer one model only
+        raw = {**raw, "model": light, "strong_model": strong if strong != light else None, "standby_model": standby}
     if str(raw.get("lead_model") or "adaptive") == "adaptive":
-        raw = {**raw, "lead_model": light, "strong_lead_model": strong if strong != light else None}
-    for key, default in (("lead_model", light), ("model", light), ("strong_model", None), ("strong_lead_model", None)):
-        if key.startswith("strong_") and not raw.get(key):
+        raw = {**raw, "lead_model": light, "strong_lead_model": strong if strong != light else None, "standby_lead_model": standby}
+    for key, default in (("lead_model", light), ("model", light), ("strong_model", None), ("strong_lead_model", None), ("standby_model", None), ("standby_lead_model", None)):
+        if key.startswith(("strong_", "standby_")) and not raw.get(key):
             settings[key] = None
             continue
         model = str(raw.get(key) or default)
@@ -1189,7 +1242,7 @@ def saved_prover_models(provider):
     if not c.pop("adaptive", False) and (codex_family(c.get("model")) or c.get("model")) in PROVER_MODELS[provider]:
         c["model"] = ""
     # Until client 1.27.1 a lead saved as Opus or Sol was the default, now adaptive. Saved since, it is a choice: that model for every plan.
-    if not c.pop("adaptive_lead", False) and c.get("lead_model") == (following(provider, prover_default_model(provider, verifier=True)) if c.get("lead_model") else None):
+    if not c.pop("adaptive_lead", False) and c.get("lead_model") == (following(provider, codex_newest("sol") or "sol" if provider == "codex" else USUAL_WAS[provider]) if c.get("lead_model") else None):
         c["lead_model"] = ""
     return {k: v for k, v in c.items() if v and not (k.endswith("effort") and v == PROVER_EFFORT)}
 
@@ -1198,7 +1251,9 @@ def strong_model_now(opts, lead=False):
     """The stronger model of adaptive sub-agents, or of the lead, by its exact name, or None: they have none, or its own limit or a
     refusal holds it. The usual model then takes every round, and the stronger one comes back by itself after the hold."""
     role, seen = ("lead_model", "strong_lead_used") if lead else ("model", "strong_used")
-    alias = getattr(opts, f"strong_{role}", None)
+    if getattr(opts, "moved", None) is None:
+        opts.moved = {}  # shared with the options of each round (round_opts copies the reference)
+    alias = getattr(opts, f"strong_{role}", None) or (getattr(opts, f"standby_{role}", None) if time.time() < opts.moved.get("until", 0) else None)
     if not alias or model_hold(opts.provider, alias) or time.time() < getattr(opts, "strong_retry", 0):
         return None
     try:
@@ -1216,6 +1271,22 @@ def strong_model_now(opts, lead=False):
         return None
     strong = getattr(opts, seen)
     return None if model_hold(opts.provider, strong) or strong == getattr(opts, f"{role}_used") else strong
+
+
+MOVED_HOURS = 6
+
+
+def note_moved(opts, round_):
+    """Claude's safety check moved a round of the usual model to an earlier version: for some hours the standby takes the hard rounds."""
+    ran, moved = str(round_.get("ran") or "").split(" or "), getattr(opts, "moved", None)
+    asked = str(round_.get("ai_model") or getattr(opts, "model_used", None) or "")
+    # A session moved from its first answer names the earlier version alone.
+    ran = [m for m in ran if model_family_of(asked) and model_family_of(m) == model_family_of(asked) and model_number(m) < model_number(asked)]
+    if moved is not None and ran:
+        if time.time() >= moved.get("until", 0) and (getattr(opts, "standby_model", None) or getattr(opts, "standby_lead_model", None)):
+            say(f"Claude's safety check moved this round to {claude_version_name(min(ran, key=model_number))}: for {MOVED_HOURS} hours the hard rounds go to "
+                f"{(getattr(opts, 'standby_model', None) or opts.standby_lead_model).capitalize()}, which is stronger than that version.")
+        moved["until"] = time.time() + MOVED_HOURS * 3600
 
 
 def workers_name(opts):
@@ -6073,6 +6144,7 @@ def prover_round(api, campaign, round_, opts):
             prompt = f"{SAFETY}\n\n" + PROVER_LEAD.format(minutes=max(1, round(lead_answer / 60)), lanes=max(1, opts.workers * 2), rules=PROVER_RULES, strategy=PROVER_STRATEGY) + stalled + "\n\nRead lead.json in the current folder to begin."
             answer, model, seconds = run_ai(opts.provider, prompt, PROVER_SCHEMAS["lead"], workdir, model, True, lead_answer, **ai_options(effort, getattr(opts, "procs", None)))
             round_["ran"] = getattr(LAST_RUN, "models", None) if opts.provider == "claude" else None
+            note_moved(opts, round_)
             box.saw("cited", box.named(answer.get("summary"), answer.get("elaboration"), answer.get("guidance"), json.dumps(answer.get("lanes") or [], ensure_ascii=False)))
             box.flush(force=True)
             # Up to 45 minutes of work, lost when the network failed at that moment. Sent again, the platform records it once.
@@ -6116,6 +6188,7 @@ def prover_round(api, campaign, round_, opts):
                             if isinstance(v, dict):
                                 worked[k] = {"outputTokens": (worked.get(k) or {}).get("outputTokens", 0) + (v.get("outputTokens") or 0)}
                         round_["ran"] = models_that_worked(model, worked)
+                        note_moved(opts, round_)
                     Ledger().add(seconds=time.time() - began, tokens=count_tokens(opts.provider, out))
                     if paid:
                         ApiSpend().add(claude_cost(out))
@@ -8719,16 +8792,17 @@ const proofDrafts={};
 // The roles whose model is typed ("Other model…"). The models were suggestions of a text field, which a browser filters by the text
 // already in it: with a model saved, such as claude-opus-5-5, no other one was ever offered (22 December 2026).
 const PO={};
+const MOVED_H=6; // MOVED_HOURS of the client
 const proofSettings=()=>proofDrafts[proverTool(S.danus)]??={...(S.models?.prover?.choices||{})};
 // Both roles are adaptive by default, so any model chosen is a change; with one model on the account, choosing it changes nothing.
-const proofModelChanged=m=>{const v=proofSettings()[m]||'';return!!v&&!(!S.models?.prover?.defaults.strong_model&&v===S.models?.prover?.defaults[m])},proofEffortChanged=k=>{const v=proofSettings()[k]||'';return!!v&&v!==S.models?.prover?.defaults[k]};
+const proofModelChanged=m=>{const v=proofSettings()[m]||'';return!!v&&!(!S.models?.prover?.defaults.strong_model&&v===S.models?.prover?.defaults[m]&&!S.models?.prover?.defaults.standby_model)},proofEffortChanged=k=>{const v=proofSettings()[k]||'';return!!v&&v!==S.models?.prover?.defaults[k]};
 const proofDiffs=()=>S.models?.prover?['lead_model','model'].filter(proofModelChanged).length+['lead_effort','worker_effort'].filter(proofEffortChanged).length:0;
 const proofModels=()=>{const p=proverTool(S.danus),cfg=S.models?.prover;if(!cfg)return'';const saved=proofSettings();
  const list=(S.models.suggest[p]||[]).filter(o=>o.id!=='auto'),named=id=>{const o=list.find(x=>x.id===id);return o?shortOf(o):(S.models.names||{})[id]||id},family=id=>named(id).split(',')[0];
- const pair=cfg.defaults.strong_model?[family(cfg.defaults.model),family(cfg.defaults.strong_model)]:null;
+ const pair=cfg.defaults.strong_model?[family(cfg.defaults.model),family(cfg.defaults.strong_model)]:null,spare=!pair&&cfg.defaults.standby_model?[family(cfg.defaults.model),family(cfg.defaults.standby_model)]:null;
  const was=(on,d)=>on?`<small class=was>Changed · default: ${e(d)}</small>`:'';
- const inputs=(title,m,k)=>{const val=proofModelChanged(m)?saved[m]:'',other=!!PO[p+m];return`<div><h3>${title}</h3><label class=f>Model<select data-pm=${m} class="${val?'mod':''}" aria-label="Model for ${title}">${optsHtml([{id:'',label:pair?'Default · Adaptive':'Default · '+named(cfg.defaults[m])},...list.map(o=>({id:o.id,label:o.short?o.label:short(o.label),group:o.group})),...(!val||other||list.some(o=>o.id===val)?[]:[{id:val,label:named(val)}]),{id:'__other',label:'Other model…'}],other?'__other':val)}</select>${was(proofModelChanged(m),pair?'Adaptive':named(cfg.defaults[m]))}</label>${other?`<label class=f>Exact model name<input type=text aria-label="Exact model name for ${title}" data-proof-setting=${m} value="${e(val)}" placeholder="${e(cfg.defaults[m])}" maxlength=120 required></label>`:''}<label class=f>Reasoning effort<select aria-label="Reasoning effort for ${title}" class="${proofEffortChanged(k)?'mod':''}" data-proof-setting=${k}>${optsHtml(cfg.efforts.map(x=>({id:x,label:LEVELS[x]})),saved[k]||cfg.defaults[k]||'high')}</select>${was(proofEffortChanged(k),LEVELS[cfg.defaults[k]]||'')}</label></div>`};
- const n=proofDiffs();return`<div class="grid proof-models">${n?`<div class=defaults><span><b>${n} of these ${n===1?'differs':'differ'} from the defaults.</b> A search you start with your own choices proposes them again next time.</span><button class=btn data-a=defaults-proof title="Puts the default models and efforts back in this form. A search under way keeps its own; nothing starts.">Reset to defaults</button></div>`:''}${inputs('Main agent', 'lead_model','lead_effort')}${inputs('Sub-agents','model','worker_effort')}${pair?`<p class="hint proof-adaptive" aria-live=polite>${proofModelChanged('lead_model')||PO[p+'lead_model']?`<b>Main agent:</b> the model you chose writes every plan. <b>Adaptive</b>, the default, is ${e(pair[0])}, with one plan by ${e(pair[1])} when the search stalls.`:`<b>Adaptive main agent:</b> ${e(pair[0])} writes the plans. After two plans in a row without substantial progress, ${e(pair[1])}, stronger and heavier on your plan, writes the next one, then ${e(pair[0])} leads again.`}<br>${proofModelChanged('model')||PO[p+'model']?`<b>Sub-agents:</b> the model you chose does every round. <b>Adaptive</b>, the default, is ${e(pair[0])} for most rounds and ${e(pair[1])} for the hard ones.`:`<b>Adaptive sub-agents:</b> ${e(pair[0])} starts each task. ${e(pair[1])} takes the tasks the main agent marks as the main obstacle and those a round left unfinished: at most half of the rounds.`}${proofModelChanged('lead_model')&&proofModelChanged('model')?'':`<br>If ${e(pair[1])} reaches its own limit, ${e(pair[0])} does its share.`}</p>`:''}</div>`};
+ const inputs=(title,m,k)=>{const val=proofModelChanged(m)?saved[m]:'',other=!!PO[p+m];return`<div><h3>${title}</h3><label class=f>Model<select data-pm=${m} class="${val?'mod':''}" aria-label="Model for ${title}">${optsHtml([{id:'',label:pair||spare?'Default · Adaptive':'Default · '+named(cfg.defaults[m])},...list.map(o=>({id:o.id,label:o.short?o.label:short(o.label),group:o.group})),...(!val||other||list.some(o=>o.id===val)?[]:[{id:val,label:named(val)}]),{id:'__other',label:'Other model…'}],other?'__other':val)}</select>${was(proofModelChanged(m),pair||spare?'Adaptive':named(cfg.defaults[m]))}</label>${other?`<label class=f>Exact model name<input type=text aria-label="Exact model name for ${title}" data-proof-setting=${m} value="${e(val)}" placeholder="${e(cfg.defaults[m])}" maxlength=120 required></label>`:''}<label class=f>Reasoning effort<select aria-label="Reasoning effort for ${title}" class="${proofEffortChanged(k)?'mod':''}" data-proof-setting=${k}>${optsHtml(cfg.efforts.map(x=>({id:x,label:LEVELS[x]})),saved[k]||cfg.defaults[k]||'high')}</select>${was(proofEffortChanged(k),LEVELS[cfg.defaults[k]]||'')}</label></div>`};
+ const n=proofDiffs();return`<div class="grid proof-models">${n?`<div class=defaults><span><b>${n} of these ${n===1?'differs':'differ'} from the defaults.</b> A search you start with your own choices proposes them again next time.</span><button class=btn data-a=defaults-proof title="Puts the default models and efforts back in this form. A search under way keeps its own; nothing starts.">Reset to defaults</button></div>`:''}${inputs('Main agent', 'lead_model','lead_effort')}${inputs('Sub-agents','model','worker_effort')}${spare?`<p class="hint proof-adaptive" aria-live=polite><b>Adaptive</b>, the default, uses ${e(spare[0])} for every plan and every round: of your Claude models, it is the strongest measured in mathematics. If Claude’s safety check moves a round to an earlier version, ${e(spare[1])} takes the hard rounds for ${MOVED_H} hours.${proofModelChanged('lead_model')||PO[p+'lead_model']||proofModelChanged('model')||PO[p+'model']?' A model you choose does all the work of its role.':''}</p>`:''}${pair?`<p class="hint proof-adaptive" aria-live=polite>${proofModelChanged('lead_model')||PO[p+'lead_model']?`<b>Main agent:</b> the model you chose writes every plan. <b>Adaptive</b>, the default, is ${e(pair[0])}, with one plan by ${e(pair[1])} when the search stalls.`:`<b>Adaptive main agent:</b> ${e(pair[0])} writes the plans. After two plans in a row without substantial progress, ${e(pair[1])}, stronger and heavier on your plan, writes the next one, then ${e(pair[0])} leads again.`}<br>${proofModelChanged('model')||PO[p+'model']?`<b>Sub-agents:</b> the model you chose does every round. <b>Adaptive</b>, the default, is ${e(pair[0])} for most rounds and ${e(pair[1])} for the hard ones.`:`<b>Adaptive sub-agents:</b> ${e(pair[0])} starts each task. ${e(pair[1])} takes the tasks the main agent marks as the main obstacle and those a round left unfinished: at most half of the rounds.`}${proofModelChanged('lead_model')&&proofModelChanged('model')?'':`<br>If ${e(pair[1])} reaches its own limit, ${e(pair[0])} does its share.`}</p>`:''}</div>`};
 // What already draws on the same subscription when a run is added.
 const beforeRun=()=>{const a=activeRuns(),n=a.reduce((x,r)=>x+(r.workers||1),0),w=S.running?S.limits.agents||1:0;return a.length||w?`<div class=note><b>Already at work on this computer:</b> ${[a.length?`${plural(a.length,'proof search','proof searches')} with ${plural(n,'agent')}`:'',w?`${plural(w,'agent')} on background tasks`:''].filter(Boolean).join(', and ')}. All share your subscription: one more search reaches its limits sooner. It has its own time, agents, conversation and Stop.</div>`:''};
 const runForm=()=>{const l=S.limits;if(!R||!S.projects.some(p=>p.id===R.project_id&&!p.paused)){R={project_id:(S.projects.find(p=>!p.paused)||{}).id||0,goal:'',prompt:R?.prompt||'',minutes:360,stop_session:Math.min(40,l.max_session_percent),stop_weekly:Math.min(50,l.max_weekly_percent),on_limit:'resume',workers:l.danus_workers,finish_round:1,preset:'suggested'};applyChoice('suggested')}

@@ -25,6 +25,11 @@ A new or changed feature is not finished until all of the following are part of 
    - Claude: compare Anthropic's current model list with `CLAUDE_VERSIONS` in `client/oq.py`; add a new version first in its family, and the first Claude Code that knows it to `CLAUDE_CODE_SINCE`.
    - ChatGPT: the client reads the list from the installed Codex, and an older Codex hides newer models. Read the list with the newest Codex, and check that `codex_newest` picks the newest version of each family and that a new family is offered.
    - Both: run one short request on each new model through the client. Check that no default is a fixed version, and that the platform, the help center, the front page and the docs accept the new names and name no outdated version as the latest.
+   - **Each new model: compare, then update the map** (asked on 27 December 2026). Search for its strength in research mathematics and its cost
+     beside the models already in `MODEL_STRENGTH` (`client/oq.py`): MathArena first (ArXivMath, BrokenArXiv, latest months), then other sources.
+     Compare models on the same problems, and leave out those a model refused: a refusal is not a wrong answer. Record the score, the cost per
+     problem, the date and the source in the map's comment. The adaptive main agent and sub-agents then choose from it (`prover_models`): check what
+     it now gives for Claude and for ChatGPT, update `tests/client-model-strength.test.mjs`, the help center and docs/PROVER.md, and say what changed.
    - Say in the summary of the update which latest models were found, and what was added.
 
 Tests catch a missing article, tour step or front-page decision, but not a stale explanation, so reread the affected text, including the front page.

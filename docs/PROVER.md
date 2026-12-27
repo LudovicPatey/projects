@@ -233,16 +233,21 @@ For each search:
 - On Windows, a Codex worker gets its problem in the prompt, since Codex's sandbox there could not read its folder.
 - Set the two models and their reasoning efforts on **Prove new facts**, under **Advanced**, before starting. Each model is chosen in a
   list of the models of the run's AI; **Other model…** takes an exact name (client 1.26.45), for that search only: the next form starts
-  from its family, so that no default is a fixed version (client 1.26.49). The main agent defaults to Claude Opus
-  or ChatGPT Sol, at the newest version the account offers. The sub-agents are adaptive by default (below). Both default to High effort. A ChatGPT sign-in needs Codex CLI 0.177.1 or later for GPT-6.3 Astra.
+  from its family, so that no default is a fixed version (client 1.26.49). Both roles are adaptive by default (below), at High effort. A ChatGPT sign-in needs Codex CLI 0.177.1 or later for GPT-6.3 Astra.
   A choice that differs from the default is marked, and **Reset to defaults** puts the defaults back in the form; only differences are saved
   for the next search (client 1.26.51). When Claude Code moves a round to an earlier model after its safety check, the round's summary says so,
   and the next rounds ask for the newest model again. From client 1.26.52, the round, its facts and its notes are recorded under every model that worked in it,
   such as `claude-opus-5-6 or claude-opus-5-5`: Claude Code does not tell which one wrote what, so neither counts as an independent check of them
   (`ProverController::ran`, `Verification::models`). A session killed at its time limit prints nothing, and its round keeps the model planned.
-  The verifier uses the model and effort of **Independent review**, with Opus or Sol on Automatic.
-- **Adaptive sub-agents** (client 1.26.47, the default). Their usual model is Opus (or Sol); the stronger one, Fable (or the strongest
-  Astra the account offers), takes a round only when the search shows that its lane is hard. The client sends both when it claims a round
+  The verifier uses the model and effort of **Independent review**, or the usual model below on Automatic.
+- **Map of strengths** (client 1.27.3). `MODEL_STRENGTH` gives each measured model its score on research mathematics and its cost per problem;
+  its comment says where they come from. `prover_models` looks at the models available here (the account's list for ChatGPT, what Claude Code
+  runs under each alias for Claude). The *strong* model has the best score; the *usual* one is the cheapest with at least 85% of that score. A
+  version not measured counts as the closest measured one of its family; a family never measured is not chosen. On 27 December 2026 this
+  gives Sol 6.2, then Astra 6.3 with ChatGPT, and with Claude Opus 5.6 for both, as it solves more of the same problems than Fable 5.2 for
+  less. There is then no stronger model to call, and Fable is the *standby*: when Claude's safety check moves a round to an earlier Opus,
+  weaker than Fable, Fable takes the hard rounds and the plan of a stalled search for 6 hours (`note_moved`). AGENTS.md, item 10, says how to update the map.
+- **Adaptive sub-agents** (client 1.26.47, the default). They start with the usual model of the map; the stronger one takes a round only when the search shows that its lane is hard. The client sends both when it claims a round
   (`ai_model`, `strong_model`), and the platform decides (`ProverController::escalation`), from what happened and not from a guess:
   `hard`, the lead marked the lane as the main obstacle (`lanes[].hard`); `stuck`, a round under this plan ended without `lane_done`. A
   round stopped by a person or a usage limit, or one that failed, does not count as stuck. The stronger model takes at most 2 rounds of a
@@ -251,7 +256,7 @@ For each search:
   reaches its own limit or is refused, the usual one takes every round until the hold ends (`strong_model_now`). A model chosen for the
   sub-agents does every round. A saved choice of the strongest model from before 1.26.47, when it was the default, is read as the
   default once (`saved_prover_models`). An older platform ignores `strong_model`: every round then runs on the usual model.
-- **Adaptive lead** (client 1.27.1, the default). Its usual model is Opus (or Sol). The lead grades each route it gives in `progress`. After two plans in a row in which it graded
+- **Adaptive lead** (client 1.27.1, the default). It has the same two models. The lead grades each route it gives in `progress`. After two plans in a row in which it graded
   none `substantial`, the platform gives the next lead round to the stronger model, once (`escalation`: `stalled`), and that lead is told
   to read the problem afresh, question the previous plans and try an idea of a really different kind (`PROVER_STALLED`). The usual lead
   then goes on, and the count (`guidance.stalled`) starts again. The number of facts plays no part: a stalled search can still prove

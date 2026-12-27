@@ -177,10 +177,12 @@ const python = (code) => {
   assert.equal(r.status, 0, r.stderr);
   return JSON.parse(r.stdout.trim().split('\n').pop());
 };
+// A Claude whose Opus is 5.5: Fable is then the stronger model (tests/client-model-strength.test.mjs has the other cases).
+const OPUS55 = 'oq.claude_newest = lambda a: {"opus": "claude-opus-5-5"}.get(a, oq.CLAUDE_VERSIONS[a][0])\n';
 const ASTRA = 'oq.codex_models = lambda wait=False: [{"id": "gpt-6.2-astra", "default": True}, {"id": "gpt-6.1-sol", "default": False}]\n';
 
 test('adaptive is the default of the sub-agents, a chosen model does every round, and a restart keeps either', () => {
-  const [claude, codex, one, fixed, restarted, fixedAgain, word] = python(`${ASTRA}pick = lambda s: [s["lead_model"], s["model"], s["strong_model"]]
+  const [claude, codex, one, fixed, restarted, fixedAgain, word] = python(`${ASTRA}${OPUS55}pick = lambda s: [s["lead_model"], s["model"], s["strong_model"]]
 a, b = pick(oq.prover_settings("claude")), pick(oq.prover_settings("codex"))
 oq.codex_models = lambda wait=False: [{"id": "gpt-6.1-sol", "default": True}]
 one = pick(oq.prover_settings("codex"))
@@ -273,7 +275,7 @@ print(json.dumps(got))`);
 });
 
 test('adaptive is the default of the lead too; a chosen model, its usual one included, writes every plan, also after a restart', () => {
-  const r = python(`${ASTRA}pick = lambda s: [s["lead_model"], s["strong_lead_model"]]
+  const r = python(`${ASTRA}${OPUS55}pick = lambda s: [s["lead_model"], s["strong_lead_model"]]
 d, chosen = oq.prover_settings("claude"), oq.prover_settings("claude", {"lead_model": "sonnet"})
 saved = {**d, "lead_model": "claude-opus-5-6"}
 out = [pick(d), pick(oq.prover_settings("codex")), pick(chosen), pick(oq.prover_settings("claude", chosen)), pick(oq.prover_settings("claude", saved)), pick(oq.prover_settings("claude", {"lead_model": "opus", "model": "fable"})), pick(oq.prover_settings("claude", {"lead_model": "adaptive"}))]

@@ -76,7 +76,7 @@ b = oq.prover_default_model("codex")
 oq.codex_models = lambda wait=False: [{"id": "gpt-6.1-sol", "default": True}]
 oq.codex_default_model = lambda: None
 print(json.dumps([oq.prover_default_model("claude"), a, p, b, oq.prover_default_model("codex")]))`);
-  assert.equal(claude, 'fable', 'Claude: Fable, the latest one');
+  assert.equal(claude, 'opus', 'Claude: Opus 5.6, stronger than Fable 5.2 on the same problems');
   assert.equal(astra, 'gpt-6.3-astra', 'the prover should move to 6.3 even if the account defaults to 6.2');
   assert.equal(previous, 'gpt-6.2-astra');
   assert.equal(older, 'gpt-6-astra', 'an account without 6.3 Astra gets the strongest it offers');
@@ -203,8 +203,8 @@ oq.tools_command = lambda *a: ["python3", "tools.py"]
 lead = oq.provider_command("claude", pathlib.Path("schema"), {}, pathlib.Path("output"), pathlib.Path("."), a["lead_model"], False, effort=a["lead_effort"])
 worker = oq.worker_command("codex", None, pathlib.Path("."), c["model"], False, effort=c["worker_effort"])
 print(json.dumps([a,b,c,lead,worker]))`);
-  assert.deepEqual(claude, { lead_model: 'opus', model: 'opus', strong_model: 'fable', strong_lead_model: 'fable', lead_effort: 'high', worker_effort: 'high' });
-  assert.deepEqual(codex, { lead_model: 'gpt-6.2-sol', model: 'gpt-6.2-sol', strong_model: 'gpt-6.3-astra', strong_lead_model: 'gpt-6.3-astra', lead_effort: 'high', worker_effort: 'high' });
+  assert.deepEqual(claude, { lead_model: 'opus', model: 'opus', strong_model: null, strong_lead_model: null, standby_model: 'fable', standby_lead_model: 'fable', lead_effort: 'high', worker_effort: 'high' });
+  assert.deepEqual(codex, { lead_model: 'gpt-6.2-sol', model: 'gpt-6.2-sol', strong_model: 'gpt-6.3-astra', strong_lead_model: 'gpt-6.3-astra', standby_model: null, standby_lead_model: null, lead_effort: 'high', worker_effort: 'high' });
   assert.equal(custom.lead_effort, 'low'); assert.equal(custom.worker_effort, 'xhigh');
   assert.deepEqual(claudeLead.slice(-4), ['--model', 'opus', '--effort', 'high']);
   assert.deepEqual(codexWorker.slice(-5), ['--model', 'gpt-6.2-sol', '-c', 'model_reasoning_effort="xhigh"', '-']);

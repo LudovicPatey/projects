@@ -110,7 +110,7 @@ test('the search in progress under an earlier version goes on, beside new ones, 
   fs.writeFileSync(path.join(dir, 'proof_run_00000000aa.json'), '{"status": "runn'); // cut short by a crash
   const v = python(`${FAKE}
 runs = oq.ProofRuns(); runs.resume_after_restart()
-until(lambda: len(runs.alive()) == 2)
+until(lambda: [r["status"] for r in runs.public()] == ["running"] * 2)
 again = tries(lambda: runs.start({**RUN, "question_id": 16}))
 print(json.dumps([sorted([r["id"], r["question_id"], r["status"], r["task_id"]] for r in runs.public()), again]))
 [r.request_stop() for r in runs.all()]`, dir);
