@@ -201,7 +201,8 @@ final class AiTaskController
         $kind = $r->str('kind');
         // Only a member's client records a proof search it is launching.
         if ($kind === 'derive' && !Auth::isClient()) throw new HttpError(403, 'Start proof searches manually from your AI client.');
-        if (Auth::isAi() && $kind !== 'derive') throw new HttpError(403, 'Only a person can do this.');
+        // A member's client may also ask for a check: it only adds work whose result is a review by an independent model.
+        if (Auth::isAi() && !(Auth::isClient() && in_array($kind, ['derive', 'review', 'source_check'], true))) throw new HttpError(403, 'Only a person can do this.');
         if (!in_array($kind, self::kinds(), true)) throw new HttpError(422, 'Choose what the AI should do.');
         if (in_array($kind, ['rewrite_check', 'second_reading', 'proof_review', 'proof_repair', 'repair_check', 'statement_fix', 'fix_check', 'relink', 'relink_check', 'instruct'], true)) throw new HttpError(422, 'The platform queues this on its own, whenever there is work for it.');
         $usage = self::usage((int)Auth::id());

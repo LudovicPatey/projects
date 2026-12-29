@@ -2,6 +2,11 @@
 // improvements, `fixed` lists bugs, each in one sentence a member understands. A version is released only with its entry here
 // (tests/client-changelog.test.mjs compares the first one with VERSION in client/oq.py).
 export const CLIENT_VERSIONS = [
+  { version: '1.27.5', date: '2026-12-29', title: 'Checks of facts from the command line', new: [
+    '`oq.py review ask --fact 12` asks for an independent review of a fact, as its **AI** menu does. Give `--fact` several times for several facts.',
+    '`oq.py review record` puts on a fact a check made elsewhere, with its report and the exact model that made it, so that it is not lost. A check by the model that wrote the fact is shown as such, and never counts as independent.',
+    '`oq.py review show --fact 12` lists the reviews of a fact; add `--full` for their reports.',
+  ], fixed: [] },
   { version: '1.27.4', date: '2026-12-27', title: 'An independent opinion when a search stalls', new: [
     'After two plans in a row without substantial progress, a proof search now asks an adviser before its next plan. The adviser reads the problem and the routes tried, but not the main agent’s plans, and proposes other approaches. It is the AI that checks the proofs, or a fresh session of the same AI if you have only one.',
     'The main agent stays in charge: it says which proposals it takes up, and why not the others. The advice is kept with the plan, in the strategy of the question, under the name of the model that gave it.',

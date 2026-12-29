@@ -1082,7 +1082,13 @@ final class FactController
         $rev = Db::one('SELECT * FROM fact_revisions WHERE fact_id = ? AND revision_no = ?', [$f['id'], $f['current_revision']]);
         $kind = Auth::isAi() ? 'agent' : 'human';
         // Every revision is AI-written, so a human can always check it, including their own client's work.
-        if ($kind === 'agent' && self::sameModel($f, Provenance::agentModel($r))) {
+        // The reviewer may say which revision it read: a check of an older text must not count for the current one.
+        $read = $r->input('revision_no');
+        if ($read !== null && (int)$read !== (int)$f['current_revision']) {
+            throw new HttpError(409, "This fact is now at revision {$f['current_revision']}: the check was made on revision " . (int)$read . '.');
+        }
+        // A check by the author's own model is recorded only when the request says so: it is shown as such, and never counts as independent.
+        if ($kind === 'agent' && $r->input('same_model') !== true && self::sameModel($f, Provenance::agentModel($r))) {
             throw new HttpError(403, 'This model wrote this revision: another model or a human has to check it.');
         }
         $body = Sanitizer::fromRequest($r, (int)$f['project_id']);

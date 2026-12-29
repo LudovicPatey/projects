@@ -36,9 +36,18 @@ before(async () => {
 });
 after(() => { app?.stop(); if (tmp) fs.rmSync(tmp, { recursive: true, force: true }); });
 
-test('only a person requests a check, on a fact of the project', async () => {
+test('a person or their client requests a check, on a fact of the project', async () => {
   const id = await addFact();
-  assert.equal((await ask(id, 'review', key)).status, 403);
+  assert.equal((await ask(id, 'lean', key)).status, 403, 'a client asks for checks only');
+  assert.equal((await app.call(key, 'POST', `/api/projects/${pid}/ai/tasks`, { kind: 'ask', prompt_text: 'Why?' })).status, 403);
+  assert.equal((await ask(id, 'review', { token: (await app.call(eve, 'POST', '/api/me/keys', { name: 'k' })).data.token })).status, 403, 'not a member');
+  // Before 29 December 2026 a client was refused: a review could be asked for only by clicking in the site.
+  const before = (await app.call(ann, 'GET', '/api/me/ai-usage')).data;
+  const mine = await ask(id, 'review', key);
+  assert.equal(mine.status, 201, JSON.stringify(mine.data));
+  assert.equal(mine.data.usage.used, (before.usage || before).used + 1, 'it counts among the member\'s requests');
+  assert.equal((await ask(id, 'review', key)).status, 409);
+  await clear();
   assert.equal((await ask(id, 'review', eve)).status, 403);
   assert.equal((await app.call(ann, 'POST', `/api/projects/${pid}/ai/tasks`, { kind: 'lean' })).status, 422);
   assert.equal((await ask(id)).status, 201);
@@ -65,6 +74,51 @@ test('a reviewer must be independent of the author', async () => {
   await app.call(key, 'POST', `/api/ai/tasks/${ft.id}/cancel`, {}); await app.call(ann, 'POST', `/api/ai/tasks/${ft.id}/cancel`, {});
   await ask(id);
   assert.equal(await claim(['gpt-5.6-sol']), null, 'the same model does not review the same revision twice');
+});
+
+test('a check by the author\'s model is recorded when it says so, and never counts as independent', async () => {
+  const id = await addFact('claude-opus-5-5');
+  const post = (body) => app.call(key, 'POST', `/api/facts/${id}/reviews`, { verdict: 'correct', body_text: 'Every step read.', ai_model: 'claude-opus-5-5', ...body });
+  assert.equal((await post({})).status, 403);
+  assert.equal((await post({ same_model: 'yes' })).status, 403);
+  // Before 29 December 2026 such a check could not be recorded, and its report was lost.
+  const r = await post({ same_model: true, revision_no: 1 });
+  assert.equal(r.status, 201, JSON.stringify(r.data));
+  assert.equal(r.data.status, 'unchecked'); assert.equal(r.data.check_level, 'same_ai');
+  assert.equal(r.data.reviews[0].independent, false); assert.match(r.data.reviews[0].body_text, /Every step read/);
+  assert.equal((await post({ same_model: true, revision_no: 2 })).status, 409, 'a check of another revision');
+  // An independent model with the flag is still independent.
+  assert.equal((await post({ same_model: true, ai_model: 'gpt-6.2-sol' })).data.status, 'ai_checked');
+});
+
+test('oq.py review asks for checks, records one made elsewhere and lists them', async () => {
+  await clear();
+  const id = await addFact('claude-opus-5-5'); const other = await addFact('claude-opus-5-5');
+  const dir = path.join(tmp, 'rv'); fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify({ url: app.base, key: key.token }));
+  const report = path.join(tmp, 'report.txt'); fs.writeFileSync(report, `Step 2 uses the lemma as stated. ${key.token} Nothing else.`);
+  const run = (args, input) => spawnSync('python3', [CLIENT, 'review', ...args], { env: { ...process.env, HOME: tmp, OQ_CONFIG_DIR: dir }, encoding: 'utf8', input });
+  let r = run(['ask', '--fact', String(id), '--fact', '999999', '--fact', String(other)]);
+  assert.equal(r.status, 1, r.stderr); assert.match(r.stdout, new RegExp(`Fact ${id}: check asked`)); assert.match(r.stdout, /Fact 999999: /);
+  assert.match(r.stdout, new RegExp(`Fact ${other}: check asked`), 'one failure does not stop the others');
+  const rec = (extra = []) => run(['record', '--fact', String(id), '--verdict', 'correct', '--model', 'claude-opus-5-5', '--report', report, ...extra]);
+  r = rec(); assert.equal(r.status, 0, r.stderr); assert.match(r.stdout, /does not count as independent/);
+  const saved = (await app.call(ann, 'GET', `/api/facts/${id}`)).data;
+  assert.equal(saved.reviews.length, 1); assert.equal(saved.status, 'unchecked');
+  assert.ok(!saved.reviews[0].body_text.includes(key.token), 'the key never leaves with a report');
+  r = rec(); assert.equal(r.status, 2); assert.match(r.stderr, /--replace/);
+  assert.equal(rec(['--replace']).status, 0);
+  r = rec(['--replace', '--revision', '7']); assert.equal(r.status, 1); assert.match(r.stderr, /now at revision 1/);
+  r = run(['record', '--fact', String(id), '--verdict', 'correct', '--model', 'gpt-6.2-sol', '--report', '-'], 'Read in full.');
+  assert.equal(r.status, 0, r.stderr); assert.doesNotMatch(r.stdout, /independent/);
+  r = run(['show', '--fact', String(id), '--full']);
+  assert.equal(r.status, 0, r.stderr); assert.match(r.stdout, /claude-opus-5-5.*same model as the author/); assert.match(r.stdout, /Read in full/);
+  // Refused before anything is sent.
+  assert.match(run(['record', '--fact', String(id), '--verdict', 'correct']).stderr, /--model/);
+  assert.match(run(['record', '--fact', String(id), '--verdict', 'correct', '--model', 'x', '--report', path.join(tmp, 'none')]).stderr, /cannot be read/);
+  assert.match(run(['record', '--fact', String(id), '--verdict', 'correct', '--model', 'x', '--report', '-'], '  ').stderr, /empty/);
+  assert.match(run(['record', '--fact', String(id), '--verdict', 'correct', '--model', 'x', '--report', '-'], 'a'.repeat(60001)).stderr, /too long/);
+  await clear();
 });
 
 test('the author model cannot review its own fact, even from another account', async () => {

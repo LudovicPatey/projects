@@ -58,7 +58,7 @@ import webbrowser
 import zipfile
 import zlib
 
-VERSION = "1.27.4"
+VERSION = "1.27.5"
 # The oldest desktop app this engine runs in. Raise it, with the app's version, only when the app itself must change (main.js,
 # engine.js, or a module the packaged build lacks): its users then get the full installer instead of an engine update.
 MIN_SHELL_VERSION = "1.26.0"
@@ -7348,6 +7348,78 @@ def cmd_limits(a):
     return 0
 
 
+REPORT_MAX = 60000  # characters of a written check: a referee's report, not a paper
+
+
+def read_report(path):
+    """The text of a check made elsewhere, from a file or the standard input."""
+    try:
+        if path == "-":
+            text = sys.stdin.read(REPORT_MAX * 4 + 1)
+        else:
+            with open(path, encoding="utf-8") as f:
+                text = f.read(REPORT_MAX * 4 + 1)
+    except (OSError, UnicodeDecodeError) as e:
+        raise Stop(f"The report cannot be read: {e}")
+    text = text.strip()
+    if not text:
+        raise Stop("The report is empty: write what was checked.")
+    if len(text) > REPORT_MAX:
+        raise Stop(f"The report is too long: {REPORT_MAX} characters at most.")
+    return text
+
+
+def current_reviews(fact):
+    return [v for v in fact.get("reviews") or [] if int(v.get("revision_no") or 0) == int(fact.get("current_revision") or 0)]
+
+
+def cmd_review(a):
+    """Checks of facts without the interface: ask for one, record one made elsewhere, or list those of a fact."""
+    api, _ = connect()
+    ids = list(dict.fromkeys(a.fact))
+    if a.action == "record":
+        if len(ids) != 1:
+            raise Stop("A report is about one fact: give one --fact.")
+        if not a.verdict or not a.model or not a.report:
+            raise Stop("To record a check, give --verdict, --model (the AI that made it) and --report FILE (- for the standard input).")
+        text = scrub(read_report(a.report), api.key)
+        fact = api.get(f"/api/facts/{ids[0]}")
+        revision = int(a.revision or fact.get("current_revision") or 0)
+        mine = [v for v in current_reviews(fact) if v.get("reviewer_kind") == "agent" and str(v.get("ai_model") or "").lower() == a.model.lower()]
+        if mine and not a.replace:
+            raise Stop(f"Fact {ids[0]} already has a review of this revision by {a.model} ({mine[0].get('verdict')}). Add --replace to write this one over it.")
+        body = {"verdict": a.verdict, "body_text": text, "ai_model": a.model, "revision_no": revision, "same_model": True}
+        if a.statement:
+            body["statement"] = a.statement
+        done = api.post(f"/api/facts/{ids[0]}/reviews", body)
+        saved = [v for v in current_reviews(done) if str(v.get("ai_model") or "").lower() == a.model.lower()]
+        own = saved and saved[0].get("independent") is False
+        print(f"Recorded on fact {ids[0]}, revision {revision}: {a.verdict}, by {a.model}." +
+              (" This model wrote the fact: the check is shown, but does not count as independent." if own else ""))
+        return 0
+    failed = 0
+    for i in ids:
+        try:
+            fact = api.get(f"/api/facts/{i}")
+            if a.action == "ask":
+                task = api.post(f"/api/projects/{fact['project_id']}/ai/tasks", {"kind": "source_check" if fact.get("basis") == "cited" else "review", "source_type": "fact", "source_id": i})
+                print(f"Fact {i}: check asked (task {task['id']}). An AI client does it: python3 oq.py run --once --only review")
+                continue
+        except ApiError as e:
+            if e.status in (401, 426):
+                raise
+            failed += 1
+            print(f"Fact {i}: {e}")
+            continue
+        print(f"Fact {i}, revision {fact.get('current_revision')}: {fact.get('status')}. {fact.get('title') or ''}")
+        for v in current_reviews(fact):
+            who = v.get("ai_model") if v.get("reviewer_kind") == "agent" else v.get("reviewer_name")
+            print(f"  {v.get('verdict')}, by {who}, {v.get('updated_at') or v.get('created_at')}" + ("" if v.get("independent") is not False else " (same model as the author)"))
+            if a.full and v.get("body_text"):
+                print("    " + str(v["body_text"]).replace("\n", "\n    "))
+    return 1 if failed else 0
+
+
 def cmd_projects(a):
     api, cfg = connect()
     rows = project_list(api.get("/api/projects"))
@@ -8349,6 +8421,17 @@ def parser():
     r.add_argument("--interval", type=int, default=60, help="seconds between checks")
     r.add_argument("--timeout", type=int, default=3600, help="maximum seconds per task")
     r.set_defaults(fn=cmd_run)
+    rv = sub.add_parser("review", help="ask for checks of facts, record one made elsewhere, or list them")
+    rv.add_argument("action", choices=["ask", "record", "show"])
+    rv.add_argument("--fact", type=int, action="append", required=True, metavar="ID", help="the fact; repeat it to ask for or show several")
+    rv.add_argument("--verdict", choices=["correct", "gap", "incorrect"], help="record: what the check found about the proof")
+    rv.add_argument("--statement", choices=["true", "false", "unsure"], help="record: about the result itself, when the proof is flawed")
+    rv.add_argument("--model", help="record: the exact model that made the check")
+    rv.add_argument("--report", metavar="FILE", help="record: what was checked and found, as text (- for the standard input)")
+    rv.add_argument("--revision", type=int, help="record: the revision that was read (default: the current one)")
+    rv.add_argument("--replace", action="store_true", help="record: write over this model's earlier review of this revision")
+    rv.add_argument("--full", action="store_true", help="show: with the reports")
+    rv.set_defaults(fn=cmd_review)
     g = sub.add_parser("app", help="open the graphic interface")
     g.add_argument("--port", type=int, default=0)
     g.add_argument("--no-open", action="store_true", help="print the address instead of opening a browser")

@@ -1,13 +1,14 @@
 {
  "min_version": "1.0.0",
- "client_version": "1.27.4",
- "fingerprint": "a841313511201324bd631b1a1aeedda79d360884dd1f0d326233bf686c989955",
+ "client_version": "1.27.5",
+ "fingerprint": "5b41d1a5f639daf364e6478094ea7a176fca6ad5ad79521a160b94e8501901d3",
  "routes": [
   "GET /api/ai/procedures AiTaskController::procedures",
   "GET /api/audit/traces AuditController::traces",
   "GET /api/bib/{id}/pdf BibController::pdf",
   "GET /api/client/info AiTaskController::clientInfo",
   "GET /api/client/oq.py AiTaskController::download",
+  "GET /api/facts/{id} FactController::show",
   "GET /api/files/{fid} DocumentController::file",
   "GET /api/projects ProjectController::list",
   "GET /api/projects/{id}/ai AiTaskController::overview",
@@ -67,7 +68,7 @@
   "POST /api/questions/{id}/strategies QuestionController::createStrategy"
  ],
  "items": {
-  "@routes": "d6c707972cfa41912fbd6f9974cd2475dfe88f7eb7dfb361b73bda2201144aa4",
+  "@routes": "ab8c7f01055dcedd5d076b979cdb378dbc14b0431e73737f6f4ec898d5195c2b",
   "Access::bib": "4ce6afff0a846fdc0218a83afde9ed7a838ce6c7d4310c33367035391d188fa5",
   "Access::commentTarget": "15c0fd168d9186cccd3bc4ccc6ee2acb32110f1a820a8104c1e788a0eb8b54aa",
   "Access::conversation": "758b6d31f2ec2e9813341fed1209935eb74ee9dd0e602e1e23166b28bd0af1c0",
@@ -180,7 +181,7 @@
   "AiTaskController::record": "2c178a9a50e462f28f9ee0e81de4857eb6f084d3c948805d1b9f2b58103454c2",
   "AiTaskController::referenceDocument": "86b0e89fa6228925bbcbb1cffb757ab5b199f215a71f24cfe9ba745cf3cda21a",
   "AiTaskController::release": "aa0581e6169f1e4b0e19ef1f749b3bce3fc2452e9202400e0e60ef172df1260f",
-  "AiTaskController::request": "38c4b8f7f1cc31d221dbc6afcb51c7ab5cbe750d081ec7be4e3d9ed0c549194b",
+  "AiTaskController::request": "0f84241776e7478355623cb4dd7c78fbaef730c6ff222355aafc199b7d6e6cd6",
   "AiTaskController::resultLink": "581196303278b655d044c568328f198c2cc6d394574e5214236ea7812fe76fff",
   "AiTaskController::row": "ed4d809d5008e7f0d0f76d1933d46d9a7a41999793f95921de6f11765e236540",
   "AiTaskController::sameHold": "9f544f74c7f0c376786e9c3e773ca845f5af42c768d52fb9a3decd71111dbe3f",
@@ -381,7 +382,7 @@
   "FactController::provingContext": "d5dedb8da071d9bbbcd240516eb2a77c5766d2772c9a45306cc09cc84f2af980",
   "FactController::provingFacts": "9e216fc1966c03bc1d1f319c9b8d8d6a53ce3f843e36cdc37443045375f2f6d2",
   "FactController::provingFactsEach": "be94ea01a6eec4691d68b2c435690a0d559c52c90bbcb954a195dfe0080bded4",
-  "FactController::recordReview": "a42c8edde9cfd08d5319b02ab7d6f2003d4486f725322c2e9cfc38cb074e978c",
+  "FactController::recordReview": "2d8f9f0112754606fbc03a6b60cf29d192a9f13599bf34116e7f20749e723e2c",
   "FactController::replaceDependency": "aa6d45a4bc4c2cb3636e0844800577349360a6a11a416e648ab8fa78cba10dc6",
   "FactController::requireAi": "93402e521b4ce6bcc9fe56d4629494537eef316f6651ed64125cbbf5b6f8217b",
   "FactController::retractFact": "d61626263e2e7e1c0fb6ab1790882b57518ed9fb278cc7ff974c182c7688ecfd",
@@ -391,6 +392,7 @@
   "FactController::sameCited": "ab366f2899b6d2774bcc8ab17b3fe1aaab7ab13cabf19946b1e445d517be8393",
   "FactController::sameModel": "7f66019ecb053a7740d0ade338f818c040f189da81a776a8196620d6103a6780",
   "FactController::setDeps": "93620b7056b5bcee4e9b582a0a5d4538f465d7453bce961f87808daa94fe4a89",
+  "FactController::show": "85de7cb59a32d8803079260e2aa6902d5cdc37809f7e3180241913ee83b58b19",
   "FactController::source": "624efb323bcbd132816ced2b8557f477b1a778afc5d11d887c5f49403107b21c",
   "FactController::sources": "4aa28609590d7e55383c5f8a6aa974c451fca969364011e56c215ed79bb66401",
   "FactController::statedAuthors": "b62474cff190937964c093db9942d8bb3e469f6d37e88951dd1a220d26afab6e",
@@ -3714,6 +3716,19 @@
    "note": "The optional advice of a lead's answer accepts the same model names as a round's record; older clients send none.",
    "changed": [
     "ProverController::advice"
+   ]
+  },
+  {
+   "date": "2026-12-29",
+   "decision": "compatible",
+   "client_version": "1.27.5",
+   "min_version": "1.0.0",
+   "note": "Two optional fields when a client records a review (revision_no, same_model), and a personal key may now ask for a review or a source check. Released clients send neither and work as before.",
+   "changed": [
+    "@routes",
+    "AiTaskController::request",
+    "FactController::recordReview",
+    "+FactController::show"
    ]
   }
  ]
