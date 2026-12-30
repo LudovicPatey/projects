@@ -42,7 +42,7 @@ def hang(name):
         open(os.environ["HOME"] + "/" + name + ".tmp", "w").write(str(os.getpid()))
         os.replace(os.environ["HOME"] + "/" + name + ".tmp", os.environ["HOME"] + "/" + name + ".pid")
         time.sleep(120)
-if "--mcp-config" in a:
+if "--mcp-config" in a and "--json-schema" not in a:
     with open(os.environ["HOME"] + "/worker_lanes", "a") as f:
         f.write(("lane" if "Build one." in prompt + (open("PROBLEM.md").read() if os.path.exists("PROBLEM.md") else "") else "none") + "\\n")
     if os.path.exists(os.environ["HOME"] + "/slow"):

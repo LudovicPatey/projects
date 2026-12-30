@@ -90,7 +90,7 @@ print(json.dumps([problem, {k: sorted(v) for k, v in consulted.items()}, [len(fo
 test('the periodic lead gets the closest facts, every fact in facts.jsonl, and the instructions, and answers them', () => {
   const [lead, lines, closest, newest, sent, consulted] = python(`${FAKE}
 seen = {}
-def ai(provider, prompt, schema, folder, model, web, timeout, effort=None):
+def ai(provider, prompt, schema, folder, model, web, timeout, effort=None, gate=None):
     seen["lead"] = json.load(open(folder / "lead.json"))
     seen["lines"] = [json.loads(x)["id"] for x in open(folder / "facts.jsonl")]
     seen["prompt"] = prompt

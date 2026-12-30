@@ -73,7 +73,7 @@ pending = run.chat({"task_id": ${task.id}})
 assert pending["pending_id"]
 assert len(pending["messages"]) == 1
 
-def answer(provider, prompt, schema, folder, model, web, timeout, *, effort):
+def answer(provider, prompt, schema, folder, model, web, timeout, *, effort, **kw):
     assert (provider, model, effort, web) == ("codex", "gpt-6.2-sol", "medium", False)
     data = json.loads((folder / "chat.json").read_text())
     assert data["latest_plan"]["summary"] == "Use sparse oracle sequences."

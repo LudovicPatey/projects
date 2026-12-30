@@ -2,6 +2,12 @@
 // improvements, `fixed` lists bugs, each in one sentence a member understands. A version is released only with its entry here
 // (tests/client-changelog.test.mjs compares the first one with VERSION in client/oq.py).
 export const CLIENT_VERSIONS = [
+  { version: '1.27.7', date: '2026-12-30', title: 'The main agent reads proofs, and you choose how it plans', new: [
+    'The main agent of a proof search can now open any fact in full, with its proof, and search the facts and the notes before it writes its plan. Before, it saw statements only, so it could not follow an instruction such as “compare the proofs of these two facts”. It still only reads: it creates no fact.',
+    'On **Prove new facts**, under **Advanced**, **How the main agent plans** lets you keep a **periodic** main agent, the default, or choose a **continuous** one, with what each is good for. A continuous main agent was possible from the command line only.',
+  ], fixed: [
+    'When the time of a search is over, a continuous main agent that was waiting for news now ends at once. It could keep the search open until the end of its session.',
+  ] },
   { version: '1.27.6', date: '2026-12-30', title: 'Instruct any proof search from the command line', new: [
     '**oq.py prove instruct --campaign 6 --text "Read fact 12 before planning."** tells the main agent of a proof search what to change. It works for every search of your projects, also those started from the command line, which have no conversation. For a longer text, use **--file**.',
     '**oq.py prove instructions --campaign 6** shows what the main agent was told, by whom, and what it answered.',

@@ -27,7 +27,7 @@ log = open(os.environ["HOME"] + "/claude.log", "a")
 def out(structured=None, result=""):
     moved = {"claude-opus-5-1": {"outputTokens": 9}} if os.environ.get("FAKE_MOVED") and ("--mcp-config" in a or "lanes" in prompt) else {}
     print(json.dumps({"is_error": False, "result": result, "structured_output": structured, "modelUsage": {**moved, "claude-opus-5-5" if "--mcp-config" in a or "lanes" in prompt else "claude-sonnet-5-5": {"inputTokens": 5, "outputTokens": 5}}}))
-no_tools = os.environ.get("FAKE_NO_TOOLS") if "--mcp-config" in a else None
+no_tools = os.environ.get("FAKE_NO_TOOLS") if "--mcp-config" in a and "--json-schema" not in a else None
 if no_tools:
     open(os.environ["HOME"] + "/untouched.log", "a").write(json.dumps(prompt) + "\\n")
     if no_tools in ("listed", "once"):
@@ -37,7 +37,7 @@ if no_tools:
         no_tools = None
 if no_tools:
     out(result="The prover server never connected; here is unverified text.")
-elif "--mcp-config" in a:
+elif "--mcp-config" in a and "--json-schema" not in a:
     log.write("worker " + json.dumps(a) + "\\n")
     srv = json.loads(a[a.index("--mcp-config") + 1])["mcpServers"]["prover"]
     p = subprocess.Popen([srv["command"]] + srv["args"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)

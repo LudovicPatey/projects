@@ -98,7 +98,7 @@ test('the app offers the platform\'s prover only', () => {
 test('a verifier at its limit hands the check to the agents\' own AI, and is held', () => {
   const [calls, answer, held, steps, again] = python(`until = time.time() + 3600
 calls = []
-def ai(tool, prompt, schema, folder, model, web, timeout, effort=None):
+def ai(tool, prompt, schema, folder, model, web, timeout, effort=None, **kw):
     calls.append([tool, model])
     if tool == "codex":
         raise oq.LimitReached("ChatGPT reports that its limit is reached.", until, "codex")

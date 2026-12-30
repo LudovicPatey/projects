@@ -58,7 +58,7 @@ import webbrowser
 import zipfile
 import zlib
 
-VERSION = "1.27.6"
+VERSION = "1.27.7"
 # The oldest desktop app this engine runs in. Raise it, with the app's version, only when the app itself must change (main.js,
 # engine.js, or a module the packaged build lacks): its users then get the full installer instead of an engine update.
 MIN_SHELL_VERSION = "1.26.0"
@@ -2210,7 +2210,7 @@ def safe_env(tool=None, api=None):
     return env
 
 
-def provider_command(provider, schema_path, schema, out_path, workdir, model, web, effort=None):
+def provider_command(provider, schema_path, schema, out_path, workdir, model, web, effort=None, gate=None):
     if provider == "claude":
         # Grep: the lead is told to search facts.jsonl (every fact of the project, several MB) and a task.json can be large; with
         # Read alone neither could be searched, and Read refuses a file that large (16 December 2026). Both tools only read.
@@ -2219,11 +2219,13 @@ def provider_command(provider, schema_path, schema, out_path, workdir, model, we
         # task that reads untrusted project text; before 15 December 2026 every lead and conversation session connected to them.
         cmd = ["claude", "-p", "--output-format", "json", "--json-schema", json.dumps(schema),
                "--tools", tools, "--permission-mode", "dontAsk", "--strict-mcp-config"]
-        if web:
-            cmd += ["--allowedTools", "WebSearch"]
+        if web or gate:
+            cmd += ["--allowedTools", *(["mcp__prover"] if gate else []), *(["WebSearch"] if web else [])]
+        if gate:
+            cmd += ["--mcp-config", claude_tools(gate)]
     else:
         cmd = ["codex"] + (["--search"] if web else []) + ["exec", "--sandbox", "read-only", "--skip-git-repo-check", "--ephemeral", "--json",
-               "-C", str(workdir), "--output-schema", str(schema_path), "-o", str(out_path)]
+               *(["-c", codex_tools(gate)] if gate else []), "-C", str(workdir), "--output-schema", str(schema_path), "-o", str(out_path)]
     if model:
         cmd += ["--model", model]
     return cmd + reasoning_args(provider, effort) + (["-"] if provider == "codex" else [])
@@ -2438,12 +2440,12 @@ def write_task_file(path, data):
     pathlib.Path(path).write_text(text, encoding="utf-8")
 
 
-def ai_options(effort=None, procs=None):
-    """The optional arguments of run_ai, given only when set."""
-    return {**({"effort": effort} if effort else {}), **({"procs": procs} if procs is not None else {})}
+def ai_options(effort=None, procs=None, gate=None):
+    """The optional arguments of run_ai, given only when set. "gate" is the ProverGateway of an AI that also gets tools."""
+    return {**({"effort": effort} if effort else {}), **({"procs": procs} if procs is not None else {}), **({"gate": gate} if gate is not None else {})}
 
 
-def run_ai(provider, prompt, schema, workdir, model, web, timeout, effort=None, procs=None):
+def run_ai(provider, prompt, schema, workdir, model, web, timeout, effort=None, procs=None, gate=None):
     """Runs the AI on a task whose data is in a file of its folder, and checks that it read it: the answer repeats a value only
     that file holds. Without the check, an AI whose sandbox denied it the file answered "I could not read task.json" with nothing
     to do, and the task ended done with no result, again and again (codex on Windows, 7 December 2026). It is asked once more
@@ -2455,16 +2457,16 @@ def run_ai(provider, prompt, schema, workdir, model, web, timeout, effort=None, 
     except ValueError:
         data = None
     if not isinstance(data, dict) or not isinstance(schema, dict) or not isinstance(schema.get("properties"), dict):
-        return run_ai_once(provider, prompt, schema, workdir, model, web, timeout, **ai_options(effort, procs))
+        return run_ai_once(provider, prompt, schema, workdir, model, web, timeout, **ai_options(effort, procs, gate))
     check, original = secrets.token_hex(6), path.read_text(encoding="utf-8")
     path.write_text(json.dumps({"input_check": check, **data}, ensure_ascii=False, indent=1), encoding="utf-8")
     try:
-        return checked_run(provider, prompt, schema, workdir, model, web, timeout, path, check, **ai_options(effort, procs))
+        return checked_run(provider, prompt, schema, workdir, model, web, timeout, path, check, **ai_options(effort, procs, gate))
     finally:
         path.write_text(original, encoding="utf-8")  # a later run in this folder has its own check
 
 
-def checked_run(provider, prompt, schema, workdir, model, web, timeout, path, check, effort=None, procs=None):
+def checked_run(provider, prompt, schema, workdir, model, web, timeout, path, check, effort=None, procs=None, gate=None):
     schema = {**schema, "properties": {**schema["properties"], "input_check": {"type": "string"}}, "required": [*(schema.get("required") or []), "input_check"]}
     rule = f'\n\nCopy the value of "input_check" from the {path.name} JSON into "input_check" of your answer. If you cannot read that JSON, leave "input_check" empty.'
     asked = prompt + rule
@@ -2472,12 +2474,12 @@ def checked_run(provider, prompt, schema, workdir, model, web, timeout, path, ch
     # A tool that once could not read its folder gets its files in the prompt, when they fit; otherwise it reads them in its folder,
     # where it may well manage: an AI that once forgot to copy the check does not make every later task fail.
     sent_inline = provider in INLINE_INPUT and inlined is not None
-    answer, used, seconds = run_ai_once(provider, inlined if sent_inline else asked, schema, workdir, model, web, timeout, **ai_options(effort, procs))
+    answer, used, seconds = run_ai_once(provider, inlined if sent_inline else asked, schema, workdir, model, web, timeout, **ai_options(effort, procs, gate))
     if str(answer.get("input_check") or "").strip() != check and not sent_inline:
         # A large source can stay in its folder while the smaller task JSON is supplied directly.
         retry = inlined or inline_input(provider, asked, path.name, workdir, include_attachments=False)
         if retry is not None:
-            answer, used, more = run_ai_once(provider, retry, schema, workdir, model, web, timeout, **ai_options(effort, procs))
+            answer, used, more = run_ai_once(provider, retry, schema, workdir, model, web, timeout, **ai_options(effort, procs, gate))
             seconds = round(seconds + more, 3)
             sent_inline = True
             if str(answer.get("input_check") or "").strip() == check and inlined is not None and provider not in INLINE_INPUT:
@@ -2490,17 +2492,17 @@ def checked_run(provider, prompt, schema, workdir, model, web, timeout, path, ch
     return answer, used, seconds
 
 
-def run_ai_once(provider, prompt, schema, workdir, model, web, timeout, effort=None, procs=None):
+def run_ai_once(provider, prompt, schema, workdir, model, web, timeout, effort=None, procs=None, gate=None):
     model = exact_model(provider, model)
     check_model_hold(provider, model)
     schema_path, out_path = workdir / ".schema.json", workdir / ".answer.json"
     schema_path.write_text(json.dumps(schema), encoding="utf-8")
-    cmd = provider_command(provider, schema_path, schema, out_path, workdir, model, web, **({"effort": effort} if effort else {}))
+    cmd = provider_command(provider, schema_path, schema, out_path, workdir, model, web, **ai_options(effort, gate=gate))
     cmd[0] = shutil.which(cmd[0]) or cmd[0]
     api = provider == "claude" and claude_call_api()
     started = time.time()
     try:
-        p = run_tree(cmd, input=prompt, text=True, encoding="utf-8", errors="replace", cwd=str(workdir), env=safe_env(provider, api), timeout=timeout, procs=procs)
+        p = run_tree(cmd, input=prompt, text=True, encoding="utf-8", errors="replace", cwd=str(workdir), env={**safe_env(provider, api), **(TOOLS_ENV if gate else {})}, timeout=timeout, procs=procs)
     except subprocess.TimeoutExpired:
         raise RuntimeError(f"The AI did not finish within {timeout} seconds.")
     seconds = round(time.time() - started, 3)
@@ -4531,7 +4533,11 @@ class DanusRun:
                     safe_release(api, f"/api/ai/tasks/{s['task_id']}", s)
                     self.write(lease=None)
                 raise
-            c = api.post(f"/api/projects/{s['project_id']}/prover/campaigns", {"question_id": qid, **({"question_ids": qids} if len(qids) > 1 else {}), "goal": s.get("prompt") or ""})
+            # "periodic" is not sent: it would end the continuous lead another member runs on the same search. Without a session of this
+            # run, the platform still asks for a plan every 30 minutes.
+            leads = s.get("lead_mode") == "continuous"
+            c = api.post(f"/api/projects/{s['project_id']}/prover/campaigns", {"question_id": qid, **({"question_ids": qids} if len(qids) > 1 else {}), "goal": s.get("prompt") or "",
+                                                                             **({"lead_mode": "continuous"} if leads else {})})
             if len(qids) > 1 and c.get("question_ids") != qids:
                 raise Stop("This platform runs a proof search on one question at a time: update it, or choose one question.")
             s = self.write(campaign_id=c["id"], project_name=f"campaign {c['id']}")
@@ -4541,8 +4547,8 @@ class DanusRun:
             round_minutes = int(os.environ.get("OQ_PROVER_ROUND_MINUTES") or 30)
             opts = types.SimpleNamespace(
                 provider=provider, **prover_settings(provider, s, wait=True), verifier=verifier,
-                verifier_model=verifier_model_for(verifier), workers=s["workers"], lead=False, once=False,
-                round_seconds=max(1, min(round_minutes, s["minutes"] or round_minutes)) * minute, lead_seconds=60 * minute,
+                verifier_model=verifier_model_for(verifier), workers=s["workers"], lead=leads, once=False,
+                round_seconds=max(1, min(round_minutes, s["minutes"] or round_minutes)) * minute, lead_seconds=min(60, s["minutes"] or 60) * minute,
                 wait_poll=float(os.environ.get("OQ_PROVER_POLL") or 20), lead_beat=float(os.environ.get("OQ_PROVER_BEAT") or 900), verify_timeout=1800,
                 should_stop=ended, procs=procs, on_step=lambda text: self.step("text", text, "run"), on_fact=self.add_fact)
             while True:
@@ -4587,7 +4593,7 @@ class DanusRun:
                         time.sleep(min(60, poll))
                         continue
                     try:
-                        got = claim_round(api, c["id"], opts, False)
+                        got = claim_round(api, c["id"], opts, opts.lead)
                     except ApiError as e:
                         # A failure of the network or the server is waited out: one transient 500 ended the whole proof search
                         # (16 December 2026). A refusal (4xx) still ends it.
@@ -4601,7 +4607,7 @@ class DanusRun:
                         return
                     r, camp = got["round"], got["campaign"]
                     role = "lead" if r["kind"] == "lead" else f"agent {n}"
-                    what = "the lead's plan" if r["kind"] == "lead" else f"lane {r['lane'] + 1}" + (f": {r['lane_task']['title']}" if r.get("lane_task") else "")
+                    what = "the lead's session" if r.get("session") else "the lead's plan" if r["kind"] == "lead" else f"lane {r['lane'] + 1}" + (f": {r['lane_task']['title']}" if r.get("lane_task") else "")
                     self.agent(n, state="running", round=(self.read().get("agents") or {}).get(str(n), {}).get("round", 0) + 1, error=None)
                     self.step("text", f"Round {r['id']}: {what[:150]}{round_said(r)}", role)
                     began = time.time()
@@ -4943,10 +4949,15 @@ def clean_run(raw):
     # progress by an earlier version goes on with its own.
     if len(qids) > 1:
         raise Stop("A proof search works on one question. Start one for each: they run at the same time.")
+    lead_mode, workers = str(raw.get("lead_mode") or "periodic"), number("workers", 1, 7, limits["danus_workers"])
+    if lead_mode not in ("periodic", "continuous"):
+        raise Stop("The main agent plans periodically or continuously.")
+    if lead_mode == "continuous" and workers < 2:
+        raise Stop("A continuous main agent keeps one agent busy: choose at least 2 agents, or a periodic one.")
     return {"project_id": project, "question_id": qids[0] if qids else None, "question_ids": qids, "task_id": int(raw.get("task_id") or 0) or None, "prompt": prompt,
             "minutes": number("minutes", 0, 43200, 120), "stop_session": number("stop_session", 1, 100, limits["max_session_percent"]),
             "stop_weekly": number("stop_weekly", 1, 100, limits["max_weekly_percent"]), "on_limit": on_limit,
-            "workers": number("workers", 1, 7, limits["danus_workers"]), "finish_round": raw.get("finish_round", True) not in (False, 0, "0", "false", "no")}
+            "workers": workers, "lead_mode": lead_mode, "finish_round": raw.get("finish_round", True) not in (False, 0, "0", "false", "no")}
 
 
 DANUS_STEPS = 12  # the agents' latest steps that the platform shows
@@ -5153,7 +5164,9 @@ control the whole search:
    what you changed, or why you did not follow it. Leave "instructions" empty when there are none.
    facts.jsonl lists every fact of the project, one per line: search it (with grep, for several wordings and notations, such as
    0''' and \\emptyset''') before you write that the project has no result of some kind, and before you give a lane: a lane never asks
-   for what a fact or a note already settles. In "previous", a lane with "done" was reported finished, with its outcome: build on it,
+   for what a fact or a note already settles. The files give statements only. Your tools give the rest: fact_read, a fact in full with
+   its proof; fact_search and note_search, searches by meaning. Read in full the facts a member asks you to read, before you answer,
+   and the proofs your main decisions rest on, such as why a method stops or whether it extends. In "previous", a lane with "done" was reported finished, with its outcome: build on it,
    and give it again only with a task that says what is still missing.
 1. Update the route board, graded as below: the routes that changed, the new ones, and those of "routes_to_review".
 2. Write "summary": the mathematical verdict in a few sentences. "elaboration": the state, citing fact ids for what is established and
@@ -5299,6 +5312,9 @@ PROVER_TOOLS = [
 PROVER_ROLES = {
     "worker": ("fact_search", "fact_read", "note_search", "note_add", "fact_submit", "fact_verify", "guidance_read", "lane_done", "cite_result"),
     "lead": ("state", "set_guidance", "wait", "fact_search", "fact_read", "note_search", "note_add"),
+    # The periodic lead, which gives one answer: it only reads. Its files hold statements without proofs, so on 30 December 2026 it
+    # could not follow a member who asked it to compare two proofs.
+    "planner": ("fact_search", "fact_read", "note_search"),
 }
 LEAD_NOTE_KINDS = ("plan", "direction", "obstacle", "dead_end")
 
@@ -5677,6 +5693,8 @@ class ProverToolbox:
         end = min(time.time() + max(0.0, min(float(minutes), 20.0)) * 60, self.deadline - 60)
         last = self.notes[-1]["id"] if self.notes else 0
         while time.time() < end:
+            if (getattr(self.opts, "should_stop", None) or bool)():  # its time is up: a session of an hour would hold the whole run
+                return {"new_notes": 0, "minutes_left": 0, "ending": "The search is ending: save your last guidance if it changed, then end your answer."}
             got = self.api.get(f"/api/prover/campaigns/{self.campaign['id']}/notes?since={last}")
             new = got.get("notes") or []
             told = int(got.get("instructions_waiting") or 0) > self.instructions_seen
@@ -5962,19 +5980,31 @@ def tools_command(gateway, role="worker"):
     return me + ["prover-tools", f"--port={gateway.port}", f"--token={gateway.token}", f"--role={role}"]
 
 
-def worker_command(provider, gateway, workdir, model, web, role="worker", effort=None):
-    cmd = tools_command(gateway, role)
+TOOLS_ENV = {"MCP_TOOL_TIMEOUT": "7200000", "MCP_TIMEOUT": "60000"}
+
+
+def claude_tools(gateway):
+    """The tools of the round, as Claude's --mcp-config."""
+    cmd = tools_command(gateway, getattr(getattr(gateway, "toolbox", None), "role", "worker"))
+    return json.dumps({"mcpServers": {"prover": {"command": cmd[0], "args": cmd[1:]}}})
+
+
+def codex_tools(gateway):
+    """The tools of the round, as a setting of Codex. It asks before each call of an MCP tool, and `codex exec` can ask nobody: "MCP tool
+    call requires approval, but approval policy is never". On 8 December 2026 nine ChatGPT rounds on Windows ended in 30 seconds each
+    without reaching one tool."""
+    cmd = tools_command(gateway, getattr(getattr(gateway, "toolbox", None), "role", "worker"))
+    return "mcp_servers.prover={command=" + json.dumps(cmd[0]) + ",args=" + json.dumps(cmd[1:]) + ",tool_timeout_sec=7200,default_tools_approval_mode=\"approve\"}"
+
+
+def worker_command(provider, gateway, workdir, model, web, effort=None):
     if provider == "claude":
-        config = {"mcpServers": {"prover": {"command": cmd[0], "args": cmd[1:]}}}
         tools = "Read,WebSearch" if web else "Read"
-        out = ["claude", "-p", "--output-format", "json", "--mcp-config", json.dumps(config), "--strict-mcp-config", "--tools", tools,
+        out = ["claude", "-p", "--output-format", "json", "--mcp-config", claude_tools(gateway), "--strict-mcp-config", "--tools", tools,
                "--allowedTools", "mcp__prover", *(["WebSearch"] if web else []), "--permission-mode", "dontAsk"]
     else:
-        # Codex asks before each call of an MCP tool, and `codex exec` can ask nobody: "MCP tool call requires approval, but approval
-        # policy is never". On 8 December 2026 nine ChatGPT rounds on Windows ended in 30 seconds each without reaching one tool.
-        server = "{command=" + json.dumps(cmd[0]) + ",args=" + json.dumps(cmd[1:]) + ",tool_timeout_sec=7200,default_tools_approval_mode=\"approve\"}"
         out = ["codex"] + (["--search"] if web else []) + ["exec", "--sandbox", "read-only", "--skip-git-repo-check", "--ephemeral", "--json",
-                                                           "-c", f"mcp_servers.prover={server}", "-C", str(workdir)]
+                                                           "-c", codex_tools(gateway), "-C", str(workdir)]
     if model:
         out += ["--model", model]
     return out + reasoning_args(provider, effort) + (["-"] if provider == "codex" else [])
@@ -6064,7 +6094,7 @@ def prover_problem(campaign, toolbox, round_):
              notation_note(toolbox.notation and [{"symbol": e["symbol"], "meaning": e["meaning"], "note": e.get("note")} for e in toolbox.notation]),
              f"## The lead's guidance\n\n{g.get('summary') or ''}\n\n{g.get('guidance') or ''}" if g else "## The lead's guidance\n\nNone yet: start from the problem.",
              team_strategies_text(campaign.get("team_strategies"), campaign.get("related_strategies")) if getattr(toolbox, "role", "") == "lead" else "",
-             instructions_text(campaign, getattr(toolbox, "role", "") == "lead"),
+             instructions_text(campaign, getattr(toolbox, "role", "") in ("lead", "planner")),
              closest_text(toolbox) if round_ is not None else "",
              f"## Your lane: {lane['title']}\n\n{lane['task']}" if lane else "## Your lane\n\nFree: choose the most useful open direction.",
              lane_history(campaign, round_, campaign.get("recent_rounds")) if lane else "",
@@ -6226,7 +6256,7 @@ def prover_round(api, campaign, round_, opts):
         model = getattr(opts, "lead_model", opts.model) if lead else opts.model
         effort = getattr(opts, "lead_effort" if lead else "worker_effort", None)
         limit = opts.lead_seconds if session else opts.round_seconds
-        box = ProverToolbox(api, campaign, round_, opts, workdir, "lead" if session else "worker", time.time() + limit)
+        box = ProverToolbox(api, campaign, round_, opts, workdir, "lead" if session else "planner" if lead else "worker", time.time() + limit)
         box.question = questions_text(api, campaign)
         stalled = lead and round_.get("escalation") in ("stalled", "advised")
         advice = box.advice = ask_adviser(campaign, box, opts) if stalled else None
@@ -6258,7 +6288,11 @@ def prover_round(api, campaign, round_, opts):
                                                            "related_strategies": campaign.get("related_strategies") or []},
                                                           ensure_ascii=False, indent=1), encoding="utf-8")
             prompt = f"{SAFETY}\n\n" + PROVER_LEAD.format(minutes=max(1, round(lead_answer / 60)), lanes=max(1, opts.workers * 2), rules=PROVER_RULES, strategy=PROVER_STRATEGY) + stalled + "\n\nRead lead.json in the current folder to begin."
-            answer, model, seconds = run_ai(opts.provider, prompt, PROVER_SCHEMAS["lead"], workdir, model, True, lead_answer, **ai_options(effort, getattr(opts, "procs", None)))
+            gate = ProverGateway(box)
+            try:
+                answer, model, seconds = run_ai(opts.provider, prompt, PROVER_SCHEMAS["lead"], workdir, model, True, lead_answer, **ai_options(effort, getattr(opts, "procs", None), gate))
+            finally:
+                gate.close()
             round_["ran"] = getattr(LAST_RUN, "models", None) if opts.provider == "claude" else None
             note_moved(opts, round_)
             box.saw("cited", box.named(answer.get("summary"), answer.get("elaboration"), answer.get("guidance"), json.dumps(answer.get("lanes") or [], ensure_ascii=False)))
@@ -6277,10 +6311,10 @@ def prover_round(api, campaign, round_, opts):
         started = time.time()
         try:
             model = exact_model(opts.provider, model)
-            cmd = worker_command(opts.provider, gate, workdir, model, True, box.role, **({"effort": effort} if effort else {}))
+            cmd = worker_command(opts.provider, gate, workdir, model, True, **({"effort": effort} if effort else {}))
             cmd[0] = shutil.which(cmd[0]) or cmd[0]
             paid = opts.provider == "claude" and claude_call_api()
-            env = {**safe_env(opts.provider, paid), "MCP_TOOL_TIMEOUT": "7200000", "MCP_TIMEOUT": "60000"}
+            env = {**safe_env(opts.provider, paid), **TOOLS_ENV}
             role = PROVER_LEAD_SESSION.format(minutes=round(limit / 60), lanes=max(2, opts.workers * 2), rules=PROVER_RULES, strategy=PROVER_STRATEGY) if session else PROVER_WORKER.format(rules=PROVER_RULES, minutes=round(limit / 60))
             role += stalled
             prompt = f"{SAFETY}\n\n{role}\n\nRead PROBLEM.md in the current folder to begin."
@@ -8564,7 +8598,7 @@ def parser():
     pt = sub.add_parser("prover-tools", help=argparse.SUPPRESS)
     pt.add_argument("--port", type=int, required=True)
     pt.add_argument("--token", required=True)
-    pt.add_argument("--role", choices=["worker", "lead"], default="worker")
+    pt.add_argument("--role", choices=sorted(PROVER_ROLES), default="worker")
     pt.set_defaults(fn=cmd_prover_tools)
     return ap
 
@@ -8643,7 +8677,7 @@ label.f{display:grid;gap:4px;margin-bottom:12px;font-weight:650;font-size:13px}l
 .ver small,.ver button,.ver a{font-size:inherit}.ver button{all:unset;cursor:pointer;font-weight:650;color:var(--accent);margin-top:5px}
 .ver a{color:inherit}.ver button,.ver a{min-height:26px;line-height:26px;text-underline-offset:3px}.ver button:hover{text-decoration:underline}
 .update{display:flex;align-items:center;justify-content:space-between;gap:12px;background:var(--soft);border-color:transparent}.update div{display:grid;min-width:0}.update span{color:var(--muted);font-size:13px}
-.run-form h3{font-size:13px;margin:0 0 8px}.run-form textarea{width:100%;padding:8px 10px;border:1px solid var(--line);border-radius:9px;background:var(--panel);color:var(--text);font:inherit;resize:vertical}.run-btn{width:100%;padding:12px;margin-top:14px;font-size:15px}.advice .warns{margin:0;padding-left:18px;color:var(--warn)}.run-form h3{margin:14px 0 8px}.run-presets{margin-bottom:10px}
+.run-form h3{font-size:13px;margin:0 0 8px}.run-form textarea{width:100%;padding:8px 10px;border:1px solid var(--line);border-radius:9px;background:var(--panel);color:var(--text);font:inherit;resize:vertical}.run-btn{width:100%;padding:12px;margin-top:14px;font-size:15px}.advice .warns{margin:0;padding-left:18px;color:var(--warn)}.run-form h3{margin:14px 0 8px}.run-presets{margin-bottom:10px}.presets.lead-modes{grid-template-columns:repeat(2,minmax(0,1fr))}.preset:has(input:disabled){cursor:default;opacity:.6}.preset:has(input:disabled):hover{border-color:var(--line)}
 .err{padding:10px 12px;border-radius:9px;background:var(--badbg);color:var(--bad);margin-bottom:12px;overflow-wrap:anywhere}.row .err{margin:8px 0 0;white-space:pre-line;font-size:13px}.note{padding:10px 12px;border-radius:9px;background:var(--soft);font-size:13px;margin:10px 0}.code{font:700 20px ui-monospace,Menlo,monospace;letter-spacing:.06em}
 .steps{display:grid;gap:4px;margin:0 0 14px;padding:0;list-style:none;counter-reset:s}.steps li{display:flex;gap:12px;align-items:flex-start;padding:8px 0}.steps li>span{display:grid;min-width:0}.steps small{color:var(--muted)}.steps i{flex:none;width:24px;height:24px;border-radius:50%;display:grid;place-items:center;background:var(--line);font-style:normal;font-size:12px;font-weight:800}.steps li.ok i{background:var(--good);color:#fff}.steps li.ok b{color:var(--muted)}.steps li.next i{background:var(--accent);color:#fff}
 fieldset.billing{border:0;margin:0 0 10px;padding:0;display:grid;gap:4px;min-width:0}.bill-q{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:6px 18px;align-items:baseline;margin:2px 0}.bill-l{color:var(--muted);font-size:13px}.bill-opts{display:flex;flex-wrap:wrap;gap:2px 20px;min-width:0}.bill-sum{margin:4px 0 6px;color:var(--muted);font-size:13px;line-height:1.45}@media(max-width:620px){.bill-q{grid-template-columns:1fr;gap:2px}.bill-q .bill-l{margin-top:6px}}.api-box{margin:2px 0 4px;padding:4px 14px 12px;border:1px solid var(--line);border-radius:9px;display:grid;gap:8px}.api-box>.row{padding:10px 0;border-top:0}.api-box>.row+.row{border-top:1px solid var(--line)}.api-box .f{margin:0}.api-box>.f:last-child{padding-top:12px;border-top:1px solid var(--line)}.cap-row{display:flex;gap:8px;align-items:center}.row small.debug-state{margin-top:6px;color:var(--text);font-weight:500}.api-box .row .actions{flex-wrap:nowrap;flex-shrink:0;width:auto}.cap-row input{max-width:140px}fieldset.billing legend{font-weight:650;margin:0 0 4px;padding:0}
@@ -8727,7 +8761,7 @@ details.adv[open] summary{margin-bottom:8px}
   .tiles>.tile:last-child:nth-child(odd){grid-column:1/-1}
   .tile>b{font-size:20px}.hours{gap:8px}.wrow{grid-template-columns:minmax(0,1fr)}
   .mode-pick{grid-template-columns:minmax(0,1fr)}.savebar{padding:10px;font-size:13px}.savebar .btn{padding-inline:12px}
-  .run-form textarea{min-height:90px}.run-presets{grid-template-columns:1fr}
+  .run-form textarea{min-height:90px}.run-presets,.presets.lead-modes{grid-template-columns:1fr}
   .check{align-items:flex-start}.check input{margin-top:4px}input.switch{margin-top:0}
   .source-mobile{display:block;color:var(--muted);text-align:center;margin:24px 0 0}
 }
@@ -9036,7 +9070,7 @@ const runChoices=o=>{const a=danusAdvice(R.goal);return[['suggested','Suggested'
  ['short','Short try','1 agent, 1 h. A first look; it ends at a usage limit.',{workers:1,minutes:60,on_limit:'stop',finish_round:1}],
  ['long','Long run','1 agent, 8 h. Waits through usage limits and continues by itself.',{workers:1,minutes:480,on_limit:'resume',finish_round:1}],
  ['team','Team','3 agents, 4 h. Give each a different angle in Instructions.',{workers:3,minutes:240,on_limit:'resume',finish_round:1}]]};
-const applyChoice=id=>{const c=runChoices(O[R.project_id]||{}).find(x=>x[0]===id);R.preset=id;if(c)Object.assign(R,c[3])};
+const applyChoice=id=>{const c=runChoices(O[R.project_id]||{}).find(x=>x[0]===id);R.preset=id;if(c)Object.assign(R,{lead_mode:'periodic'},c[3])};
 const proofDrafts={};
 // The roles whose model is typed ("Other model…"). The models were suggestions of a text field, which a browser filters by the text
 // already in it: with a model saved, such as claude-opus-5-5, no other one was ever offered (22 December 2026).
@@ -9054,7 +9088,13 @@ const proofModels=()=>{const p=proverTool(S.danus),cfg=S.models?.prover;if(!cfg)
  const n=proofDiffs();return`<div class="grid proof-models">${n?`<div class=defaults><span><b>${n} of these ${n===1?'differs':'differ'} from the defaults.</b> A search you start with your own choices proposes them again next time.</span><button class=btn data-a=defaults-proof title="Puts the default models and efforts back in this form. A search under way keeps its own; nothing starts.">Reset to defaults</button></div>`:''}${inputs('Main agent', 'lead_model','lead_effort')}${inputs('Sub-agents','model','worker_effort')}${spare?`<p class="hint proof-adaptive" aria-live=polite><b>Adaptive</b>, the default, uses ${e(spare[0])} for every plan and every round: of your Claude models, it is the strongest measured in mathematics. If Claude’s safety check moves a round to an earlier version, ${e(spare[1])} takes the hard rounds for ${MOVED_H} hours.${proofModelChanged('lead_model')||PO[p+'lead_model']||proofModelChanged('model')||PO[p+'model']?' A model you choose does all the work of its role.':''}</p>`:''}${pair?`<p class="hint proof-adaptive" aria-live=polite>${proofModelChanged('lead_model')||PO[p+'lead_model']?`<b>Main agent:</b> the model you chose writes every plan. <b>Adaptive</b>, the default, is ${e(pair[0])}, with one plan by ${e(pair[1])} when the search stalls.`:`<b>Adaptive main agent:</b> ${e(pair[0])} writes the plans. After two plans in a row without substantial progress, ${e(pair[1])}, stronger and heavier on your plan, writes the next one, then ${e(pair[0])} leads again.`}<br>${proofModelChanged('model')||PO[p+'model']?`<b>Sub-agents:</b> the model you chose does every round. <b>Adaptive</b>, the default, is ${e(pair[0])} for most rounds and ${e(pair[1])} for the hard ones.`:`<b>Adaptive sub-agents:</b> ${e(pair[0])} starts each task. ${e(pair[1])} takes the tasks the main agent marks as the main obstacle and those a round left unfinished: at most half of the rounds.`}${proofModelChanged('lead_model')&&proofModelChanged('model')?'':`<br>If ${e(pair[1])} reaches its own limit, ${e(pair[0])} does its share.`}</p>`:''}${`<p class="hint proof-adaptive"><b>When a search stalls</b>, after two plans in a row without substantial progress, an adviser reads the problem and the routes tried, and proposes other approaches. It is the AI that checks the proofs, or a fresh session of the same AI if you have only one. The main agent stays in charge.</p>`}</div>`};
 // What already draws on the same subscription when a run is added.
 const beforeRun=()=>{const a=activeRuns(),n=a.reduce((x,r)=>x+(r.workers||1),0),w=S.running?S.limits.agents||1:0;return a.length||w?`<div class=note><b>Already at work on this computer:</b> ${[a.length?`${plural(a.length,'proof search','proof searches')} with ${plural(n,'agent')}`:'',w?`${plural(w,'agent')} on background tasks`:''].filter(Boolean).join(', and ')}. All share your subscription: one more search reaches its limits sooner. It has its own time, agents, conversation and Stop.</div>`:''};
-const runForm=()=>{const l=S.limits;if(!R||!S.projects.some(p=>p.id===R.project_id&&!p.paused)){R={project_id:(S.projects.find(p=>!p.paused)||{}).id||0,goal:'',prompt:R?.prompt||'',minutes:360,stop_session:Math.min(40,l.max_session_percent),stop_weekly:Math.min(50,l.max_weekly_percent),on_limit:'resume',workers:l.danus_workers,finish_round:1,preset:'suggested'};applyChoice('suggested')}
+// How the main agent plans (asked on 30 December 2026): periodic unless changed here, for each search. A continuous one needs a second agent.
+const LEADS=[['periodic','Periodic','Default. One plan about every 30 minutes; in between, that agent proves too. Uses less of your subscription. A finished task or a new result can wait for the next plan.'],['continuous','Continuous','One agent only leads, and changes the tasks within minutes of each report. Uses more of your subscription, and one agent fewer proves: best with many agents, at least 2.']];
+const leadMode=()=>R.lead_mode==='continuous'&&R.workers>1?'continuous':'periodic';
+const leadChoice=()=>`<h3>How the main agent plans</h3><div class="presets lead-modes" role=radiogroup aria-label="How the main agent plans">${LEADS.map(([id,label,desc])=>`<label class="preset ${leadMode()===id?'on':''}"><input type=radio name=leadmode data-r=lead_mode value=${id} ${leadMode()===id?'checked':''} ${id==='continuous'&&R.workers<2?'disabled':''}><b>${label}</b><small>${desc}</small></label>`).join('')}</div>`;
+// The cards follow the choice and the number of agents without drawing the form again, which would end a drag of the slider.
+const syncLead=()=>{R.lead_mode=leadMode();document.querySelectorAll('[data-r=lead_mode]').forEach(x=>{x.disabled=x.value==='continuous'&&R.workers<2;x.checked=x.value===R.lead_mode;x.closest('.preset').classList.toggle('on',x.checked)})};
+const runForm=()=>{const l=S.limits;if(!R||!S.projects.some(p=>p.id===R.project_id&&!p.paused)){R={project_id:(S.projects.find(p=>!p.paused)||{}).id||0,goal:'',prompt:R?.prompt||'',minutes:360,stop_session:Math.min(40,l.max_session_percent),stop_weekly:Math.min(50,l.max_weekly_percent),on_limit:'resume',workers:l.danus_workers,lead_mode:'periodic',finish_round:1,preset:'suggested'};applyChoice('suggested')}
   // The questions of the project are loaded whenever they are missing: after a run starts (O is emptied), or after a load that failed.
   if(!O[R.project_id]&&!((OF[R.project_id]||0)>Date.now()))options();
  if(!S.projects.length)return'<section class=panel><div class=empty>Join a project on the platform first.</div></section>';
@@ -9065,7 +9105,7 @@ const runForm=()=>{const l=S.limits;if(!R||!S.projects.some(p=>p.id===R.project_
  const pb=proverProblem(S.danus);return`<section class="panel run-form">${beforeRun()}${proverPanel(S.danus,pb)}${S.projects.length>1?`<label class="f run-project">Project<select data-r=project_id>${S.projects.map(p=>`<option value=${p.id} ${p.id===R.project_id?'selected':''} ${p.paused?'disabled':''}>${e(p.title)}${p.paused?' (paused)':''}</option>`).join('')}</select></label>`:''}${questionTree(o)}
 <h3>How long, and with how many agents</h3><div class="presets run-presets" role=radiogroup aria-label="Settings of the run">${ch.map(([id,label,desc])=>`<label class="preset ${R.preset===id?'on':''}"><input type=radio name=rpreset data-rp=${id} ${R.preset===id?'checked':''}><b>${label}</b><small>${e(desc)}</small></label>`).join('')}</div>
 <details class=adv data-keep=danus-instructions ${OPEN.has('danus-instructions')?'open':''}><summary>Instructions for the agents (optional)<span id=rpw>${(R.prompt||'').trim()?' · written':''}</span></summary><label class=f><small>Given to every agent of this search with its goal, for example a case to try first or a method to avoid. If a search is already under way on the goal, they go to its lead.</small><textarea data-r=prompt rows=4 maxlength=4000 aria-label="Instructions for the agents" placeholder="For example: focus on the case k = 3">${e(R.prompt)}</textarea></label></details>
-<details class=adv data-keep=danus-advanced ${OPEN.has('danus-advanced')?'open':''}><summary>Advanced: models, agents, time and limits${R.preset==='custom'?' (custom)':''}${proofDiffs()?`<span> · ${proofDiffs()} changed from the defaults</span>`:''}</summary>${proofModels()}<div class=grid><div><label class=f><span>Parallel agents: <span id=rw>${R.workers}</span></span><small>More agents use your subscription faster.</small><input type=range min=1 max=7 data-r=workers value="${R.workers}"></label><label class=f>Running time (minutes)<small>Time spent waiting does not count.${S.danus.engine==='claude'?' Required with Claude.':' 0 means no time limit.'}</small><input type=number required min=${S.danus.engine==='claude'?1:0} max=43200 step=1 data-r=minutes value="${R.minutes}"></label><label class=check title="A round stopped in the middle is lost: nothing of it is kept for a later run."><input type=checkbox data-r=finish_round ${R.finish_round?'checked':''}> <span><b>Let each agent finish its round</b> when the time is up, at most 60 more minutes. Otherwise all stop at once.</span></label></div><div>${S.danus.engine==='claude'?`<div class=note>Claude does not report its usage percentage. The run stops at this time, or when Claude reports a limit. Your daily caps of the Limits page do not apply to it.</div>`:`<label class=f><span>Session usage reaches <span id=rs>${R.stop_session}</span>%</span><small>Your general limit is ${l.max_session_percent}%.</small><input type=range min=1 max=${l.max_session_percent} step=1 data-r=stop_session value="${R.stop_session}"></label><label class=f><span>Weekly usage reaches <span id=rk>${R.stop_weekly}</span>%</span><small>Your general limit is ${l.max_weekly_percent}%.</small><input type=range min=1 max=${l.max_weekly_percent} step=1 data-r=stop_weekly value="${R.stop_weekly}"></label>`}<h3>When a usage limit is reached</h3><label class=check><input type=radio name=onlimit data-r=on_limit value=stop ${R.on_limit==='stop'?'checked':''}> <span><b>End the run</b></span></label><label class=check><input type=radio name=onlimit data-r=on_limit value=resume ${R.on_limit==='resume'?'checked':''}> <span><b>Wait, and continue after the reset</b></span></label></div></div></details>
+<details class=adv data-keep=danus-advanced ${OPEN.has('danus-advanced')?'open':''}><summary>Advanced: models, agents, time and limits${R.preset==='custom'?' (custom)':''}${proofDiffs()?`<span> · ${proofDiffs()} changed from the defaults</span>`:''}</summary>${proofModels()}<div class=grid><div><label class=f><span>Parallel agents: <span id=rw>${R.workers}</span></span><small>More agents use your subscription faster.</small><input type=range min=1 max=7 data-r=workers value="${R.workers}"></label><label class=f>Running time (minutes)<small>Time spent waiting does not count.${S.danus.engine==='claude'?' Required with Claude.':' 0 means no time limit.'}</small><input type=number required min=${S.danus.engine==='claude'?1:0} max=43200 step=1 data-r=minutes value="${R.minutes}"></label><label class=check title="A round stopped in the middle is lost: nothing of it is kept for a later run."><input type=checkbox data-r=finish_round ${R.finish_round?'checked':''}> <span><b>Let each agent finish its round</b> when the time is up, at most 60 more minutes. Otherwise all stop at once.</span></label></div><div>${S.danus.engine==='claude'?`<div class=note>Claude does not report its usage percentage. The run stops at this time, or when Claude reports a limit. Your daily caps of the Limits page do not apply to it.</div>`:`<label class=f><span>Session usage reaches <span id=rs>${R.stop_session}</span>%</span><small>Your general limit is ${l.max_session_percent}%.</small><input type=range min=1 max=${l.max_session_percent} step=1 data-r=stop_session value="${R.stop_session}"></label><label class=f><span>Weekly usage reaches <span id=rk>${R.stop_weekly}</span>%</span><small>Your general limit is ${l.max_weekly_percent}%.</small><input type=range min=1 max=${l.max_weekly_percent} step=1 data-r=stop_weekly value="${R.stop_weekly}"></label>`}<h3>When a usage limit is reached</h3><label class=check><input type=radio name=onlimit data-r=on_limit value=stop ${R.on_limit==='stop'?'checked':''}> <span><b>End the run</b></span></label><label class=check><input type=radio name=onlimit data-r=on_limit value=resume ${R.on_limit==='resume'?'checked':''}> <span><b>Wait, and continue after the reset</b></span></label></div></div>${leadChoice()}</details>
 <div id=adv>${adviceBox()}</div><div class=note id=runsum aria-live=polite>${runSummary(time)}</div><button class="btn primary run-btn" data-a=danusrun ${pb?'disabled title="Choose an AI that is installed and signed in first"':R.goal?'title="Starts this search now, beside those already running"':'disabled title="Choose the question to work on first"'}>▶ Start proving</button>${R.goal?'':'<small class=run-missing>Choose a question above to start.</small>'}</section>`};
 // What to choose for a goal: a question is deepened by few agents for longer. Each agent first spends a round reading the project
 // (often 20-30 minutes with Claude): a short run stops there.
@@ -9086,7 +9126,7 @@ function compareLimits(){
   return `<div class=run-match><span>General limits · ${l.max_session_percent}% session · ${l.max_weekly_percent}% weekly</span>
     <button class=link data-a=match-limits title="Copy both percentages to this draft only. Adjust them under Advanced before starting.">Use general limits for this run</button></div>`
 }
-const runSummary=t=>`<b>${R.minutes?t:'No time limit'}</b>${R.minutes&&R.finish_round?' plus time to finish the current round':''}.
+const runSummary=t=>`<b>${R.minutes?t:'No time limit'}</b>${R.minutes&&R.finish_round?' plus time to finish the current round':''}.${leadMode()==='continuous'?` One agent leads all the time, ${plural(R.workers-1,'agent')} ${R.workers===2?'proves':'prove'}.`:''}
   ${S.danus.engine==='claude'?'When Claude reports a limit':`At <b>${R.stop_session}%</b> session or <b>${R.stop_weekly}%</b> weekly usage`},
   ${R.on_limit==='resume'?(R.minutes?'the run pauses until the reset.':'<b>the run resumes after each reset until you stop it.</b>'):'the run ends.'}${compareLimits()}`;
 // The goals of a project (its questions and waiting requests), read from the platform. They are loaded ahead, for each active
@@ -9513,8 +9553,8 @@ document.addEventListener('click',ev=>{pressing=false;const b=ev.target.closest(
   if(x==='danusrun'){
   const time=document.querySelector('[data-r=minutes]');
   if(time&&!time.validity.valid){time.closest('details').open=true;time.reportValidity();return}
-  document.activeElement?.blur();const g=R.goal||'',b={...proofSettings(),project_id:R.project_id,prompt:R.prompt,minutes:R.minutes,stop_session:R.stop_session,stop_weekly:R.stop_weekly,on_limit:R.on_limit,workers:R.workers,finish_round:!!R.finish_round,task_id:g[0]==='t'?+g.slice(1):null,question_id:g[0]==='q'?+g.slice(1):null};if(!g){render();return}if(b.task_id)b.request_question=((O[R.project_id]?.requests||[]).find(q=>q.id===b.task_id)||{}).question_id||null;const blank=[...document.querySelectorAll('.proof-models input[required]')].find(x=>!x.value.trim());if(blank){const d=blank.closest('details');if(d)d.open=true;blank.focus();blank.reportValidity();return}if(R.on_limit==='resume'&&!R.minutes&&!confirm('This run continues after every reset until you stop it. Start it?'))return;if(!(S.danus.prover_accepted||{})[proverTool(S.danus)]){if(!confirm(PROVER_WARNING(S.danus)))return;b.accept=true}call('/api/danus/run',b).then(d=>{if(msg||!d?.run)return;O={};R.goal='';R.prompt='';openRun(d.run)})}if(x==='useadvice'){const a=danusAdvice(R.goal);R.workers=a.workers;R.minutes=a.minutes;render()}});
-document.addEventListener('pointerdown',()=>{pressing=true});for(const n of ['pointerup','pointercancel'])document.addEventListener(n,()=>setTimeout(()=>{pressing=false},0));document.addEventListener('input',ev=>{const t=ev.target;if(t.dataset.proofSetting)proofSettings()[t.dataset.proofSetting]=t.value.trim();if(t.id==='prover-question'){PC.draft=t.value;fitQuestion(t);return}if(t.id==='fc-q'){FC.q=t.value;FC.pages.used=1;const l=document.getElementById('fc-list');if(l&&FC.data)l.innerHTML=consultedRows(curRun());return}if(t.dataset.c){CF[t.dataset.c]=t.value;connectErr=''}if(t.dataset.b&&BD){const k=t.dataset.b;BD[k]=k==='enabled'?t.checked:k==='folder'?t.value:+t.value;document.getElementById('backup-note').textContent=backupNotice()}if(t.dataset.l){draft[t.dataset.l]=t.type==='text'?t.value:+t.value;if(t.type==='range'){t.closest('label').firstChild.textContent=t.closest('label').firstChild.textContent.replace(/\d+%/,t.value+'%')}syncPreset();syncDefaults();refreshBar()}if(t.dataset.goal&&R){R.goal=t.dataset.goal;if(R.preset!=='custom')applyChoice(R.preset);redrawControl(t);return}if(t.dataset.k){draft.kinds=[...document.querySelectorAll('[data-k]')].filter(x=>x.checked).map(x=>x.dataset.k);render()}if(t.dataset.r&&R){const k=t.dataset.r;R[k]=k==='finish_round'?(t.checked?1:0):['prompt','on_limit'].includes(k)?t.value:+t.value;if(k==='prompt'){const w=document.getElementById('rpw');if(w)w.textContent=t.value.trim()?' · written':''}if(['workers','minutes','on_limit','finish_round','stop_session','stop_weekly'].includes(k)&&R.preset!=='custom'){R.preset='custom';OPEN.add('danus-advanced');document.querySelectorAll('[data-rp]').forEach(x=>{x.checked=false;x.closest('.preset')?.classList.remove('on')})}if(k==='project_id'){R.goal='';if(R.preset!=='custom')applyChoice(R.preset);options();redrawControl(t)}const set=(i,v)=>{const x=document.getElementById(i);if(x)x.textContent=v};if(k==='workers')set('rw',t.value);if(k==='stop_session')set('rs',t.value);if(k==='stop_weekly')set('rk',t.value);const n=document.getElementById('runsum');if(n)n.innerHTML=runSummary(R.minutes?fmtMin(R.minutes):'no time limit');const ad=document.getElementById('adv');if(ad)ad.innerHTML=adviceBox()}});
+  document.activeElement?.blur();const g=R.goal||'',b={...proofSettings(),project_id:R.project_id,prompt:R.prompt,minutes:R.minutes,stop_session:R.stop_session,stop_weekly:R.stop_weekly,on_limit:R.on_limit,workers:R.workers,lead_mode:leadMode(),finish_round:!!R.finish_round,task_id:g[0]==='t'?+g.slice(1):null,question_id:g[0]==='q'?+g.slice(1):null};if(!g){render();return}if(b.task_id)b.request_question=((O[R.project_id]?.requests||[]).find(q=>q.id===b.task_id)||{}).question_id||null;const blank=[...document.querySelectorAll('.proof-models input[required]')].find(x=>!x.value.trim());if(blank){const d=blank.closest('details');if(d)d.open=true;blank.focus();blank.reportValidity();return}if(R.on_limit==='resume'&&!R.minutes&&!confirm('This run continues after every reset until you stop it. Start it?'))return;if(!(S.danus.prover_accepted||{})[proverTool(S.danus)]){if(!confirm(PROVER_WARNING(S.danus)))return;b.accept=true}call('/api/danus/run',b).then(d=>{if(msg||!d?.run)return;O={};R.goal='';R.prompt='';openRun(d.run)})}if(x==='useadvice'){const a=danusAdvice(R.goal);R.workers=a.workers;R.minutes=a.minutes;render()}});
+document.addEventListener('pointerdown',()=>{pressing=true});for(const n of ['pointerup','pointercancel'])document.addEventListener(n,()=>setTimeout(()=>{pressing=false},0));document.addEventListener('input',ev=>{const t=ev.target;if(t.dataset.proofSetting)proofSettings()[t.dataset.proofSetting]=t.value.trim();if(t.id==='prover-question'){PC.draft=t.value;fitQuestion(t);return}if(t.id==='fc-q'){FC.q=t.value;FC.pages.used=1;const l=document.getElementById('fc-list');if(l&&FC.data)l.innerHTML=consultedRows(curRun());return}if(t.dataset.c){CF[t.dataset.c]=t.value;connectErr=''}if(t.dataset.b&&BD){const k=t.dataset.b;BD[k]=k==='enabled'?t.checked:k==='folder'?t.value:+t.value;document.getElementById('backup-note').textContent=backupNotice()}if(t.dataset.l){draft[t.dataset.l]=t.type==='text'?t.value:+t.value;if(t.type==='range'){t.closest('label').firstChild.textContent=t.closest('label').firstChild.textContent.replace(/\d+%/,t.value+'%')}syncPreset();syncDefaults();refreshBar()}if(t.dataset.goal&&R){R.goal=t.dataset.goal;if(R.preset!=='custom')applyChoice(R.preset);redrawControl(t);return}if(t.dataset.k){draft.kinds=[...document.querySelectorAll('[data-k]')].filter(x=>x.checked).map(x=>x.dataset.k);render()}if(t.dataset.r&&R){const k=t.dataset.r;R[k]=k==='finish_round'?(t.checked?1:0):['prompt','on_limit','lead_mode'].includes(k)?t.value:+t.value;if(k==='prompt'){const w=document.getElementById('rpw');if(w)w.textContent=t.value.trim()?' · written':''}if(['workers','minutes','on_limit','lead_mode','finish_round','stop_session','stop_weekly'].includes(k)&&R.preset!=='custom'){R.preset='custom';OPEN.add('danus-advanced');document.querySelectorAll('[data-rp]').forEach(x=>{x.checked=false;x.closest('.preset')?.classList.remove('on')})}if(k==='project_id'){R.goal='';if(R.preset!=='custom')applyChoice(R.preset);options();redrawControl(t)}const set=(i,v)=>{const x=document.getElementById(i);if(x)x.textContent=v};if(k==='workers')set('rw',t.value);if(k==='workers'||k==='lead_mode')syncLead();if(k==='stop_session')set('rs',t.value);if(k==='stop_weekly')set('rk',t.value);const n=document.getElementById('runsum');if(n)n.innerHTML=runSummary(R.minutes?fmtMin(R.minutes):'no time limit');const ad=document.getElementById('adv');if(ad)ad.innerHTML=adviceBox()}});
 document.addEventListener('change',ev=>{const t=ev.target,d=t.dataset||{};if('agents'in d){const n=+t.value;t.blur();return call('/api/limits',{agents:n}).then(()=>{if(!msg&&draft)draft.agents=S.limits.agents})}if(d.rp&&R){applyChoice(d.rp);redrawControl(t);return}if(d.pk){draft.procedures={...(draft.procedures||{}),[d.pk]:t.checked};redrawControl(t)}if('autop'in d){draft.auto_procedures=t.checked;redrawControl(t)}
  if(d.preset&&d.preset!=='custom'){Object.assign(draft,PRESETS[d.preset][2]);redrawControl(t)}if(d.preset==='custom')syncPreset('custom')
  if('hall'in d){draft.hours=t.checked?'':'9-18';redrawControl(t)}if(d.h!==undefined){const v=[...document.querySelectorAll('[data-h]')].map(x=>x.value);draft.hours=v[0]===v[1]?'':v.join('-');redrawControl(t)}
