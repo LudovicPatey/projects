@@ -2,6 +2,9 @@
 // improvements, `fixed` lists bugs, each in one sentence a member understands. A version is released only with its entry here
 // (tests/client-changelog.test.mjs compares the first one with VERSION in client/oq.py).
 export const CLIENT_VERSIONS = [
+  { version: '1.27.15', date: '2026-12-30', title: 'A verified proof survives a moment of trouble on the site', new: [], fixed: [
+    'When the site answered with an error at the moment a proof search recorded a **verified proof**, a cited result or a check, that work was lost. The client now sends it again for almost a minute, and the site records it only once.',
+  ] },
   { version: '1.27.14', date: '2026-12-30', title: 'Good proofs are no longer disputed for matters of writing', new: [], fixed: [
     'When a computer checks a proof of another one again, it now refuses it only for a **defect of substance**: a false claim, or a gap that needs a new idea. Points of writing, such as a missing citation, an undefined symbol, a numbering or a flaw in a remark, are listed on the fact with their correction, and the fact stays usable. Before, more than half of these checks disputed the fact, and the search lost all that rested on it.',
   ] },

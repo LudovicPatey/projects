@@ -355,6 +355,9 @@ For each search:
   it counts once a second reading, which has the first report, confirms it; both reports are kept. The second reading refuses a proof
   only for a defect of substance (`PROVER_OBJECTION`, client 1.27.14): a false claim, or a gap whose repair needs an idea. Points of writing are listed in the report, and the
   verdict is correct: on 30 December 2026, 29 of 49 such checks disputed a fact, nearly all for a missing citation, a notation or a remark. The caps of the Limits page apply.
+- A verified proof, a cited result and a check are sent again when the platform answers with a server error or not at all, for almost a minute (`ProverToolbox.send`, client 1.27.15).
+  The platform records a fact of a round only once: the same title and statement, sent again, give back the fact already recorded. The lead's plan is not sent again, since a second
+  copy would count as another plan.
 - **What another computer cannot do to a search**: one that sleeps, crashed or lost its network says nothing for ten minutes and then keeps
   neither the lead nor its lane (`gone`: known from the heartbeat of a run with a task, and from `GET .../stops`, asked every half minute,
   since 1.27.10; for older runs in a terminal the round's time limit applies). A round that failed elsewhere does not count as work on its lane.

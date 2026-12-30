@@ -59,7 +59,7 @@ import webbrowser
 import zipfile
 import zlib
 
-VERSION = "1.27.14"
+VERSION = "1.27.15"
 # The oldest desktop app this engine runs in. Raise it, with the app's version, only when the app itself must change (main.js,
 # engine.js, or a module the packaged build lacks): its users then get the full installer instead of an engine update.
 MIN_SHELL_VERSION = "1.26.0"
@@ -6064,7 +6064,7 @@ class ProverToolbox:
         added = answer.get("relies_on") or []
         deps = sorted({*deps, *added})
         self.saw("cited", added)
-        r = self.api.post(f"/api/prover/rounds/{self.round['id']}/facts", {"title": title, "kind": kind, "statement": statement, "proof": proof, "depends_on": deps,
+        r = self.send(f"/api/prover/rounds/{self.round['id']}/facts", {"title": title, "kind": kind, "statement": statement, "proof": proof, "depends_on": deps,
                                                                            "glossary": glossary or {}, "ai_model": self.opts.model_used, **({"repairs": repairs} if repairs else {}),
                                                                            "verifier": {"model": model, "report": answer.get("report") or "", "seconds": seconds}})
         self.refresh(force=True)
@@ -6091,10 +6091,23 @@ class ProverToolbox:
         self.refresh(force=True)
         return {"accepted": ok, "usable": (self.facts.get(f["id"]) or {}).get("usable", False), "repair_hints": None if ok else answer.get("repair_hints")}
 
+    SEND_WAITS = (1, 3, 10, 30)
+
+    def send(self, path, body):
+        """Records on the platform what took minutes of an AI: a failure of the network or of the server is tried again, since the
+        platform records the same fact of a round, or the same check, only once."""
+        for wait in (*self.SEND_WAITS, None):
+            try:
+                return self.api.post(path, body)
+            except ApiError as e:
+                if wait is None or not (e.status == 0 or e.status >= 500):
+                    raise
+                time.sleep(wait)
+
     def record_check(self, f, answer, model, seconds, who="The prover's verifier"):
         """The verdict on an existing fact, as a review of the revision that was read."""
         ok = answer.get("verdict") == "correct"
-        self.api.post(f"/api/facts/{f['id']}/reviews", {"verdict": "correct" if ok else "gap", "statement": "true" if ok else "unsure", "ai_model": model, "generation_seconds": seconds,
+        self.send(f"/api/facts/{f['id']}/reviews", {"verdict": "correct" if ok else "gap", "statement": "true" if ok else "unsure", "ai_model": model, "generation_seconds": seconds,
                                                         **({"revision_no": f["current_revision"]} if f.get("current_revision") else {}),
                                                         "body_text": (f"{who} accepted this proof, assuming the facts it relies on. " if ok else f"{who} did not accept this proof. ")
                                                         + (f"It also relies on facts it names without citing them: {', '.join(map(str, answer['relies_on']))}. " if answer.get("relies_on") else "")
@@ -6116,7 +6129,7 @@ class ProverToolbox:
             answer, model, seconds = self.checked_by_verifier(f"{SAFETY}\n\n{PROVER_SOURCE_CHECK}\n\nRead cite.json in the current folder to begin.", PROVER_SCHEMAS["source"],
                                                               folder, self.opts.verifier_model, True, self.opts.verify_timeout)
         ref = {k: v for k, v in (reference or {}).items() if v not in (None, "")}
-        r = self.api.post(f"/api/prover/rounds/{self.round['id']}/cited", {"title": title, "statement": statement, "reference": ref,
+        r = self.send(f"/api/prover/rounds/{self.round['id']}/cited", {"title": title, "statement": statement, "reference": ref,
                                                                            "check": {"verdict": answer.get("verdict"), "model": model, "explanation": answer.get("explanation"), "seconds": seconds}})
         self.refresh(force=True)
         return {"fact_id": r["id"], "label": r["label"], "source_check": answer.get("verdict"), "usable": (self.facts.get(r["id"]) or {}).get("usable", False), "explanation": answer.get("explanation")}

@@ -65,8 +65,13 @@ final class Health
                   ['fixcheck', 'fix_check', StatementFix::class, 'verify'], ['relink', 'relink', Relink::class, 'relink'], ['relcheck', 'relink_check', Relink::class, 'relcheck']] as [$sweep, $kind, $class, $step]) {
             $rows = $class::due($pid, $step);
             if (!$rows) continue;
+            // Each on its own, not the batch a model would take now: 37 repairs behind a first batch of three were said to wait for a
+            // model nobody has, while Claude could take them all (30 December 2026).
             $taken = [];
-            foreach ($models as $m) foreach ($class::batch($pid, $step, $m)[0] as $id) $taken[(int)$id] = true;
+            foreach ($models as $m) {
+                $with = array_values(array_unique(array_filter([...Verification::companiesAround($pid), Verification::company($m)])));
+                foreach ($rows as $r) if ($class::mayTake($r, $m, $with)) $taken[(int)$r['id']] = true;
+            }
             $ids = array_map(fn($r) => (int)$r['id'], $rows);
             $nobody = array_values(array_filter($ids, fn($id) => !isset($taken[$id])));
             if ($nobody) $waiting[] = ['kind' => $kind, 'who' => 'client', 'count' => count($nobody), 'ids' => $nobody, 'why' => 'No model seen in this project in the last 30 days may take them: they wait for a client of another company.'];

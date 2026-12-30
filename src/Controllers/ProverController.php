@@ -992,6 +992,7 @@ final class ProverController
         // The fact, its review, the round's count and the note in one step: a failure halfway left a verified fact with no review.
         [$fid, $f] = Db::tx(function () use ($r, $x, $c, $pid, $kind, $glossary, $deps, $vModel, $v, $repairs) {
         if (!Db::isSqlite()) Db::value('SELECT id FROM prover_rounds WHERE id = ? FOR UPDATE', [$x['id']]);
+        if ($sent = self::alreadyRecorded($x, $r)) return [$sent, Db::one('SELECT * FROM facts WHERE id = ?', [$sent])];
         $n = (int)Db::value('SELECT COUNT(*) FROM facts WHERE project_id = ? AND external_id LIKE ?', [$pid, "prover-r{$x['id']}-%"]) + 1;
         $fid = FactController::addFact($pid, ['title' => $r->str('title'), 'kind' => $kind, 'labels' => [$kind === 'counterexample' ? 'counterexample' : 'conclusion'], 'method' => 'deduced',
             'statement_text' => $r->str('statement'), 'proof_text' => $r->str('proof'), 'depends_on' => array_map('strval', $deps), 'glossary' => $glossary ?: null,
@@ -1037,6 +1038,9 @@ final class ProverController
         $check = (array)$r->input('check', []);
         $verdict = in_array($check['verdict'] ?? null, ['confirmed', 'secondhand', 'differs', 'not_found', 'unreadable'], true) ? $check['verdict'] : null;
         if (!$verdict) throw new HttpError(422, 'Give the source check: confirmed, secondhand, differs, not_found or unreadable.');
+        [$fid, $f] = Db::tx(function () use ($r, $x, $pid, $ref, $check, $verdict) {
+        if (!Db::isSqlite()) Db::value('SELECT id FROM prover_rounds WHERE id = ? FOR UPDATE', [$x['id']]);
+        if ($sent = self::alreadyRecorded($x, $r)) return [$sent, Db::one('SELECT * FROM facts WHERE id = ?', [$sent])];
         $fid = FactController::addFact($pid, ['title' => $r->str('title'), 'kind' => 'theorem', 'labels' => ['conclusion'], 'method' => 'extracted', 'statement_text' => $r->str('statement'),
             'external_refs' => [$ref], 'ai_model' => $x['ai_model'], 'tool' => 'prover', 'notes' => 'Cited by the native prover'], true);
         $f = Db::one('SELECT * FROM facts WHERE id = ?', [$fid]);
@@ -1045,6 +1049,8 @@ final class ProverController
             'body_html' => Sanitizer::clean(Sanitizer::textToHtml(mb_substr((string)($check['explanation'] ?? ''), 0, 20000) ?: '-', $pid))['html'], 'ai_model' => $cm,
             'checked_by' => Auth::id(), 'task_id' => null, 'created_at' => Db::now()]);
         self::note($x, 'conclusion', $r->str('statement'), "Cited from the literature as {$f['label']}; the source check says: $verdict", $fid, false);
+        return [$fid, $f];
+        });
         Response::json(['id' => $fid, 'label' => $f['label'], 'verdict' => $verdict], 201);
     }
 
@@ -1140,6 +1146,17 @@ final class ProverController
             if (!$f) throw new HttpError(422, "Fact $d is not in this project.");
             if (!($usable[$d] ?? false)) throw new HttpError(422, "{$f['label']} is not usable yet: verify it, or what it relies on, before building on it.");
         }
+    }
+
+    /**
+     * The fact this round recorded with the same title and statement: a client whose request failed cannot know whether it was recorded,
+     * and sends it again (30 December 2026: the web server answered errors under load, and a proof that had been verified was lost).
+     */
+    private static function alreadyRecorded(array $x, Request $r): ?int
+    {
+        $id = Db::value("SELECT n.fact_id FROM prover_notes n JOIN facts f ON f.id = n.fact_id WHERE n.round_id = ? AND n.kind = 'conclusion' AND n.claim = ? AND f.title = ? AND f.deleted_at IS NULL ORDER BY n.id LIMIT 1",
+            [$x['id'], mb_substr($r->str('statement'), 0, 8000), $r->str('title')]);
+        return $id ? (int)$id : null;
     }
 
     private static function note(array $x, string $kind, string $claim, string $evidence, ?int $factId, bool $count = true): int

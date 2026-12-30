@@ -1,7 +1,7 @@
 {
  "min_version": "1.0.0",
- "client_version": "1.27.14",
- "fingerprint": "e87989c7996e444cb2531edb7d14bc7359577d98f3c4b2822f555fbdada82db8",
+ "client_version": "1.27.15",
+ "fingerprint": "21e1e9d96e92d6cd128e2cab750aabc604c9f8fb8e41ca155d64dbe9e2594de6",
  "routes": [
   "GET /api/ai/procedures AiTaskController::procedures",
   "GET /api/audit/traces AuditController::traces",
@@ -646,10 +646,11 @@
   "ProverController::STRONG_SHARE": "95ca57c5b746f3318c748c50c293a3610cc8b92bfdbda7aecfa40903f896ddb1",
   "ProverController::TASK_CUT": "87f4e316de027eb4183dfa7d0537abf2be1fcc873a0086f894487ba655d65aa6",
   "ProverController::TASK_MAX": "b0cb359b67b01d2ca1132d13be27a1ea016a65c8055bf4932720fdf4cb5a826b",
-  "ProverController::addCited": "01bf60fac1b2fbaa318c769bfe5e42f63bd2498d21ee417362bc64876985ceef",
-  "ProverController::addFact": "f2bfbe3dee40177c2ffe43fbe3f168d7471c57186f241ecae42d64ca43c247b6",
+  "ProverController::addCited": "85cd0e9eaaaadd0134887c4b3f186df3ba0c3bb913ec1975cda06ea264a7cc02",
+  "ProverController::addFact": "6d1de0b19364e5546d4849ad678e5ff22dc0ee4e898abdde3e281deb731383f2",
   "ProverController::addNote": "21459754e160a1a9bf7530e7e0b0f37b2f82940a592d2e3fb643791f594d37ae",
   "ProverController::advice": "39adc4b2eea592d107c796097c30f8aaf5fe0b70b743cfcd8bd462d308fff0af",
+  "ProverController::alreadyRecorded": "bc599c97e69f79ef1a4a890f9ae5fa5a845432b1b8058a67bd09467ac3763422",
   "ProverController::applyInstructions": "d2d03f70fe355aa3dbf17ac39916841db1fb8b428656638b7fe0dfdd67725cce",
   "ProverController::assertUsable": "a641dcfbfd60a388ded083c2cfab6ff1f42e5e27c01a47e5622164fba51b0d5e",
   "ProverController::atWork": "ca334212c0223559265f321ef0f89115971a38b9174071cd77900868f397b2d2",
@@ -3923,6 +3924,18 @@
     "+Journal::UNRECORDED",
     "+Journal::errorFile",
     "+Journal::unrecorded"
+   ]
+  },
+  {
+   "date": "2026-12-30",
+   "decision": "compatible",
+   "client_version": "1.27.15",
+   "min_version": "1.0.0",
+   "note": "A fact of a round sent twice is recorded once; older clients send it once, as before.",
+   "changed": [
+    "ProverController::addCited",
+    "ProverController::addFact",
+    "+ProverController::alreadyRecorded"
    ]
   }
  ]

@@ -95,3 +95,17 @@ test('a failure of this week is listed even behind 200 newer finished tasks', as
   assert.ok(t, 'listed');
   assert.match(t.error_text, /did not compile/);
 });
+
+// 30 December 2026: 37 repairs on the live site were said to wait for "a client of another company", with Claude and ChatGPT both there:
+// only the first batch a model would take, of three, was counted.
+test('repairs behind the first batch do not wait for a model nobody has', async () => {
+  const pid = await project('Many repairs');
+  const facts = Array.from({ length: 7 }, (_, i) => ({ ref: `r${i}`, title: `r${i}`, kind: 'lemma', labels: ['conclusion'], method: 'deduced', statement_text: `S ${i}.`, proof_text: 'P.' }));
+  const ids = (await app.call(key, 'POST', `/api/projects/${pid}/facts/batch`, { format: 'native', ai_model: 'claude-opus-5-6', facts })).data.created.map((x) => x.id);
+  for (const id of ids) assert.ok((await app.call(key, 'POST', `/api/facts/${id}/reviews`, { verdict: 'gap', body_text: 'A gap.', ai_model: 'gpt-6.2-sol' })).status < 300);
+  sql("DELETE FROM ai_clients; UPDATE ai_tasks SET status = 'cancelled'");
+  const waits = async () => (await health(pid)).data.waiting.find((x) => x.kind === 'proof_repair')?.count ?? 0;
+  assert.equal(await waits(), 7, 'only ChatGPT was seen, whose objections they answer');
+  await app.call(key, 'POST', '/api/ai/tasks/claim', { client_name: 'c', ai_model: 'claude-opus-5-6', project_id: pid, kinds: ['lean'] });
+  assert.equal(await waits(), 0, 'Claude may take each of them');
+});

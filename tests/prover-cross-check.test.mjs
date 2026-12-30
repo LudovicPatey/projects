@@ -145,3 +145,37 @@ test('the second reading refuses a proof only for a defect of substance; the fir
   assert.match(second, /only uncited.*undefined whose meaning is clear.*numbered from 1.*on which nothing rests/); assert.match(second, /"correct": list each in "report"/);
   assert.match(first, /nor standard undergraduate mathematics is a gap/);
 });
+
+// 30 December 2026: under load the web server of the live site answered several requests in a row with an error, some after the work was
+// recorded. The client sent a verified proof once only: minutes of two AIs were lost, or the agent proved and recorded it again.
+test('a verified proof whose request fails is sent again, and recorded once', async () => {
+  const n = async () => (await app.call(owner, 'GET', `/api/projects/${pid}/facts`)).data.facts.filter((f) => ['Kept', 'Cited kept'].includes(f.title)).length;
+  const v = python(`
+r = api.post("/api/prover/campaigns/${c}/rounds", {"engine": "claude", "ai_model": "claude-opus-5-6", "client_name": "z (prover)", "offer_lead": False})["round"]
+box = oq.ProverToolbox(api, campaign, r, types.SimpleNamespace(**{**vars(opts), "model_used": "claude-opus-5-6", "on_fact": None}), None)
+real, tries, waited = api.post, [], []
+oq.time = types.SimpleNamespace(**{**vars(oq.time), "sleep": waited.append})
+def failing(path, body=None):
+    tries.append(path.split("/")[-1])
+    k = tries.count(tries[-1])
+    if tries[-1] in ("facts", "cited", "reviews"):
+        if k == 1: raise oq.ApiError(500, "HTTP 500")                       # never arrived
+        if k == 2: real(path, body); raise oq.ApiError(0, "cut")           # recorded, and the answer was lost
+    return real(path, body)
+api.post = failing
+one = box.tool_fact_submit("Kept", "For every natural number n, n equals n.", "Clear: equality on the natural numbers is reflexive by its very definition, so n equals n for each n.")
+oq.run_ai = lambda provider, prompt, schema, folder, model, *a, **kw: ({"verdict": "confirmed", "explanation": "Theorem 1."}, model, 3)
+two = box.tool_cite_result("Cited kept", "Two is two.", {"title": "A book"}, "Two is two.", True)
+box.record_check({"id": ${facts.d}, "current_revision": 1}, {"verdict": "correct", "report": "ok"}, "gpt-6.1-sol", 1)
+sent = list(tries)
+def refused(path, body=None): tries.append("no"); raise oq.ApiError(422, "no")
+api.post = refused
+try: box.send("/x", {})
+except oq.ApiError as e: last = [e.status, tries.count("no")]
+print(json.dumps([one.get("accepted"), one.get("fact_id"), two.get("fact_id"), sent, waited[:2], last]))`, claude);
+  assert.equal(v[0], true); assert.ok(v[1] && v[2]);
+  for (const what of ['facts', 'cited', 'reviews']) assert.equal(v[3].filter((x) => x === what).length, 3, what);
+  assert.deepEqual(v[4], [1, 3]); assert.deepEqual(v[5], [422, 1], 'a refusal is not sent again');
+  assert.equal(await n(), 2, 'each once');
+  assert.equal((await fact(facts.d)).reviews.filter((r) => r.ai_model === 'gpt-6.1-sol').length, 1);
+});
