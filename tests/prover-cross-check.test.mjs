@@ -135,10 +135,13 @@ after_round(); print(json.dumps([said, asked]))`, gpt);
   assert.match((await fact(facts.d)).status, /disputed/);
 });
 
-// Fact 12225 was disputed, with six facts that rest on it, because a textbook result was used without a citation (30 December 2026).
-test('the second reading does not refuse a proof for an uncited well-known result alone; the first check of a new proof still does', () => {
+// On 30 December 2026, 29 of 49 facts checked this way were disputed, nearly all for a matter of writing (a textbook result without a
+// citation, colours numbered from 1, a flaw in a parenthesis), and with them the facts that rest on them.
+test('the second reading refuses a proof only for a defect of substance; the first check of a new proof stays strict', () => {
   const source = fs.readFileSync(path.resolve('client/oq.py'), 'utf8');
-  const second = source.split('PROVER_OBJECTION = )[1].split(')[0]; const first = source.split('PROVER_VERIFIER = )[1].split(')[0];
-  assert.match(second, /do not refuse the proof for that alone/); assert.match(second, /false, doubtful, misused/);
+  const said = (name) => source.split(`${name} = ""${'"'}`)[1].split('""' + '"')[0].replace(/\s+/g, ' ');
+  const second = said('PROVER_OBJECTION'); const first = said('PROVER_VERIFIER');
+  assert.match(second, /"wrong" only for a defect of substance/); assert.match(second, /false, doubtful, misused/); assert.match(second, /needs an idea/); assert.match(second, /false as it is written, even by a slip/);
+  assert.match(second, /only uncited.*undefined whose meaning is clear.*numbered from 1.*on which nothing rests/); assert.match(second, /"correct": list each in "report"/);
   assert.match(first, /nor standard undergraduate mathematics is a gap/);
 });

@@ -59,7 +59,7 @@ import webbrowser
 import zipfile
 import zlib
 
-VERSION = "1.27.13"
+VERSION = "1.27.14"
 # The oldest desktop app this engine runs in. Raise it, with the app's version, only when the app itself must change (main.js,
 # engine.js, or a module the packaged build lacks): its users then get the full installer instead of an engine update.
 MIN_SHELL_VERSION = "1.26.0"
@@ -6654,10 +6654,20 @@ PROVER_OBJECTION = """
 
 Another reader refused this proof: "objection" in claim.json is their report. It can be right or mistaken. Examine it first, against the
 text itself, and say in "report" whether each point is a real error or gap, and why. Then judge the whole proof on your own.
-This fact is already in use, and refusing it takes from the project all that rests on it. So one rule differs here: a true result that
-specialists of the subject use without proof, stated correctly and with its hypotheses met, is not a gap when it is only uncited. Name it
-in "report" with the citation it deserves, and do not refuse the proof for that alone. Refuse it if the result is false, doubtful, misused,
-not well known, or is the very thing to prove."""
+This fact is already in use, and refusing it takes from the project all that rests on it. So the verdict here is about the mathematics, not
+about the write-up. Read every statement and step as a specialist of the subject would, with the meaning its author plainly intends.
+"verdict" is "wrong" only for a defect of substance:
+- a claim of the statement is false as it is written, even by a slip whose intention is clear, or it lacks a hypothesis it needs: the facts
+  that rely on this one read only its statement. A trivial degenerate case that no use needs does not count;
+- a step fails, or a claim of the statement is not proved, and the repair needs an idea, a construction or an argument that the text does not
+  give and that a specialist would not supply at once in a few lines;
+- a result is used that is false, doubtful, misused, not well known, or is the very thing to prove.
+These are not defects of substance, alone or together: a true result that specialists of the subject use without proof, stated correctly and
+with its hypotheses met, only uncited; a symbol or term left undefined whose meaning is clear; a convention, an indexing or a coding that a
+reader adjusts without thought, such as colours numbered from 1 instead of 0; a degenerate case that is trivial or that no use needs; a
+routine verification left out; a slip in the proof whose correction is evident; a flaw in a remark, a comparison or a parenthesis on which nothing rests.
+When there are only such points, "verdict" is "correct": list each in "report", with the correction it deserves, and also in "repair_hints".
+When in doubt whether a defect is of substance, try to write its repair: refuse the proof if you cannot do it in a few lines."""
 
 CROSS_TIME = 900  # seconds for one reading, and after which a round's checks take no other fact: the agent has lanes to work on
 CROSS_FAILURES = 3  # checks that fail in a row: this run makes no more of them
