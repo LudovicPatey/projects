@@ -2,6 +2,10 @@
 // improvements, `fixed` lists bugs, each in one sentence a member understands. A version is released only with its entry here
 // (tests/client-changelog.test.mjs compares the first one with VERSION in client/oq.py).
 export const CLIENT_VERSIONS = [
+  { version: '1.27.11', date: '2026-12-30', title: 'The client knows at once when a new version is out', new: [
+    'The site names its client version in each reply, so a client hears of a new version at its next exchange with the site, within a few minutes at most, instead of half an hour. It updates as soon as the rounds and tasks in progress have ended. The AI never sees this, and it uses none of your usage.',
+    'A new proof search looks for an update first, so that its first round is not made with an old version.',
+  ], fixed: [] },
   { version: '1.27.10', date: '2026-12-30', title: 'A proof search that keeps failing stops, and says why', new: [
     'A proof search now stops after repeated failures: three failed plans of its main agent in a row, or three failed rounds of its agents (two for each agent when there are several). It shows the last error, and the newer version to install when there is one. Everything found is kept.',
     'An owner of the project can stop a proof search on another member\u2019s computer, from its question on the site or with **oq.py prove stop --campaign 6 --round 1151**. The member sees who stopped it and why, and can start it again. **oq.py prove runs --campaign 6** lists who works on a search.',

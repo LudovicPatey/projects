@@ -90,13 +90,14 @@ guard = lambda *a: (True, None, None, {})
 if __name__ == "__main__":`);
   assert.notEqual(stub, src);
   const old = stub.replace(/^VERSION = "[^"]+"/m, 'VERSION = "1.0.1"'); const fresh = stub.replace(/^VERSION = "[^"]+"/m, 'VERSION = "9.9.9"');
-  let rounds = 0, served = fresh, down = 0; const started = [];
+  let rounds = 0, served = fresh, down = 0, atOnce = false; const started = []; // offered from the second round on, or from the start
   const server = http.createServer((req, res) => {
     let body = ''; req.on('data', (d) => { body += d; }); req.on('end', () => {
+      const latest = atOnce || rounds >= 2 || started.length > 1 ? '9.9.9' : '1.0.1'; res.setHeader('X-Client-Latest', latest);
       const send = (x) => { res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify(x)); };
       const camp = { id: 1, project_id: 1, question_id: 1, status: 'active', goal: '', lead_mode: 'periodic', guidance: { round: 1, lanes: [] } };
       if (req.url === '/api/client/oq.py') return res.end(served);
-      if (req.url === '/api/client/info') return send({ version: '9.9.9', script_sha256: crypto.createHash('sha256').update(served).digest('hex'), api_level: 99, min_version: '1.0.0' });
+      if (req.url === '/api/client/info') return send({ version: latest, script_sha256: crypto.createHash('sha256').update(served).digest('hex'), api_level: 99, min_version: '1.0.0' });
       if (req.url.endsWith('/prover/campaigns')) { const b = JSON.parse(body); if (b.resumed && down-- > 0) { res.statusCode = 503; return send({ error: 'Being updated' }); } rounds = 0; started.push(b); return send(camp); }
       if (req.url.endsWith('/rounds') && rounds >= 8) { res.statusCode = 409; return send({ error: 'Enough.' }); }
       if (req.url.endsWith('/rounds')) return send({ round: { id: ++rounds, kind: 'worker', lane: 0 }, campaign: camp });
@@ -126,8 +127,13 @@ if __name__ == "__main__":`);
     assert.ok(r.log.every((x) => !x[2]), 'no round starts while the update waits');
     assert.match(r.out, /Version 9\.9\.9 is ready/); assert.match(r.out, /was updated from version 1\.0\.1 to 9\.9\.9\. The search goes on/);
     assert.deepEqual(started.map((x) => !!x.resumed), [false, true]);
+    started.length = rounds = 0; atOnce = true;
+    const first = await go(path.join(tmp, 'first'));
+    assert.equal(first.code, 0, first.out); assert.match(first.out, /Version 9\.9\.9 is available\. It is installed first/);
+    assert.ok(first.log.length && first.log.every((x) => x[0] === '9.9.9'), 'not one round is made with the old version');
+    assert.equal(started.length, 1, 'and the search starts once'); atOnce = false; started.length = rounds = 0;
     fs.mkdirSync(path.join(tmp, 'git', '.git'), { recursive: true });
-    const g = await go(path.join(tmp, 'git')); const off = await go(path.join(tmp, 'off'), { auto_update: false });
+    const g = await go(path.join(tmp, 'git')); started.length = 0; const off = await go(path.join(tmp, 'off'), { auto_update: false }); started.length = 0;
     served = fresh.replace(/^import argparse$/m, 'raise SystemExit(3)'); assert.notEqual(served, fresh);
     const bad = await go(path.join(tmp, 'bad'));
     assert.match(bad.out, /does not start on this computer\. The search goes on with version 1\.0\.1/);
@@ -144,7 +150,7 @@ _first = time.time()
 def _log(*x):
     with open(os.environ["OQ_LOG"], "a") as f: f.write(json.dumps([VERSION, agent_number(), *x]) + "\\n")
 def work_once(api, opts, name, stop=None):
-    if VERSION == "9.9.9" or time.time() - _first > 6: raise KeyboardInterrupt
+    if VERSION == "9.9.9" or time.time() - _first > 9: raise KeyboardInterrupt
     _log("start"); time.sleep(0.4 if agent_number() == 1 else 1.7); _log("end")
     return True  # there is always another task waiting
 detect_provider = lambda p: "claude"
@@ -154,11 +160,11 @@ backup_scheduler = lambda: None
 if __name__ == "__main__":`);
   assert.notEqual(stub, src);
   const version = (v) => stub.replace(/^VERSION = "[^"]+"/m, `VERSION = "${v}"`);
-  let served = version('9.9.9');
+  let served = version('9.9.9'), from = Date.now() + 3000; // published while the agents work
   const server = http.createServer((req, res) => {
     if (req.url === '/api/client/oq.py') return res.end(served);
     res.setHeader('Content-Type', 'application/json');
-    res.end(JSON.stringify({ version: '9.9.9', script_sha256: crypto.createHash('sha256').update(served).digest('hex'), api_level: 99, min_version: '1.0.0' }));
+    res.end(JSON.stringify({ version: Date.now() > from ? '9.9.9' : '1.0.1', script_sha256: crypto.createHash('sha256').update(served).digest('hex'), api_level: 99, min_version: '1.0.0' }));
   });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   const { spawn } = await import('node:child_process');
@@ -180,11 +186,34 @@ if __name__ == "__main__":`);
     for (const n of [1, 2]) assert.equal(r.log.filter((x) => x[1] === n && x[2] === 'start').length, r.log.filter((x) => x[1] === n && x[2] === 'end').length, 'no task is cut');
     assert.equal(off.file, '1.0.1'); assert.match(off.out, /Version 9\.9\.9 is available/);
     served = version('9.9.9').replace(/^import argparse$/m, 'raise SystemExit(3)');
-    const bad = await go('work-bad');
+    from = Date.now() + 2000; const bad = await go('work-bad');
     assert.match(bad.out, /does not start on this computer\. The work goes on with version 1\.0\.1/);
     assert.equal(bad.file, '1.0.1');
     const at = bad.log.length; assert.ok(at > 8, `the agents went back to work: ${at}`);
   } finally { server.close(); }
+});
+
+test('a new search in the app lets a published version be installed before its first round, and is never held by it', () => {
+  const v = python(`
+woke = []
+state = {"available": True, "latest": "9.9.9", "mode": "engine", "restarts": True}
+def updater():
+    oq.HEARD_NEW.wait(5); woke.append(1); time.sleep(0.3); oq.RUNS_PAUSE.set()
+def timed(state, stop=lambda: False, **k):
+    oq.check_update = lambda force=False: state
+    t = time.time(); oq.update_first(stop, **k); return time.time() - t
+threading.Thread(target=updater, daemon=True).start()
+a = timed(state); paused = oq.RUNS_PAUSE.is_set(); oq.RUNS_PAUSE.clear(); oq.HEARD_NEW.clear()
+b = timed({**state, "available": False}); c = timed({**state, "restarts": False}); quiet = not oq.HEARD_NEW.is_set()
+d = timed(state, seconds=1)                       # the updater cannot act now: the search starts
+e = timed(state, stop=lambda: True)
+oq.update_json(oq.data_dir() / "prefs.json", lambda d: {"auto_update": False}); f = timed(state)
+def broken(force=False): raise OSError("offline")
+oq.check_update = broken; oq.update_first(lambda: False)
+print(json.dumps([len(woke), paused, a < 3, b < 0.2, c < 0.2, quiet, 0.9 < d < 2, e < 0.5, f < 0.2]))`);
+  assert.deepEqual(v, [1, true, true, true, true, true, true, true, true]);
+  const src = fs.readFileSync(CLIENT, 'utf8'); const run = src.slice(src.indexOf('def execute_native'));
+  assert.ok(run.indexOf('update_first(ended)') < run.indexOf('target=worker'), 'before any agent starts');
 });
 
 test('a search taken up after an update waits for a platform that does not answer yet, but not for one that refuses', () => {

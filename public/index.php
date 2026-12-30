@@ -266,6 +266,7 @@ try {
     if ($req->method === 'POST' && !empty($_SERVER['HTTP_X_HTTP_METHOD_OVERRIDE'])) {
         $req->method = strtoupper($_SERVER['HTTP_X_HTTP_METHOD_OVERRIDE']);
     }
+    App\ClientProtocol::announce();
     foreach ($routes as $route) {
         [$method, $pattern, $handler] = $route;
         $needsAuth = $route[3] ?? true;

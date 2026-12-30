@@ -59,7 +59,7 @@ import webbrowser
 import zipfile
 import zlib
 
-VERSION = "1.27.10"
+VERSION = "1.27.11"
 # The oldest desktop app this engine runs in. Raise it, with the app's version, only when the app itself must change (main.js,
 # engine.js, or a module the packaged build lacks): its users then get the full installer instead of an engine update.
 MIN_SHELL_VERSION = "1.26.0"
@@ -266,6 +266,24 @@ def save_config(data):
         pass
 
 
+# The platform says in a header of every reply which client version it has. A newer one is looked for at once, by check_update, which alone
+# decides what may be installed: the header is only a hint. It stays in this code: an AI gets the body of a reply at most.
+HEARD = {"version": None, "checked": None}
+HEARD_NEW = threading.Event()  # wakes the app's update loop
+
+
+def heard_version(version):
+    if re.fullmatch(r"\d{1,4}\.\d{1,4}\.\d{1,4}", str(version or "")) and version != HEARD["version"]:
+        HEARD["version"] = version
+        if news():
+            HEARD_NEW.set()
+
+
+def news():
+    """Whether the platform announced a version newer than this client that no check has looked for yet."""
+    return bool(HEARD["version"]) and HEARD["version"] != HEARD["checked"] and is_newer(HEARD["version"], VERSION)
+
+
 class Api:
     def __init__(self, url, key):
         self.url, self.key = url.rstrip("/"), key
@@ -298,8 +316,10 @@ class Api:
             req.add_header("Content-Type", "application/json")
         try:
             with urllib.request.urlopen(req, timeout=timeout) as r:
+                heard_version(r.headers.get("X-Client-Latest"))
                 return r.read()
         except urllib.error.HTTPError as e:
+            heard_version(e.headers.get("X-Client-Latest") if e.headers else None)
             text = e.read().decode("utf-8", "replace")
             try:
                 parsed = json.loads(text)
@@ -3569,7 +3589,7 @@ def run_loop(api, opts, name, stop=None, service=None, needed=None, told_hold=No
         trace_start(f"the work loop starts, as {name}, with {opts.provider}")
     def look():
         nonlocal looked, told
-        if service is None and not opts.once and agent_number() == 1 and time.time() - looked >= UPDATE_EVERY:
+        if service is None and not opts.once and agent_number() == 1 and (news() or time.time() - looked >= UPDATE_EVERY):
             looked = time.time()
             try:
                 version = None if update is None else update_ready(update["refused"])
@@ -3624,6 +3644,8 @@ def cmd_run(a):
     if any(not PROCEDURE_ID.fullmatch(k) for k in a.kinds):
         raise Stop(f"--only accepts: {', '.join(KINDS)}, or a procedure of the platform (see: oq.py procedures)")
     name = a.name or f"{platform.node() or 'computer'} ({a.provider})"
+    if updated_at_start("The work"):
+        return restart_command()
     update_notice(force=True)  # at startup, never an answer kept from an earlier check
     limits = load_limits()
     handled = [KIND_NAMES[k] for k in a.kinds if k in KINDS and k in limits["kinds"]]
@@ -4792,6 +4814,8 @@ class DanusRun:
 
             self.write(status="running", launched=True)
             self.over = ended
+            if not self.patient:
+                update_first(ended)
             for i in range(s["workers"]):
                 t = threading.Thread(target=worker, args=(i + 1,), daemon=True)
                 t.start()
@@ -6972,6 +6996,8 @@ def cmd_prove(a):
     qids = list(dict.fromkeys(a.question or []))
     if len(qids) != 1:
         raise Stop("Give the question to work on: --question ID." if not qids else "A proof search works on one question. Start one for each: they run at the same time.")
+    if updated_at_start("The search"):
+        return restart_command()
     resumed = os.environ.get("OQ_PROVER_RESUMED")
     while True:
         run = copy.copy(a)
@@ -7038,6 +7064,21 @@ def update_ready(refused):
     ready = (state["available"] and state["mode"] == "script" and auto_updates_on(load_prefs()) and self_replaceable()
              and time.time() - refused.get(state["latest"], 0) > 21600)
     return state["latest"] if ready else None
+
+
+def updated_at_start(what):
+    """Before a command that works for long: installs a newer version first. True when the command must run again with it."""
+    try:
+        check_update(force=True)
+        version = update_ready({})
+    except Exception as e:  # noqa: BLE001 - a failed check never keeps the work from starting
+        trace("error", error=str(e), traceback=traceback.format_exc())
+        return False
+    if not version or os.environ.get("OQ_UPDATED_TO") == version:  # once per version: never a loop of restarts
+        return False
+    say(f"Version {version} is available. It is installed first.")
+    os.environ["OQ_UPDATED_TO"] = version
+    return install_here(version, {}, what)
 
 
 def install_here(version, refused, what):
@@ -7810,11 +7851,12 @@ def cmd_app(a):
             try:
                 state, first = check_update(force=first), False
                 if auto_updates_on(load_prefs()) and state["available"] and state["mode"] == "engine":
-                    wait = 300  # waiting for the work under way to end
+                    wait = 30  # a backup or an installation is under way: as soon as it ends (the check itself is kept, not made again)
                     auto_update_step(service, port, token, state, failed)
             except Exception as e:  # noqa: BLE001 - the loop goes on, and the failure is shown on the Updates panel
                 note_update_failure(e)
-            time.sleep(wait)
+            HEARD_NEW.wait(wait)  # until the next check, or until the platform announces a new version
+            HEARD_NEW.clear()
 
     threading.Thread(target=keep_checking, daemon=True).start()
     threading.Thread(target=backup_scheduler, daemon=True).start()
@@ -8416,8 +8458,9 @@ def read_update():
 
 def check_update(force=False):
     state = read_update()
-    if not force and state["checked_at"] and time.time() - state["checked_at"] < UPDATE_EVERY:
+    if not force and not news() and state["checked_at"] and time.time() - state["checked_at"] < UPDATE_EVERY:
         return state
+    HEARD["checked"] = HEARD["version"]  # one look per version announced, whatever it finds; the next is the half-hourly one
     url = (load_config().get("url") or "").rstrip("/")
     result = {"current": VERSION, "checked_at": time.time(), "error": None}
     info, failure = None, None
@@ -8622,6 +8665,23 @@ def auto_update_step(service, port, token, state, failed):
         DRAINING.clear()
         if not installed:  # else the restart ends this process, and no round may start meanwhile
             service.runs.unpause()
+
+
+def update_first(stop, seconds=20):
+    """Before the first round of a new search in the app: a version published meanwhile is installed first, and not after a round of up to an
+    hour with the old one. The app's update loop installs it, as during a search (auto_update_step): this only wakes it, and gives it a
+    moment to begin. When it does not, because a task or a backup is under way or the installation failed lately, the search starts."""
+    try:
+        state = check_update(force=True)
+        if not state.get("restarts") or not auto_update_due(load_prefs(), state, None):
+            return
+    except Exception as e:  # noqa: BLE001 - a failed check never keeps a search from starting
+        trace("error", error=str(e), traceback=traceback.format_exc())
+        return
+    HEARD_NEW.set()
+    end = time.monotonic() + seconds
+    while time.monotonic() < end and not RUNS_PAUSE.is_set() and not stop():
+        time.sleep(0.2)
 
 
 def take_resume():

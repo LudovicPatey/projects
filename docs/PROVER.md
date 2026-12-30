@@ -351,7 +351,7 @@ For each search:
   since 1.27.10; for older runs in a terminal the round's time limit applies). A round that failed elsewhere does not count as work on its lane.
   When a lead says that the search is over (`stop`) while other computers work, one of them writes the next plan at once, and the search
   pauses only if it agrees.
-- **An update during a search** (client 1.27.10): the client looks for a new version every half hour. With automatic updates on, the agents
+- **An update during a search** (client 1.27.10): the client looks for a new version every half hour, and since 1.27.11 as soon as a reply of the platform names one (`X-Client-Latest`, `heard_version`). A new search looks first, and a newer version is installed before its first round (`update_first`, `updated_at_start`). With automatic updates on, the agents
   finish their rounds and start no other (`RUNS_PAUSE`), the client updates itself, and the search goes on with its time, its question
   and its stop at a limit unchanged. In a terminal, the client replaces its file and runs the same command again; not when that file is in
   a git checkout, whose owner decides what it holds. `oq.py run`, the work loop of a terminal, updates itself in the same way between two tasks (`cmd_run`). If the new version does not start, the one in use comes back; if the platform does not answer when the search

@@ -18,6 +18,17 @@ final class ClientProtocol
         return preg_match('#^open-questions-client/(\d+\.\d+\.\d+)\b#', (string)($_SERVER['HTTP_USER_AGENT'] ?? ''), $m) ? $m[1] : null;
     }
 
+    /**
+     * Tells the official client the version published here, in a header of every reply: it then looks for its update at once instead of at
+     * its next check, half an hour later. In a header and never in the body, which can be given to an AI: it costs no request and no token.
+     */
+    public static function announce(): void
+    {
+        if (self::clientVersion() === null || headers_sent()) return;
+        $latest = Controllers\AiTaskController::latestVersion();
+        if ($latest !== null) header('X-Client-Latest: ' . $latest);
+    }
+
     /** Stops an official client that is too old for this platform, before it can do anything. */
     public static function check(): void
     {
