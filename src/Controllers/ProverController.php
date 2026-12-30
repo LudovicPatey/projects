@@ -9,6 +9,7 @@ use App\Auth;
 use App\Db;
 use App\FoundFacts;
 use App\HttpError;
+use App\Notify;
 use App\Provenance;
 use App\Request;
 use App\Response;
@@ -80,6 +81,11 @@ final class ProverController
             Db::update('prover_campaigns', ['lead_mode' => $mode, 'updated_at' => Db::now()], 'id = :id', ['id' => $c['id']]);
             $c['lead_mode'] = $mode;
         }
+        // Started again by its member, a run stopped earlier may work. A client before 1.27.10 does not say which computer it is.
+        $name = self::runName($r->str('client_name'));
+        // Started again by its client's own update, a run keeps a stop asked in between.
+        if ($r->input('resumed') !== true) Db::run('UPDATE prover_stops SET cleared_at = ? WHERE campaign_id = ? AND user_id = ? AND cleared_at IS NULL' . ($name !== '' ? ' AND client_name = ?' : ''),
+            array_merge([Db::now(), $c['id'], Auth::id()], $name !== '' ? [$name] : []));
         Response::json(self::present($c), 201);
     }
 
@@ -140,7 +146,7 @@ final class ProverController
     public static function show(Request $r): never
     {
         $c = self::campaign($r->int('id'));
-        Response::json(self::present($c) + ['recent_rounds' => array_map(fn($x) => ['client_name' => AiTaskController::clientLabel($x['client_name'])] + self::ints($x, ['id', 'lane', 'seconds', 'facts', 'rejected', 'notes']),
+        Response::json(self::present($c) + ['runs' => self::runs($c, true), 'recent_rounds' => array_map(fn($x) => ['client_name' => AiTaskController::clientLabel($x['client_name'])] + self::ints($x, ['id', 'lane', 'seconds', 'facts', 'rejected', 'notes']),
             Db::all('SELECT id, kind, lane, engine, ai_model, escalation, client_name, status, started_at, finished_at, seconds, facts, rejected, notes, summary_text FROM prover_rounds WHERE campaign_id = ? ORDER BY id DESC LIMIT 200', [$c['id']]))]);
     }
 
@@ -155,6 +161,155 @@ final class ProverController
         if (!in_array($mode, self::LEAD_MODES, true)) throw new HttpError(422, 'lead_mode must be periodic or continuous.');
         Db::update('prover_campaigns', ['status' => $status, 'lead_mode' => $mode, 'updated_at' => Db::now()], 'id = :id', ['id' => $c['id']]);
         Response::json(self::present(Db::one('SELECT * FROM prover_campaigns WHERE id = ?', [$c['id']])));
+    }
+
+    // ----- stopping the run of another computer -----
+
+    private const STOP_REASON = 500;
+
+    private static function runName(string $name): string { return mb_substr($name, 0, 120); } // as claim() writes it on a round
+
+    /** What a stopped run says, on its computer and on the site. The client recognises it by its first words (STOPPED_BY in client/oq.py). */
+    private static function stopMessage(string $by, ?string $reason): string
+    {
+        return "Stopped by $by" . ($reason ? ': ' . rtrim($reason, '. ') : '') . '. Its facts and notes are kept.';
+    }
+
+    /**
+     * Who works on a campaign now: one entry for each computer, with a round that names it. Without $all, only the runs that have no task
+     * in the queue (started from a terminal), since the others are listed with their task.
+     * @return list<array>
+     */
+    public static function runs(array $c, bool $all = false, ?string $asker = null): array
+    {
+        $rows = Db::all("SELECT r.id, r.user_id, r.client_name, r.ai_model, r.started_at, u.name AS member FROM prover_rounds r LEFT JOIN users u ON u.id = r.user_id
+                         WHERE r.campaign_id = ? AND r.status = 'running' AND r.started_at >= ? ORDER BY r.started_at, r.id", [$c['id'], gmdate('Y-m-d H:i:s', time() - self::ROUND_LIMIT)]);
+        if (!$rows) return [];
+        $owner = Access::role((int)$c['project_id']) === 'owner';
+        $tasks = $all ? [] : self::runTasks($c);
+        $stops = [];
+        foreach (Db::all('SELECT s.user_id, s.client_name, s.reason_text, u.name FROM prover_stops s LEFT JOIN users u ON u.id = s.by_user_id WHERE s.campaign_id = ? AND s.cleared_at IS NULL', [$c['id']]) as $s) {
+            $stops[$s['user_id'] . "\n" . $s['client_name']] = self::stopMessage((string)$s['name'], $s['reason_text']);
+        }
+        $out = [];
+        foreach ($rows as $x) {
+            $k = $x['user_id'] . "\n" . $x['client_name'];
+            if (isset($tasks[$x['user_id'] . "\n" . AiTaskController::clientKey((string)$x['client_name'])])) continue;
+            if (isset($out[$k])) { $out[$k]['rounds']++; continue; }
+            $out[$k] = ['round_id' => (int)$x['id'], 'member' => $x['member'], 'client' => AiTaskController::clientLabel($x['client_name']) ?: 'An AI client', 'ai_model' => $x['ai_model'],
+                'started_at' => $x['started_at'], 'rounds' => 1, 'stop' => $stops[$k] ?? null, 'can_stop' => $owner || (int)$x['user_id'] === (int)Auth::id(),
+                'this_client' => $asker !== null && (int)$x['user_id'] === (int)Auth::id() && $x['client_name'] === $asker];
+        }
+        return array_values($out);
+    }
+
+    /** The tasks in progress whose runs work on a campaign, by member and computer. @return array<string, int> */
+    private static function runTasks(array $c): array
+    {
+        $out = [];
+        foreach (Db::all("SELECT id, claimed_by, client_name, progress_json FROM ai_tasks WHERE project_id = ? AND kind = 'derive' AND status = 'running' AND lease_until >= ?", [$c['project_id'], Db::now()]) as $t) {
+            if ((int)((json_decode((string)$t['progress_json'], true) ?: [])['campaign_id'] ?? 0) === (int)$c['id']) $out[$t['claimed_by'] . "\n" . $t['client_name']] = (int)$t['id'];
+        }
+        return $out;
+    }
+
+    /**
+     * Stops the run of a member on one computer, named by one of its rounds: an owner of the project, or the member themself. Asked on
+     * 30 December 2026, when a search kept failing on a computer nobody was at. The other computers go on. The member can start it again.
+     */
+    public static function stopRun(Request $r): never
+    {
+        if (Auth::isAi() && !Auth::isClient()) throw new HttpError(403, 'Only a person can do this.');
+        $c = self::campaign($r->int('id'));
+        $x = Db::one('SELECT r.*, u.name AS member FROM prover_rounds r LEFT JOIN users u ON u.id = r.user_id WHERE r.id = ? AND r.campaign_id = ?', [(int)$r->input('round_id'), $c['id']]);
+        if (!$x) throw new HttpError(404, 'Round not found in this proof search.');
+        if ((int)$x['user_id'] !== (int)Auth::id()) Access::owner((int)$c['project_id']);
+        $reason = trim($r->str('reason'));
+        if (mb_strlen($reason) > self::STOP_REASON) throw new HttpError(422, 'Give a reason of at most ' . self::STOP_REASON . ' characters.');
+        $task = self::runTasks($c)[$x['user_id'] . "\n" . AiTaskController::clientKey((string)$x['client_name'])] ?? null;
+        $when = 'it stops within a minute.';
+        if ($task) AiTaskController::cancelRun($task, $reason);
+        else {
+            // Between two rounds, or waiting for a limit, a run is still there: its last round may have ended a while ago.
+            if ($x['status'] !== 'running' && strtotime((string)$x['finished_at']) < time() - 86400) throw new HttpError(409, 'This run has ended.');
+            $new = Db::tx(function () use ($c, $x, $reason) {
+                Db::one('SELECT id FROM prover_campaigns WHERE id = ?' . (Db::isSqlite() ? '' : ' FOR UPDATE'), [$c['id']]);
+                if (Db::value('SELECT 1 FROM prover_stops WHERE campaign_id = ? AND user_id = ? AND client_name = ? AND cleared_at IS NULL', [$c['id'], $x['user_id'], (string)$x['client_name']])) return false;
+                Db::insert('prover_stops', ['campaign_id' => $c['id'], 'user_id' => $x['user_id'], 'client_name' => (string)$x['client_name'], 'by_user_id' => Auth::id(), 'reason_text' => $reason ?: null, 'created_at' => Db::now()]);
+                return true;
+            });
+            if ($new) self::tellStopped((int)$x['user_id'], (int)$c['project_id'], $c['question_id'] ? (int)$c['question_id'] : null, $reason);
+            $when = 'at once with client 1.27.10 or later, and after its rounds in progress with an earlier one.';
+        }
+        Response::json(['ok' => true, 'member' => $x['member'], 'when' => $when]);
+    }
+
+    private const CHECK_TIME = 45 * 60; // a check still not recorded after this is given again
+    private const CHECK_TRIES = 2; // by the AI of one company, on one revision
+
+    /**
+     * The next fact of this search for a client whose AI is of another company than the one that wrote its proof, and than those that
+     * checked it already (asked on 30 December 2026): a computer with one AI accepts its own proofs, and another computer on the same
+     * search can check them independently. The facts most rests on come first (Verification::rank). Kept for this client for CHECK_TIME.
+     */
+    public static function nextCheck(Request $r): never
+    {
+        if (!Auth::isClient()) throw new HttpError(403, 'Ask for a proof to check from your AI client.');
+        $c = self::campaign($r->int('id'));
+        $pid = (int)$c['project_id'];
+        $models = array_values(array_filter(array_map(fn($m) => is_string($m) ? Provenance::model($m) : null, array_slice((array)$r->input('models', []), 0, 4))));
+        if (!$models) throw new HttpError(422, 'Name the models that can check proofs here.');
+        $rank = array_filter(Verification::rank($pid), fn($x) => in_array($x['level'], ['none', 'same_ai'], true));
+        $facts = array_column(FactController::graph($pid)['facts'], null, 'id');
+        $check = Db::tx(function () use ($c, $pid, $models, $rank, $facts, $r) {
+            Db::one('SELECT id FROM prover_campaigns WHERE id = ?' . (Db::isSqlite() ? '' : ' FOR UPDATE'), [$c['id']]); // two clients never get the same one
+            $ours = array_flip(array_column(Db::all("SELECT DISTINCT fact_id FROM prover_notes WHERE campaign_id = ? AND kind = 'conclusion' AND fact_id IS NOT NULL", [$c['id']]), 'fact_id'));
+            $asked = array_flip(array_column(Db::all("SELECT source_id FROM ai_tasks WHERE project_id = ? AND kind = 'review' AND source_type = 'fact' AND status IN ('pending', 'running')", [$pid]), 'source_id'));
+            $tried = []; $taken = [];
+            foreach (Db::all('SELECT fact_id, revision_no, ai_model, created_at FROM prover_checks WHERE campaign_id = ?', [$c['id']]) as $t) {
+                $k = $t['fact_id'] . ':' . $t['revision_no'];
+                if (strtotime((string)$t['created_at']) > time() - self::CHECK_TIME) $taken[$k] = true;
+                $of = $k . ':' . Verification::company($t['ai_model']);
+                $tried[$of] = ($tried[$of] ?? 0) + 1;
+            }
+            foreach ($rank as $id => $x) {
+                $f = $facts[$id] ?? null;
+                if (!$f || !isset($ours[$id]) || isset($asked[$id])) continue;
+                $k = $id . ':' . (int)$f['current_revision'];
+                if (isset($taken[$k])) continue;
+                foreach ($models as $m) {
+                    $co = Verification::company($m);
+                    if ($co === Verification::company($f['ai_model'] ?? null) || in_array($co, $x['checked_by'], true) || ($tried["$k:$co"] ?? 0) >= self::CHECK_TRIES) continue;
+                    Db::insert('prover_checks', ['campaign_id' => $c['id'], 'fact_id' => $id, 'revision_no' => (int)$f['current_revision'], 'user_id' => Auth::id(),
+                        'client_name' => self::runName($r->str('client_name')), 'ai_model' => $m, 'created_at' => Db::now()]);
+                    return ['fact_id' => (int)$id, 'revision_no' => (int)$f['current_revision'], 'ai_model' => $m, 'written_by' => $f['ai_model'] ?? null];
+                }
+            }
+            return null;
+        });
+        Response::json(['check' => $check]);
+    }
+
+    /** The member whose run somebody else stopped is notified. */
+    public static function tellStopped(int $uid, int $pid, ?int $qid, string $reason): void
+    {
+        if ($uid === (int)Auth::id()) return;
+        Notify::send($uid, $pid, 'search_stopped', ['link' => ['view' => 'questions'] + ($qid ? ['id' => $qid] : []), 'excerpt' => $reason]);
+    }
+
+    /** The stops that wait for the caller's own runs on this campaign: a run without a task asks for them every half minute. */
+    public static function stops(Request $r): never
+    {
+        $c = self::campaign($r->int('id'));
+        if (Auth::isClient() && $r->str('client_name') !== '') AiTaskController::seen(Auth::id(), $r->str('client_name'), $r->str('ai_model') !== '' ? Provenance::model($r->str('ai_model')) : null); // gone()
+        Response::json(['stops' => array_map(fn($s) => ['client_name' => $s['client_name'], 'message' => self::stopMessage((string)$s['name'], $s['reason_text'])],
+            Db::all('SELECT s.client_name, s.reason_text, u.name FROM prover_stops s LEFT JOIN users u ON u.id = s.by_user_id WHERE s.campaign_id = ? AND s.user_id = ? AND s.cleared_at IS NULL ORDER BY s.id', [$c['id'], Auth::id()]))]);
+    }
+
+    /** The message for the task of a run stopped from the site. */
+    public static function stoppedBy(string $reason): string
+    {
+        return self::stopMessage((string)Db::value('SELECT name FROM users WHERE id = ?', [Auth::id()]), $reason ?: null);
     }
 
     // ----- conversation with the lead of an app run -----
@@ -285,6 +440,9 @@ final class ProverController
         if (!Auth::isClient()) throw new HttpError(403, 'Start proof searches manually from your AI client.');
         $c = self::campaign($r->int('id'));
         if ($c['status'] !== 'active') throw new HttpError(409, 'This campaign is ' . $c['status'] . '.');
+        $stop = Db::one('SELECT s.reason_text, u.name FROM prover_stops s LEFT JOIN users u ON u.id = s.by_user_id WHERE s.campaign_id = ? AND s.user_id = ? AND s.client_name = ? AND s.cleared_at IS NULL',
+            [$c['id'], Auth::id(), self::runName($r->str('client_name'))]);
+        if ($stop) throw new HttpError(409, self::stopMessage((string)$stop['name'], $stop['reason_text']));
         $engine = $r->str('engine');
         if (!in_array($engine, ['claude', 'codex'], true)) throw new HttpError(422, 'engine must be claude or codex.');
         $workerModel = Provenance::agentModel($r);
@@ -304,6 +462,10 @@ final class ProverController
             $plan = self::guidance($row);
             Db::run("UPDATE prover_rounds SET status = 'failed', finished_at = ?, summary_text = 'Abandoned: the client stopped answering.' WHERE campaign_id = ? AND status = 'running' AND (started_at < ? OR kind = 'lead' AND started_at < ?)",
                 [$now, $cid, date('Y-m-d H:i:s', time() - self::ROUND_LIMIT), date('Y-m-d H:i:s', time() - self::LEAD_LIMIT)]);
+            // A computer that sleeps or lost its network while it writes the plan does not keep the others without one for 90 minutes.
+            foreach (Db::all("SELECT id, user_id, client_name FROM prover_rounds WHERE campaign_id = ? AND kind = 'lead' AND status = 'running'", [$cid]) as $l) {
+                if (self::gone((int)$l['user_id'], (string)$l['client_name'])) Db::update('prover_rounds', ['status' => 'failed', 'finished_at' => $now, 'summary_text' => 'Abandoned: the client stopped answering.'], 'id = :id', ['id' => $l['id']]);
+            }
             $leadRunning = Db::value("SELECT 1 FROM prover_rounds WHERE campaign_id = ? AND kind = 'lead' AND status = 'running'", [$cid]);
             $due = !$leadAt || strtotime((string)$leadAt) < time() - self::LEAD_EVERY;
             // A lane its worker reported finished is not handed out again: with a plan every 30 minutes and rounds of ten, the third and
@@ -312,6 +474,15 @@ final class ProverController
             $all = array_keys($plan['lanes'] ?? []) ?: [0];
             $open = array_values(array_filter($all, fn($i) => empty($plan['lanes'][$i]['done'])));
             if (!$open && !Db::value("SELECT 1 FROM prover_rounds WHERE campaign_id = ? AND kind = 'lead' AND id > ?", [$cid, (int)($plan['round'] ?? 0)])) $due = true;
+            // A plan that failed on one computer is written at once by another, which may not fail: on 30 December 2026 the leads of one
+            // client failed five times, and each time every other client waited 30 minutes. Each client tries once, so that a plan that
+            // fails everywhere does not keep the workers from their rounds.
+            $name = self::runName($r->str('client_name'));
+            if (!$due && $name !== '') {
+                $tried = Db::all("SELECT user_id, client_name, status FROM prover_rounds WHERE campaign_id = ? AND kind = 'lead' AND id > ? ORDER BY id DESC", [$cid, (int)($plan['round'] ?? 0)]);
+                if ($tried && $tried[0]['status'] === 'failed' && !array_filter($tried, fn($t) => (int)$t['user_id'] === (int)Auth::id() && $t['client_name'] === $name)) $due = true;
+            }
+            if ($due && $leadAt && $open && $name !== '' && $c['lead_mode'] !== 'continuous' && self::leadIsOthers($cid, $plan, $name, (string)$leadAt)) $due = false;
             $session = $c['lead_mode'] === 'continuous' && $r->input('offer_lead') === true;
             if (!$leadRunning && ($session || $due)) { $kind = 'lead'; $lane = null; }
             else {
@@ -320,7 +491,19 @@ final class ProverController
                 // nothing about it, and once put a new plan's main obstacle last (25 December 2026, rounds 652 to 655). Among lanes not
                 // worked yet the main obstacle goes first, then the lead's order.
                 $last = [];
-                foreach (Db::all("SELECT lane, MAX(id) AS last, SUM(status = 'running') AS busy FROM prover_rounds WHERE campaign_id = ? AND kind = 'worker' AND id > ? AND started_at >= ? GROUP BY lane", [$cid, ...self::since($plan, $c['lead_mode'])]) as $x) $last[(int)$x['lane']] = [(int)$x['busy'], (int)$x['last']];
+                // A round that failed on another computer did no work on its lane; one that failed here did, so that a lane that always fails
+                // does not come back at once.
+                foreach (Db::all("SELECT id, lane, status, started_at, user_id, client_name FROM prover_rounds WHERE campaign_id = ? AND kind = 'worker' AND id > ? AND started_at >= ? ORDER BY id", [$cid, ...self::since($plan, $c['lead_mode'])]) as $x) {
+                    if ($x['status'] === 'failed' && !((int)$x['user_id'] === (int)Auth::id() && self::runName((string)$x['client_name']) === $name)) continue;
+                    $i = (int)$x['lane'];
+                    $last[$i] = [($last[$i][0] ?? 0) + self::atWork($x), (int)$x['id']];
+                }
+                // A round under way when the plan changed is still on its lane, if the new plan kept it (held): on 30 December 2026 a second
+                // computer was given the lane the first one was working on, while another was free.
+                foreach (self::heldRounds($plan) as $h => $i) if (isset($plan['lanes'][$i])) {
+                    $x = Db::one('SELECT id, status, started_at, user_id, client_name FROM prover_rounds WHERE id = ?', [$h]);
+                    if ($x && $x['status'] !== 'failed') $last[$i] = [($last[$i][0] ?? 0) + self::atWork($x), max($last[$i][1] ?? 0, $h)];
+                }
                 $rank = fn($i) => [...($last[$i] ?? [0, 0]), empty($plan['lanes'][$i]['hard']) ? 1 : 0, $i];
                 $order = $open ?: $all;
                 usort($order, fn($a, $b) => $rank($a) <=> $rank($b));
@@ -339,7 +522,65 @@ final class ProverController
         $c = Db::one('SELECT * FROM prover_campaigns WHERE id = ?', [$c['id']]); // the plan the lane was chosen from, not the one read before the wait
         $g = self::guidance($c);
         $round['lane_task'] = $round['lane'] !== null ? ($g['lanes'][$round['lane']] ?? null) : null;
-        Response::json(['round' => $round, 'campaign' => self::present($c)], 201);
+        // The other computers on this search: a lead gives lanes to their workers too.
+        $others = array_map(fn($x) => ['client' => $x['client'], 'model' => $x['ai_model'], 'workers' => $x['rounds']],
+            array_values(array_filter(self::runs($c, true, self::runName($r->str('client_name'))), fn($x) => !$x['this_client'])));
+        Response::json(['round' => $round, 'campaign' => self::present($c) + ['other_clients' => $others]], 201);
+    }
+
+    private const SILENT = 600; // a client that says it is there every half minute, and did not for this long, is gone
+
+    /**
+     * Whether a client stopped answering: its computer sleeps, lost its network or was closed. Known for those that say they are there every
+     * half minute: a run with a task (its heartbeat), and any run of client 1.27.10 or later (stops()). Of the others nothing is known: false.
+     */
+    private static function gone(int $uid, string $client): bool
+    {
+        $key = AiTaskController::clientKey($client);
+        $x = $key === '' ? null : Db::one('SELECT version, last_seen_at FROM ai_clients WHERE user_id = ? AND name = ?', [$uid, $key]);
+        if (!$x || strtotime((string)$x['last_seen_at']) > time() - self::SILENT) return false;
+        return version_compare((string)$x['version'], '1.27.10', '>=')
+            || (bool)Db::value("SELECT 1 FROM ai_tasks WHERE kind = 'derive' AND status = 'running' AND claimed_by = ? AND client_name = ?", [$uid, $client]);
+    }
+
+    /** 1 while a round keeps its lane from the others: in progress, on a client that still answers, and not for longer than a round takes. */
+    private static function atWork(array $x): int
+    {
+        return $x['status'] === 'running' && strtotime((string)$x['started_at']) > time() - self::LEAD_LIMIT && !self::gone((int)$x['user_id'], (string)$x['client_name']) ? 1 : 0;
+    }
+
+    /** Whether another computer works on this search now. */
+    private static function othersHere(int $cid, int $uid, string $client): bool
+    {
+        foreach (Db::all("SELECT DISTINCT user_id, client_name FROM prover_rounds WHERE campaign_id = ? AND (status = 'running' AND started_at > ? OR finished_at > ?)",
+            [$cid, gmdate('Y-m-d H:i:s', time() - self::LEAD_LIMIT), gmdate('Y-m-d H:i:s', time() - 300)]) as $x) {
+            if (((int)$x['user_id'] !== $uid || $x['client_name'] !== $client) && !self::gone((int)$x['user_id'], (string)$x['client_name'])) return true;
+        }
+        return false;
+    }
+
+    /**
+     * The clients on one search lead in turn (asked on 30 December 2026): whether the plan due now belongs to another computer, which led
+     * less recently, works on the search and has not failed at it since the last plan. It takes it when it asks for its next round. Past
+     * half an hour of waiting whoever asks writes it, so that a computer that went to sleep does not hold the search.
+     */
+    private static function leadIsOthers(int $cid, array $plan, string $name, string $leadAt): bool
+    {
+        if (strtotime($leadAt) < time() - 2 * self::LEAD_EVERY) return false;
+        $rows = Db::all("SELECT user_id, client_name, MAX(CASE WHEN kind = 'lead' THEN id ELSE 0 END) AS led, MAX(CASE WHEN kind = 'lead' AND status = 'failed' AND id > ? THEN 1 ELSE 0 END) AS failed,
+                                MAX(CASE WHEN status = 'running' AND started_at >= ? OR finished_at >= ? THEN 1 ELSE 0 END) AS here
+                         FROM prover_rounds WHERE campaign_id = ? AND client_name IS NOT NULL GROUP BY user_id, client_name",
+            [(int)($plan['round'] ?? 0), gmdate('Y-m-d H:i:s', time() - self::LEAD_LIMIT), gmdate('Y-m-d H:i:s', time() - 300), $cid]);
+        $stopped = [];
+        foreach (Db::all('SELECT user_id, client_name FROM prover_stops WHERE campaign_id = ? AND cleared_at IS NULL', [$cid]) as $s) $stopped[$s['user_id'] . "\n" . $s['client_name']] = true;
+        $me = Auth::id() . "\n" . $name;
+        $mine = 0;
+        foreach ($rows as $x) if ($x['user_id'] . "\n" . $x['client_name'] === $me) $mine = (int)$x['led'];
+        foreach ($rows as $x) {
+            $k = $x['user_id'] . "\n" . $x['client_name'];
+            if ($k !== $me && (int)$x['here'] && !(int)$x['failed'] && !isset($stopped[$k]) && (int)$x['led'] < $mine && !self::gone((int)$x['user_id'], (string)$x['client_name'])) return true;
+        }
+        return false;
     }
 
     /**
@@ -431,7 +672,7 @@ final class ProverController
         if ($report === '') throw new HttpError(422, 'Say what settles the lane, with the ids of the facts and notes.');
         $left = Db::tx(function () use ($r, $x, $report) {
             $g = self::guidance(Db::one('SELECT guidance_json FROM prover_campaigns WHERE id = ?' . (Db::isSqlite() ? '' : ' FOR UPDATE'), [$x['campaign_id']]));
-            $i = (int)$x['lane'];
+            $i = self::heldRounds($g)[(int)$x['id']] ?? (int)$x['lane']; // the number of its lane in this plan
             if ((int)$r->input('plan') !== (int)($g['round'] ?? 0) || !isset($g['lanes'][$i])) throw new HttpError(409, 'The lead changed the plan meanwhile: read the guidance again.');
             if (empty($g['lanes'][$i]['done'])) {
                 $g['lanes'][$i]['done'] = ['round' => (int)$x['id'], 'report' => $report, 'at' => Db::now()];
@@ -440,6 +681,28 @@ final class ProverController
             return count(array_filter($g['lanes'], fn($l) => empty($l['done'])));
         });
         Response::json(['ok' => true, 'open_lanes' => $left]);
+    }
+
+    /** @return array<int, int> the rounds a plan found under way on the lanes it kept => the number of the lane in this plan */
+    private static function heldRounds(array $plan): array
+    {
+        return array_column((array)($plan['held'] ?? []), 'lane', 'round');
+    }
+
+    /** The workers' rounds under way when a plan is written, whose lane it keeps: the lane with the same title. @return list<array{round: int, lane: int}> */
+    private static function held(array $x, array $c, array $was, array $lanes): array
+    {
+        $key = fn($t) => mb_strtolower(trim((string)preg_replace('/\\s+/u', ' ', (string)$t)));
+        $new = array_flip(array_reverse(array_map(fn($l) => $key($l['title']), $lanes), true));
+        [$from, $at] = self::since($was, $c['lead_mode'] ?? 'periodic');
+        $before = self::heldRounds($was);
+        $out = [];
+        foreach (Db::all("SELECT id, lane, started_at FROM prover_rounds WHERE campaign_id = ? AND kind = 'worker' AND status = 'running' ORDER BY id", [$x['campaign_id']]) as $w) {
+            $i = $before[(int)$w['id']] ?? ((int)$w['id'] > $from && $w['started_at'] >= $at ? (int)$w['lane'] : null);
+            $t = $i === null ? '' : $key($was['lanes'][$i]['title'] ?? '');
+            if ($t !== '' && isset($new[$t])) $out[] = ['round' => (int)$w['id'], 'lane' => (int)$new[$t]];
+        }
+        return $out;
     }
 
     /** The lead's answer: its summary and guidance become the campaign's, and a revision of its strategy on the question. */
@@ -472,6 +735,7 @@ final class ProverController
         $was = self::guidance($c);
         [$routes, $parked] = self::routes($x, $was, $r->input('routes'), count($lanes), mb_substr(trim($r->str('worker_model')), 0, 120) ?: null);
         $g = ['stalled' => self::stalledPlans($x, $was, $r->input('routes')), 'summary' => $text('summary', 2000), 'elaboration' => $text('elaboration', 20000), 'guidance' => $text('guidance', 20000), 'lanes' => $lanes, 'routes' => $routes, 'model' => $x['ai_model'], 'at' => Db::now()];
+        if ($held = self::held($x, $c, $was, $lanes)) $g['held'] = $held;
         if ($advice = self::advice($r->input('advice'))) $g['advice'] = $advice;
         if ($c['question_id']) {
             // A route that develops a team strategy names it: only a live strategy of the question, never the prover's own.
@@ -528,9 +792,13 @@ final class ProverController
         // An instruction sent while this lead was at work, which it may never have read: another lead is still due at once. The time
         // written here used to make it wait up to 30 minutes.
         $unread = Db::value('SELECT 1 FROM prover_instructions WHERE campaign_id = ? AND applied_at IS NULL AND created_at >= ?', [$x['campaign_id'], $x['started_at']]);
-        $stop = $r->input('stop') === true;
+        // With several computers at work, one lead does not end the search of all (30 December 2026): it takes the next plan, written by
+        // another one that is asked at once, to say so too.
+        $ends = $r->input('stop') === true;
+        $stop = $ends && (!empty($was['ends']) && (int)($was['round'] ?? 0) !== (int)$x['id'] || !self::othersHere((int)$c['id'], (int)$x['user_id'], (string)$x['client_name']));
+        if ($ends && !$stop) $g['ends'] = true;
         $g['round'] = (int)$x['id']; // the round that gave this plan: finish() tells a lead that answered from one that was stopped
-        Db::update('prover_campaigns', ['guidance_json' => json_encode($g, JSON_UNESCAPED_UNICODE), 'strategy_id' => $sid, 'status' => $stop ? 'paused' : $c['status'], 'lead_at' => $unread ? null : Db::now(), 'updated_at' => Db::now()], 'id = :id', ['id' => $c['id']]);
+        Db::update('prover_campaigns', ['guidance_json' => json_encode($g, JSON_UNESCAPED_UNICODE), 'strategy_id' => $sid, 'status' => $stop ? 'paused' : $c['status'], 'lead_at' => $unread ? null : ($ends && !$stop ? gmdate('Y-m-d H:i:s', time() - self::LEAD_EVERY - 1) : Db::now()), 'updated_at' => Db::now()], 'id = :id', ['id' => $c['id']]);
         return [$checkpoint, $applied, $stop];
         });
         Response::json(['ok' => true, 'strategy_id' => $sid, 'paused' => $stop, 'checkpoint_id' => $checkpoint, 'instructions_applied' => $applied, 'routes_parked' => $parked]);

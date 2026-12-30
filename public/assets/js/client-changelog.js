@@ -2,6 +2,17 @@
 // improvements, `fixed` lists bugs, each in one sentence a member understands. A version is released only with its entry here
 // (tests/client-changelog.test.mjs compares the first one with VERSION in client/oq.py).
 export const CLIENT_VERSIONS = [
+  { version: '1.27.10', date: '2026-12-30', title: 'A proof search that keeps failing stops, and says why', new: [
+    'A proof search now stops after repeated failures: three failed plans of its main agent in a row, or three failed rounds of its agents (two for each agent when there are several). It shows the last error, and the newer version to install when there is one. Everything found is kept.',
+    'An owner of the project can stop a proof search on another member\u2019s computer, from its question on the site or with **oq.py prove stop --campaign 6 --round 1151**. The member sees who stopped it and why, and can start it again. **oq.py prove runs --campaign 6** lists who works on a search.',
+    'Several computers on the same question work together better: their main agents plan in turn, for the agents of all of them, and when a plan fails on one computer, another writes it at once instead of half an hour later.',
+    'They also check each other\u2019s proofs: a fact that only the AI of its author\u2019s company checked is checked again on a computer whose AI comes from another company, and the check is recorded on the fact.',
+    'The client looks for a new version every half hour. When updates install themselves, a proof search no longer keeps the old version until it ends: its agents finish their rounds, the client updates, and the search goes on. In a terminal, the client now updates itself too, between two rounds or two tasks (**oq.py update --auto off** turns it off).',
+  ], fixed: [
+    'A computer that sleeps, crashes or loses its network during a search no longer keeps the main agent\u2019s role or its task from the others: they take over after ten minutes.',
+    'A new plan no longer sends a second computer to the task that the first one is still working on.',
+    'One main agent can no longer end a search by itself while other computers work on it.',
+  ] },
   { version: '1.27.9', date: '2026-12-30', title: 'Proofs left in the notes of a search can become facts', new: [
     '**oq.py prove notes --campaign 6** lists what the agents of a proof search wrote down, and **--note 5979** prints a note whole. Agents sometimes leave a full proof there, when they could not submit it.',
     '**oq.py fact add** adds a proof found outside a proof round to the facts, under the AI that wrote it, together with the check another AI made of it. Without a check it adds nothing.',

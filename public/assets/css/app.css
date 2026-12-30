@@ -1264,7 +1264,7 @@ input:focus-visible, select:focus-visible, textarea:focus-visible { outline: non
 .q-timeline li.now::before { background: var(--accent); }
 .q-timeline li.viewing::before { background: var(--warn); }
 .q-timeline li > div:first-child { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-@media (max-width: 640px) { .q-scroll { padding: 16px; } .q-head { flex-direction: column; } .q-s-head { flex-wrap: wrap; } }
+@media (max-width: 640px) { .q-scroll { padding: 16px; } .q-head { flex-direction: column; } .q-head > :first-child { flex-basis: auto; } .q-s-head { flex-wrap: wrap; } }
 @media (prefers-reduced-motion: reduce) { .q-twist, .q-chev { transition: none; } }
 
 /* ===== Answers to open questions ===== */
@@ -1960,10 +1960,12 @@ input:focus-visible, select:focus-visible, textarea:focus-visible { outline: non
 .q-ai-work li.running { border-style: solid; border-color: #d9cdfb; background: var(--ai-bg); }
 .q-ai-work li > .icon { flex: none; margin-top: 2px; color: var(--muted); }
 .q-ai-work li.running > .icon { color: var(--ai); }
-.q-ai-work li > div { min-width: 0; }
+.q-ai-work li > div { min-width: 0; flex: 1; }
+.q-ai-work li > .run-stop { flex: none; }
+@media (max-width: 560px) { .q-ai-work li { flex-wrap: wrap; } .q-ai-work li > div { flex-basis: calc(100% - 40px); } .q-ai-work li > .run-stop { margin-left: 25px; } }
 .q-ai-work small { display: block; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
 .q-ai-work p { margin: 3px 0 0; color: var(--muted); }
-.q-ai-work li.ended > .icon { color: var(--good); } .q-ai-work li.failed > .icon { color: var(--bad); }
+.q-ai-work li.ended > .icon { color: var(--good); } .q-ai-work li.failed > .icon { color: var(--bad); } .q-ai-work li.cancelled > .icon { color: var(--muted); }
 /* Where a long run stands (run-progress.js): its state, a line of what it did, its latest steps folded. */
 .run-prog { margin-top: 6px; display: grid; gap: 4px; min-width: 0; font-size: 12.5px; }
 .run-prog p { margin: 0; }

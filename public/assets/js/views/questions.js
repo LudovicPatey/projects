@@ -9,6 +9,7 @@ import { FACT_GROUPS, ORIGINS, factLinkCounts, factLinkRows, isFound } from '../
 import { ANSWER_KIND, ANSWER_STATE, FACT_SUPPORT, PRIORITY, QUESTION_STATUS, RUN_PHASES, STRATEGY_ORIGINS, STRATEGY_STATUS, aiWorkRows, answerActions, buildTree, isAiStrategy, isClosed, progress, runCounts, runRows, sortStrategies, strategyCounts, strategyRows, unreadOf, validParents, visibleRows } from '../questions-model.js';
 import { RunProgress } from '../run-progress.js';
 import { PlanView } from '../plan-view.js';
+import { StopRun } from '../stop-run.js';
 
 const LINK_ICONS = { fact: 'graph', document: 'files', bib: 'book' };
 const LINK_GROUPS = { fact: 'Facts', document: 'Files', bib: 'References' };
@@ -89,9 +90,10 @@ const QuestionFacts = {
 };
 
 const ProofRuns = {
-  components: { RunProgress },
+  components: { RunProgress, StopRun },
   props: { rows: Array, title: String, projectWide: Boolean },
-  data() { return { rPhase: 'all', rQuery: '', rShown: 3 }; },
+  emits: ['changed'],
+  data() { return { rPhase: 'all', rQuery: '', rShown: 3, stopping: null }; },
   computed: {
     rTools() { return this.rows.length > 3; },
     rCounts() { return runCounts(this.rows); },
@@ -108,17 +110,19 @@ const ProofRuns = {
           <input v-model="rQuery" type="search" class="qf-search" placeholder="Search model, client, reason or step…" aria-label="Search the proof runs" @input="rShown = 3">
         </div>
         <ul v-if="rPage.length" class="q-ai-work">
-          <li v-for="w in rPage" :key="w.id" :class="{running: w.running, ended: w.ended, failed: w.status === 'failed'}"><icon :name="w.running ? 'bot' : w.ended ? (['failed', 'cancelled'].includes(w.status) ? 'x' : 'check') : 'clock'" :size="16"/>
+          <li v-for="w in rPage" :key="w.id" :class="{running: w.running, ended: w.ended, failed: w.status === 'failed', cancelled: w.status === 'cancelled'}"><icon :name="w.running ? 'bot' : w.ended ? (['failed', 'cancelled'].includes(w.status) ? 'x' : 'check') : 'clock'" :size="16"/>
             <div><a v-if="w.href" :href="link('ai', w.href)" title="Open this task on the AI page"><b>{{ w.head }}</b></a><b v-else>{{ w.head }}</b><template v-if="w.on"> on <math-text :text="w.on"/></template>
               <small :title="fullDate(w.at)">{{ w.who }} · {{ w.when || (w.running ? 'started' : 'asked') }} {{ timeAgo(w.at) }}</small>
               <p v-if="w.text">{{ w.text }}</p>
-              <run-progress v-if="w.progress" :progress="w.progress" :status="w.status"/></div></li>
+              <run-progress v-if="w.progress" :progress="w.progress" :status="w.status"/></div>
+            <button v-if="w.stop" class="btn sm run-stop" :title="explain('run.stop')" @click="stopping = w.stop">Stop…</button></li>
         </ul>
         <p v-if="rTools && !rPage.length" class="muted small">No run matches. <button class="link-btn" @click="rPhase = 'all'; rQuery = ''">Show them all</button></p>
         <div v-if="rTools && (rRows.length > rPage.length || rFiltered)" class="qf-more muted small">
           <span>{{ rPage.length }} of {{ rRows.length }}<template v-if="rFiltered"> matching, {{ rCounts.all }} in all</template></span>
           <button v-if="rRows.length > rPage.length" class="btn xs" title="Shows more runs below. It changes nothing." @click="rShown += 10">Show {{ Math.min(10, rRows.length - rPage.length) }} more</button>
         </div>
+        <stop-run v-if="stopping" :run="stopping" @close="stopping = null" @stopped="stopping = null; $emit('changed')"/>
       </section>`,
 };
 
@@ -146,7 +150,7 @@ const ProjectProofSearches = {
   },
   template: `<div v-if="error || runs.length || campaigns.length" class="q-project-searches">
     <p v-if="error" class="muted small" role="status">Could not refresh project-wide proof searches. <button class="link-btn" @click="load">Retry</button></p>
-    <proof-runs :rows="runs" title="Project-wide proof runs" project-wide/>
+    <proof-runs :rows="runs" title="Project-wide proof runs" project-wide @changed="load"/>
     <section v-if="campaigns.length" class="panel">
       <header><h2>Project-wide strategies</h2></header>
       <details v-for="c in campaigns.slice(0, strategyLimit)" :key="c.id" class="q-strategy">
@@ -326,7 +330,7 @@ export const QuestionsView = {
         <p v-if="!children.length" class="muted small">No sub-question yet.</p>
       </section>
 
-      <proof-runs :rows="aiWork" :title="rTitle"/>
+      <proof-runs :rows="aiWork" :title="rTitle" @changed="reload"/>
 
       <section class="q-section">
         <header><h2>Proof strategies <span v-if="strategies.length" class="count">{{ strategies.length }}</span></h2><button class="btn sm" @click="newStrategy"><icon name="plus" :size="14"/> Strategy</button></header>

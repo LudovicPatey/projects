@@ -552,13 +552,13 @@ final class QuestionController
         $ids = implode(',', array_map('intval', $strategyIds));
         // A run that sent where it stands (a proof search) stays listed RUN_SHOWN_HOURS after it ended: why it stopped, and its last steps.
         $rows = Db::all(self::aiWorkSelect() . " WHERE t.project_id = ? AND (t.status = 'pending' OR (t.status = 'running' AND t.lease_until >= ?)
-                                OR (t.status IN ('done', 'failed') AND t.progress_json IS NOT NULL AND t.finished_at >= ?))
+                                OR (t.status IN ('done', 'failed', 'cancelled') AND t.progress_json IS NOT NULL AND t.finished_at >= ?))
                            AND ((t.source_type = 'question' AND t.source_id = ?)" . ($ids !== '' ? " OR (t.source_type = 'strategy' AND t.source_id IN ($ids))" : '') . ")
                          ORDER BY t.id", [$pid, gmdate('Y-m-d H:i:s'), gmdate('Y-m-d H:i:s', time() - self::RUN_SHOWN_HOURS * 3600), $qid]);
         $out = array_map([self::class, 'presentAiWork'], $rows);
         // A campaign of the native prover on the question: its rounds run on members' clients, the lead writes its strategy.
         // A campaign on several questions is shown on each; its strategy is on its first question only.
-        foreach (Db::all("SELECT c.id, c.status, c.strategy_id, c.question_id, c.question_ids_json, c.created_at, u.name AS requester FROM prover_campaigns c LEFT JOIN users u ON u.id = c.created_by
+        foreach (Db::all("SELECT c.id, c.project_id, c.status, c.strategy_id, c.question_id, c.question_ids_json, c.created_at, u.name AS requester FROM prover_campaigns c LEFT JOIN users u ON u.id = c.created_by
                           WHERE c.project_id = ? AND (c.question_id = ? OR c.question_ids_json IS NOT NULL) AND c.status IN ('active', 'paused') ORDER BY c.id", [$pid, $qid]) as $c) {
             if (!in_array($qid, ProverController::questionsOf($c), true)) continue;
             $elsewhere = (int)$c['question_id'] !== $qid ? (int)$c['question_id'] : null;
@@ -570,7 +570,7 @@ final class QuestionController
                 'strategy_id' => $c['strategy_id'] === null ? null : (int)$c['strategy_id'], 'has_strategy' => $c['strategy_id'] !== null, 'rounds' => count($rounds),
                 'client' => $first ? AiTaskController::clientLabel($first['client_name']) : null, 'owner' => $first['owner'] ?? null,
                 'ai_model' => $first['ai_model'] ?? null, 'started_at' => $first['started_at'] ?? null, 'requested_by' => $c['requester'], 'created_at' => $c['created_at'],
-                'question_ids' => ProverController::questionsOf($c), 'strategy_on' => $elsewhere];
+                'question_ids' => ProverController::questionsOf($c), 'strategy_on' => $elsewhere, 'runs' => ProverController::runs($c)];
         }
         usort($out, fn($a, $b) => [$b['status'] === 'running', $a['created_at']] <=> [$a['status'] === 'running', $b['created_at']]);
         return $out;
@@ -579,7 +579,7 @@ final class QuestionController
     private static function aiWorkSelect(): string
     {
         return "SELECT t.id, t.kind, t.status, t.source_type, t.source_id, t.client_name, t.ai_model, t.started_at, t.created_at, t.finished_at,
-                                t.error_text, t.summary_text, t.progress_json, t.progress_at, o.name AS owner, r.name AS requester
+                                t.error_text, t.summary_text, t.progress_json, t.progress_at, t.project_id, t.claimed_by, t.requested_by, o.name AS owner, r.name AS requester
                          FROM ai_tasks t LEFT JOIN users o ON o.id = t.claimed_by LEFT JOIN users r ON r.id = t.requested_by";
     }
 
@@ -591,7 +591,9 @@ final class QuestionController
             'strategy_id' => $t['source_type'] === 'strategy' ? (int)$t['source_id'] : null,
             'client' => $started ? AiTaskController::clientLabel($t['client_name']) : null, 'owner' => $started ? $t['owner'] : null,
             'ai_model' => $started ? $t['ai_model'] : null, 'started_at' => $started ? $t['started_at'] : null,
-            'finished_at' => $t['status'] === 'running' ? null : $t['finished_at'], 'error' => $t['status'] === 'failed' ? $t['error_text'] : null,
+            'finished_at' => $t['status'] === 'running' ? null : $t['finished_at'], 'error' => in_array($t['status'], ['failed', 'cancelled'], true) ? $t['error_text'] : null,
+            // As AiTaskController::cancel allows it.
+            'can_stop' => $t['kind'] === 'derive' && $t['status'] === 'running' && ((int)$t['requested_by'] === (int)Auth::id() || Access::role((int)$t['project_id']) === 'owner'),
             'summary' => $t['status'] === 'done' ? $t['summary_text'] : null,
             'progress' => is_array($progress) ? $progress + ['received_at' => $t['progress_at']] : null,
             'requested_by' => $t['requester'], 'created_at' => $t['created_at']];

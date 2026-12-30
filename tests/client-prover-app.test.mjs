@@ -32,6 +32,8 @@ def hang(name):
         open(os.environ["HOME"] + "/" + name + ".tmp", "w").write(str(os.getpid()))
         os.replace(os.environ["HOME"] + "/" + name + ".tmp", os.environ["HOME"] + "/" + name + ".pid")
         time.sleep(120)
+if "--mcp-config" in a and "--json-schema" not in a and os.path.exists(os.environ["HOME"] + "/broken"):
+    print("the tool broke", file=sys.stderr); sys.exit(1)
 if "--mcp-config" in a and "--json-schema" not in a:
     with open(os.environ["HOME"] + "/worker_lanes", "a") as f:
         f.write(("lane" if "Build one." in prompt + (open("PROBLEM.md").read() if os.path.exists("PROBLEM.md") else "") else "none") + "\\n")
@@ -259,4 +261,35 @@ print(json.dumps([oq.round_summary('\`\`\`json\\n{"summary": "Lane 1 settled.", 
   const lanes = fs.readFileSync(path.join(tmp, 'worker_lanes'), 'utf8').trim().split('\n');
   assert.ok(lanes.length >= 2 && lanes.every((x) => x === 'lane'), `no agent works without the lead's lane: ${lanes}`);
   assert.deepEqual(summaries, ['Lane 1 settled.', 'Plain.', 'Found a lemma.']);
+});
+
+// 30 December 2026: a search whose rounds kept failing for the same reason went on for hours, and only the list of its steps said so.
+test('a run whose rounds keep failing stops on its own, and says why here and on the platform', async () => {
+  fs.writeFileSync(path.join(tmp, 'broken'), '');
+  try {
+    const q = (await app.call(ann, 'POST', `/api/projects/${pid}/questions`, { title: 'Always fails' })).data.id;
+    const raw = { ...RUN, project_id: pid, question_id: q, minutes: 60, accept: true };
+    const r = python(`oq.DanusRun().start(json.loads(${JSON.stringify(JSON.stringify(raw))}), background=False)
+print(json.dumps({k: oq.DanusRun().public().get(k) for k in ("status", "stop_reason", "campaign_id", "lease")}))`);
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    const s = JSON.parse(r.stdout.trim().split('\n').pop());
+    assert.equal(s.status, 'failed'); assert.match(s.stop_reason, /^Repeated failures: 3 rounds .*the tool broke/);
+    const rounds = (await app.call(key, 'GET', `/api/prover/campaigns/${s.campaign_id}`)).data.recent_rounds;
+    assert.equal(rounds.filter((x) => x.kind === 'worker' && x.status === 'failed').length, 3);
+    assert.equal(rounds.filter((x) => x.status === 'running').length, 0);
+    const w = (await app.call(ann, 'GET', `/api/questions/${q}`)).data.ai_work.find((x) => x.kind === 'derive');
+    assert.equal(w.status, 'failed'); assert.match(w.progress.reason, /^Repeated failures: /);
+  } finally { fs.rmSync(path.join(tmp, 'broken')); }
+});
+
+test('the list of proof searches and a search say why it ended in the same words', () => {
+  const page = fs.readFileSync(new URL('../client/oq.py', import.meta.url), 'utf8');
+  const stopText = new Function(`${page.match(/^const stopText=.*$/m)[0]}; return stopText;`)();
+  const say = (stop_reason, status = 'cancelled') => stopText({ stop_reason, status });
+  assert.equal(say('Stopped by Ludovic: Update first. Its facts and notes are kept.'), 'Stopped by Ludovic: Update first. Its facts and notes are kept.', 'not "stopped at Stopped by"');
+  assert.equal(say('the time limit of 60 minutes', 'stopped'), 'Stopped at the time limit of 60 minutes.');
+  assert.equal(say('the client was closed', 'stopped'), 'Stopped: the client was closed.');
+  assert.match(say('Repeated failures: x.', 'failed'), /^Repeated failures/);
+  assert.equal(say(null), '');
+  assert.equal((page.match(/e\(stopText\(r\)\)/g) || []).length, 2);
 });

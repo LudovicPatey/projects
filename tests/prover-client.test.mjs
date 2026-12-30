@@ -329,7 +329,7 @@ oq.require_prover_api = lambda api: None; oq.prover_settings = lambda *a, **k: {
 oq.detect_provider = lambda p: "claude"; oq.resolve_prover_model = lambda *a: "m"; oq.strong_model_now = lambda a: None
 oq.workers_name = lambda a: "m"; oq.tool_signed_in = lambda p: False
 oq.prover_stop_flag = lambda *a: Path(tempfile.gettempdir()) / "none-such-flag"
-oq.ProverRun = lambda *a: type("R", (), {"stopping": lambda s: True, "worker": lambda s, *b: None})()
+oq.ProverRun = lambda *a: type("R", (), {"stopping": lambda s: True, "worker": lambda s, *b: None, "watch": lambda s: None, "update": None, "why": None})()
 class Api:
     def __init__(s, goal): s.goal = goal
     def post(s, path, body): return {"id": 7, "goal": s.goal, "lead_mode": "periodic"}

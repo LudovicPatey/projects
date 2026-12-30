@@ -325,6 +325,37 @@ For each search:
   afterwards. Each round is then ended on the platform, also when its agent does not answer, and again after a moment without network.
   Before, the lead's AI was not reached: the client gave up after 30 seconds and the lead's round stayed open, so that the next search
   on the goal got no lead for up to 90 minutes. A client that is killed still leaves its round open for that long.
+- **Repeated failures end a run** (client 1.27.10, `RunFailures`): three plans of its main agent failed in a row, or three rounds of its
+  agents (two for each agent when there are more than one). Plans are counted apart, since the agents' rounds between two of them
+  succeed. The other agents finish the round they are in; the run then ends as **Stopped on an error**, with the last error, and with the
+  newer version of the client when there is one. A round cut by a usage limit, a sign-in or a stop is not a failure. On 30 December 2026
+  five plans of two searches had failed for the same reason, and both searches went on with old plans.
+- **An owner of the project stops a run on another computer** (`POST /api/prover/campaigns/{id}/stop`, `prover_stops`), and so does its own
+  member: **Stop…** beside each run on its question, or `oq.py prove runs --campaign ID`, then `oq.py prove stop --campaign ID --round ID
+  --reason "..."`. A run started from the app has a task, which is cancelled: its client hears it at its next heartbeat. A run from a
+  terminal asks `GET .../stops` every half minute; a client before 1.27.10 hears it when it asks for its next round, which is refused. The
+  message says who stopped it and why. Facts and notes are kept, the other computers go on, and the member can start the run again.
+- **Several clients on one question are one search**: one plan, one lead at a time, lanes given out so that nobody works on the same one
+  while another is free. A plan that failed on one computer is due at once on another, and each computer tries it once; before 30 December
+  2026 all of them waited half an hour. Otherwise the computers lead in turn (`leadIsOthers`): a plan that is due waits, at most half an
+  hour, for the one that led least recently to ask for its next round, unless it failed since the last plan. An instruction of a member, or
+  a plan whose lanes are all finished, does not wait. Each lead says what it keeps and what it changes of the plan before. The claim of a round lists the `other_clients`, so that a lead plans enough lanes for all.
+  A round under way when the plan changes keeps its lane when the new plan keeps the lane's title (`held`): nobody else is sent to it.
+- **Independent checks between computers** (`POST .../checks`, `cross_checks`, client 1.27.10): a computer with one AI accepts its own proofs.
+  After each round, a worker checks up to two facts of the search that only the AI of their author's company checked, when it has an AI of
+  another company; the platform picks them, those most rests on first, and gives each to one client for 45 minutes (`prover_checks`). The
+  check is a review of the fact. The search does not wait for it. A refusal would take the fact, and all that rests on it, from the search:
+  it counts once a second reading, which has the first report, confirms it; both reports are kept. The caps of the Limits page apply.
+- **What another computer cannot do to a search**: one that sleeps, crashed or lost its network says nothing for ten minutes and then keeps
+  neither the lead nor its lane (`gone`: known from the heartbeat of a run with a task, and from `GET .../stops`, asked every half minute,
+  since 1.27.10; for older runs in a terminal the round's time limit applies). A round that failed elsewhere does not count as work on its lane.
+  When a lead says that the search is over (`stop`) while other computers work, one of them writes the next plan at once, and the search
+  pauses only if it agrees.
+- **An update during a search** (client 1.27.10): the client looks for a new version every half hour. With automatic updates on, the agents
+  finish their rounds and start no other (`RUNS_PAUSE`), the client updates itself, and the search goes on with its time, its question
+  and its stop at a limit unchanged. In a terminal, the client replaces its file and runs the same command again; not when that file is in
+  a git checkout, whose owner decides what it holds. `oq.py run`, the work loop of a terminal, updates itself in the same way between two tasks (`cmd_run`). If the new version does not start, the one in use comes back; if the platform does not answer when the search
+  resumes, it waits up to an hour. If a round does not end within 100 minutes, the update waits six hours.
 - The verifier is the other company's AI when both are signed in. When it is held (its own limit, or the session and weekly caps
   of the Limits page: `verifier_block`), the agents' own AI checks the proof in a fresh session with its verifier model, as Danus
   did, and the run says so once a round. Such a check is not independent: the platform reads that from the verifier's model and

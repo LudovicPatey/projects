@@ -57,6 +57,7 @@ export const ACTIONS = {
 
   // AI work.
   'task.retry': { changes: 'Puts the task back in the queue: the next AI client that is free takes it.', keeps: 'What earlier attempts produced.' },
+  'run.stop': { changes: 'Stops this proof search on this computer. Its member is told who stopped it and why, and can start it again.', keeps: 'Its facts and notes, and the runs of the other computers.' },
   'task.cancel': { changes: 'Removes the task from the queue, or stops it.', keeps: 'What it already produced.' },
   'task.send': { changes: 'Adds the request to the queue. A member\'s AI client runs it with their own AI subscription.', keeps: 'Nothing changes until its result arrives, and results go through the usual reviews.' },
 

@@ -1046,6 +1046,36 @@ CREATE TABLE IF NOT EXISTS prover_checkpoints (
   FOREIGN KEY (campaign_id) REFERENCES prover_campaigns(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+-- A run of a proof search that an owner (or its own member) stopped from another computer: its client gets no more rounds until the
+-- member starts it again (cleared_at). A run with a task in the queue is stopped by cancelling the task instead.
+CREATE TABLE IF NOT EXISTS prover_stops (
+  id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  campaign_id INT UNSIGNED NOT NULL,
+  user_id INT UNSIGNED NOT NULL,          -- the member whose run is stopped
+  client_name VARCHAR(120) NOT NULL,      -- and on which computer, as its rounds name it
+  by_user_id INT UNSIGNED NOT NULL,
+  reason_text VARCHAR(500) NULL,
+  created_at DATETIME NOT NULL,
+  cleared_at DATETIME NULL,
+  KEY idx_stop_run (campaign_id, user_id, cleared_at),
+  FOREIGN KEY (campaign_id) REFERENCES prover_campaigns(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- The facts of a search given to a client for an independent check, by an AI of another company than their author's. The check itself is
+-- a review of the fact (fact_reviews): this only keeps two clients from checking the same one, and a check that fails from coming back for ever.
+CREATE TABLE IF NOT EXISTS prover_checks (
+  id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  campaign_id INT UNSIGNED NOT NULL,
+  fact_id INT UNSIGNED NOT NULL,
+  revision_no INT UNSIGNED NOT NULL,
+  user_id INT UNSIGNED NOT NULL,
+  client_name VARCHAR(120) NOT NULL,
+  ai_model VARCHAR(120) NOT NULL,
+  created_at DATETIME NOT NULL,
+  KEY idx_check_fact (campaign_id, fact_id),
+  FOREIGN KEY (campaign_id) REFERENCES prover_campaigns(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 -- What a member tells a running proof search, from its conversation with the main agent: the lead reads it at its next beat, changes
 -- its guidance, and answers in the conversation how it applied it (applied_text). Until then the workers see it too.
 CREATE TABLE IF NOT EXISTS prover_instructions (

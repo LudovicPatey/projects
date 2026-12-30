@@ -40,7 +40,7 @@ The server reads the facts of a copy a hundred at a time (`src/Ahead.php`), so t
 a few dozen per hundred facts, where one query per fact and per kind of data made hundreds of thousands. Any new query in what a fact shows
 (`FactController::present`) must go through `Ahead::rows` or `Ahead::same`; a test counts them.
 
-Proof-search chats are ordinary Mail conversations and follow the same visibility rules in member copies. Administrator backups also include `prover_run_mail`, which links each chat to its run and records the question awaiting a reply.
+Proof-search chats are ordinary Mail conversations and follow the same visibility rules in member copies. Administrator backups also include `prover_run_mail`, which links each chat to its run and records the question awaiting a reply, and `prover_stops`: the runs an owner stopped, with the reason. `prover_checks` only says which client was given which fact to check; the checks are reviews of the facts.
 
 ## Create a backup
 

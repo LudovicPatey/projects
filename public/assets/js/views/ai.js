@@ -4,6 +4,7 @@ import { timeAgo, fullDate } from '../util.js';
 import { texToUnicode } from '../bare-tex.js';
 import { Pill, Kpi, StackBar } from '../dashboard.js';
 import { RunProgress } from '../run-progress.js';
+import { StopRun } from '../stop-run.js';
 import { bibProgress, privateExtractionNotice, clientBanner, clientStatus, clientLines, splitClients, computeTime, timeByKind, CLIENT_PERIODS, AI_KINDS, TASK_SEGMENTS, TASK_STATUS, filterTasks, requestBody, requestError, resultLinks, suggestionLink, taskActions, taskTitle, queueGroups, groupSummary, kindInfo, usageView } from '../ai-model.js';
 
 /** One AI client on the AI page: who runs it, what it does now, and how much it computed in the period. */
@@ -22,10 +23,10 @@ const AiClientCard = {
 };
 
 export const AiView = {
-  components: { Pill, Kpi, StackBar, AiClientCard, RunProgress },
+  components: { Pill, Kpi, StackBar, AiClientCard, RunProgress, StopRun },
   props: { pid: Number, id: Number, query: Object },
   data() {
-    return { d: null, filter: 'all', period: 'd7', draft: { kind: 'bib', prompt: '', document: '', fact: '' }, documents: [], references: [], conversations: [], busy: false, timer: null, bibData: null, openGroups: {} };
+    return { d: null, filter: 'all', period: 'd7', draft: { kind: 'bib', prompt: '', document: '', fact: '' }, documents: [], references: [], conversations: [], busy: false, timer: null, bibData: null, openGroups: {}, stopping: null };
   },
   computed: {
     /** The person's AI requests of the last 24 hours, against the limit. */
@@ -38,6 +39,11 @@ export const AiView = {
     autoAdded() { return (this.d?.suggestions || []).filter((s) => s.auto_added && s.status === 'accepted').slice(0, 10); },
     error() { return requestError(this.draft); },
     actions() { return this.task ? taskActions(this.task, { me: store.user.id, owner: store.project?.my_role === 'owner' }) : {}; },
+    // A proof search in progress on a member's computer: stopping it says whose it is, and takes a reason.
+    searching() {
+      const t = this.task;
+      return t && t.kind === 'derive' && t.status === 'running' ? { url: `api/ai/tasks/${t.id}/cancel`, body: {}, member: t.claimed_by_name, client: t.client_name || 'An AI client', when: 'It stops within a minute.' } : null;
+    },
     bib() { return bibProgress(this.bibData); },
     computers() { return this.d?.computers?.clients || []; },
     banner() { return clientBanner(this.computers); },
@@ -202,7 +208,8 @@ export const AiView = {
               <div v-if="task.ai_generation_ms"><dt>Time</dt><dd>{{ (task.ai_generation_ms / 1000).toFixed(0) }} s</dd></div>
               <div v-if="task.attempts"><dt>Attempts</dt><dd>{{ task.attempts }}</dd></div>
             </dl>
-            <div class="row-gap"><button v-if="actions.retry" class="btn sm" :title="explain('task.retry')" @click="act('retry')">Try again</button><button v-if="actions.cancel" class="btn sm danger" :title="explain('task.cancel')" @click="act('cancel')">Cancel</button></div>
+            <div class="row-gap"><button v-if="actions.retry" class="btn sm" :title="explain('task.retry')" @click="act('retry')">Try again</button><button v-if="actions.cancel" class="btn sm danger" :title="explain(searching ? 'run.stop' : 'task.cancel')" @click="searching ? stopping = searching : act('cancel')">{{ searching ? 'Stop…' : 'Cancel' }}</button></div>
+            <stop-run v-if="stopping" :run="stopping" @close="stopping = null" @stopped="stopping = null; load()"/>
           </section>
           <section class="panel ai-form">
             <header class="ai-head"><h2><icon name="plus" :size="15"/> New request</h2></header>

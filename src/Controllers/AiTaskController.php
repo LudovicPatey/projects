@@ -548,7 +548,7 @@ final class AiTaskController
     }
 
     /** A client's name as `ai_clients` keeps it. */
-    private static function clientKey(string $name): string
+    public static function clientKey(string $name): string
     {
         return mb_substr(trim($name), 0, 80);
     }
@@ -711,8 +711,25 @@ final class AiTaskController
         $t = self::visible($r->int('id'));
         self::mayManage($t);
         if (!in_array($t['status'], ['pending', 'running'], true)) throw new HttpError(409, 'This task is already finished.');
+        if ($t['kind'] === 'derive' && $t['status'] === 'running') {
+            $reason = trim($r->str('reason'));
+            if (mb_strlen($reason) > 500) throw new HttpError(422, 'Give a reason of at most 500 characters.');
+            self::cancelRun((int)$t['id'], $reason);
+            Response::json(self::present(self::row((int)$t['id'])));
+        }
         Db::update('ai_tasks', ['status' => 'cancelled', 'lease_hash' => null, 'lease_until' => null, 'finished_at' => Db::now(), 'updated_at' => Db::now()], 'id = :id', ['id' => $t['id']]);
         Response::json(self::present(self::row((int)$t['id'])));
+    }
+
+    /** Stops a proof search in progress: its client hears it, with who stopped it and why, at its next heartbeat. The caller checked the right to. */
+    public static function cancelRun(int $id, string $reason): void
+    {
+        $t = Db::one('SELECT project_id, claimed_by, source_type, source_id FROM ai_tasks WHERE id = ?', [$id]);
+        $now = Db::now();
+        // Its lease stays unusable, and the message stays with the task. One that ended meanwhile keeps its own end.
+        $n = Db::run("UPDATE ai_tasks SET status = 'cancelled', lease_hash = NULL, lease_until = NULL, error_text = ?, finished_at = ?, updated_at = ? WHERE id = ? AND status = 'running'",
+            [ProverController::stoppedBy($reason), $now, $now, $id]);
+        if ($n->rowCount()) ProverController::tellStopped((int)$t['claimed_by'], (int)$t['project_id'], $t['source_type'] === 'question' ? (int)$t['source_id'] : null, $reason);
     }
 
     public static function retry(Request $r): never
@@ -1779,7 +1796,9 @@ final class AiTaskController
         if (!$t || !Access::role((int)$t['project_id'])) throw new HttpError(404, 'Task not found.');
         $lease = $r->str('lease');
         if ($t['status'] !== 'running' || (int)$t['claimed_by'] !== Auth::id() || $lease === '' || !hash_equals((string)$t['lease_hash'], hash('sha256', $lease))) {
-            throw new HttpError(409, 'This task is no longer assigned to this client.');
+            // Only the member who ran it is told who stopped it, and why.
+            $told = $t['kind'] === 'derive' && $t['status'] === 'cancelled' && (int)$t['claimed_by'] === Auth::id() ? (string)$t['error_text'] : '';
+            throw new HttpError(409, $told ?: 'This task is no longer assigned to this client.');
         }
         return $t;
     }

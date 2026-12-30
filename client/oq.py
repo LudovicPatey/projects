@@ -22,6 +22,7 @@ import argparse
 import atexit
 import base64
 import collections
+import copy
 import getpass
 import hashlib
 import hmac
@@ -58,7 +59,7 @@ import webbrowser
 import zipfile
 import zlib
 
-VERSION = "1.27.9"
+VERSION = "1.27.10"
 # The oldest desktop app this engine runs in. Raise it, with the app's version, only when the app itself must change (main.js,
 # engine.js, or a module the packaged build lacks): its users then get the full installer instead of an engine update.
 MIN_SHELL_VERSION = "1.26.0"
@@ -73,6 +74,7 @@ SINKS = []
 NOW = {}  # the task under way of each agent of the work loop: {agent number: {"id", "kind", "subject", ...}}
 AGENT = threading.local()  # .n: the number of the agent whose thread this is
 CLAIMING = threading.Lock()  # one agent at a time checks the limits and takes a task: together they never pass a daily cap of tasks
+RUNS_PAUSE = threading.Event()  # an update is ready: the agents of the proof searches start no round until it is installed
 DRAINING = threading.Event()  # an update is ready: no agent takes a new task until it is installed (Service.drain)
 LACKING = {}  # kind of task -> (until, what is missing): this computer cannot do it now, so it leaves it to the others for a while
 HELD = {}  # agent number -> (api, url, task): given back when a terminal's Ctrl+C ends the client
@@ -1316,17 +1318,90 @@ def workers_name(opts):
     return f"{light}, then {strong}" if light and strong and strong != light else light
 
 
-def workers_brief(opts):
+def workers_count(opts, campaign):
+    """Every worker of the search, on this computer and the others: a lead counted its own only, and two clients shared too few lanes."""
+    return opts.workers + sum(int(x.get("workers") or 0) for x in (campaign or {}).get("other_clients") or [])
+
+
+def workers_brief(opts, campaign=None):
     """Who works for a lead: one gave its workers their own proofs to check, whose verdict could not count (22 December 2026)."""
     light, strong = getattr(opts, "model_used", None), getattr(opts, "strong_used", None) or getattr(opts, "strong_model", None)
-    return {"model": light, "stronger_model": strong if strong != light else None}
+    others = (campaign or {}).get("other_clients") or []
+    return {"model": light, "stronger_model": strong if strong != light else None,
+            **({"count": getattr(opts, "workers", 1), "other_clients": others} if others else {})}
+
+
+def prover_client_name():
+    """The name this computer's proof searches have on the platform: in a round, and when a run starts."""
+    return f"{platform.node() or 'computer'} (prover)"
+
+
+def patiently(ask, stop, seconds=3600):
+    """`ask()`, again every half minute while the platform does not answer: a new client is often published just before the platform is
+    updated, and a search that resumed at that moment ended there. A refusal (4xx) is an answer."""
+    end = time.time() + seconds
+    while True:
+        try:
+            return ask()
+        except ApiError as e:
+            if 400 <= e.status < 500 or stop() or time.time() >= end:
+                raise
+            say(f"The platform does not answer yet ({str(e)[:200]}): the search tries again in half a minute.")
+        until = time.time() + float(os.environ.get("OQ_PROVER_RETRY") or 30)
+        while time.time() < until and not stop():
+            time.sleep(0.2)
+
+
+STOPPED_BY = "Stopped by "  # how the platform begins its message when a person stopped a run (ProverController::stopMessage)
+FAILURES = "Repeated failures: "
+
+
+def stopped_because(reason):
+    """Why a run ended, as a sentence: most reasons are what it stopped at ("the time limit of 60 minutes"), some are a message."""
+    text = str(reason or "").strip()
+    return text if text.startswith((STOPPED_BY, FAILURES)) else f"Stopped at {text.rstrip('. ')}."
+
+
+class RunFailures:
+    """The failures in a row of one run. Every failed round was recorded and the run went on: on 30 December 2026 five plans of two
+    searches failed one after the other for the same reason, during two hours, while their workers repeated the same lanes. The main
+    agent's rounds are counted apart: between two of them the workers' rounds succeed. A round cut by a usage limit, a sign-in or a
+    stop says nothing, and is not counted."""
+    LEAD = 3
+
+    def __init__(self, workers):
+        self.lock = threading.Lock()
+        self.most = {"lead": self.LEAD, "worker": max(3, 2 * int(workers or 1))}  # one outage can fail a round of every agent at once
+        self.row = {"lead": 0, "worker": 0}
+
+    def done(self, kind):
+        with self.lock:
+            self.row[kind] = 0
+
+    def failed(self, kind, error):
+        """Counts a failed round. The message the run stops with, once there are too many in a row."""
+        with self.lock:
+            self.row[kind] += 1
+            n = self.row[kind]
+        if n < self.most[kind]:
+            return None
+        what = (f"the main agent failed {n} times in a row, so the search has no new plan." if kind == "lead" else
+                f"{n} rounds of the agents failed in a row.")
+        try:
+            new = read_update()
+            newer = new.get("latest") if new.get("available") else None
+        except Exception:  # noqa: BLE001 - the message matters more than its advice
+            newer = None
+        advice = (f"Version {newer} of this client is available: update it, then start the search again." if newer else
+                  "Start the search again once the cause is fixed.")
+        return f"{FAILURES}{what} Last error: “{' '.join(str(error).split())[:250].rstrip('. ')}”. {advice} The facts and notes found so far are kept."
 
 
 def claim_round(api, campaign_id, opts, offer_lead):
     strong, strong_lead = strong_model_now(opts), strong_model_now(opts, lead=True)
     if getattr(opts, "advice", None) is None:
         opts.advice = {}  # shared with the options of each round, like "moved": a lead round stopped after the advice does not pay for it twice
-    return api.post(f"/api/prover/campaigns/{campaign_id}/rounds", {"engine": opts.provider, "ai_model": opts.model_used, "client_name": f"{platform.node() or 'computer'} (prover)",
+    return api.post(f"/api/prover/campaigns/{campaign_id}/rounds", {"engine": opts.provider, "ai_model": opts.model_used, "client_name": prover_client_name(),
                                                                     "offer_lead": offer_lead, "lead_model": opts.lead_model_used, **({"strong_model": strong} if strong else {}),
                                                                     **({"strong_lead_model": strong_lead} if strong_lead else {}), "adviser": True})
 
@@ -3481,22 +3556,37 @@ def agent_opts(opts):
     return argparse.Namespace(**vars(opts))
 
 
-def run_loop(api, opts, name, stop=None, service=None, needed=None, told_hold=None):
+def run_loop(api, opts, name, stop=None, service=None, needed=None, told_hold=None, update=None):
     """Works until stopped, as one agent. `needed()` false ends it between two tasks (the number of agents was lowered). `told_hold`
     is shared by the agents, so that a hold of them all is said and reported once. Without the app, it also looks for updates every
-    UPDATE_EVERY seconds: a client left running for weeks on an old version that its user never heard of (7 December 2026)."""
+    UPDATE_EVERY seconds: a client left running for weeks on an old version that its user never heard of (7 December 2026). `update`
+    is shared by the agents too: once it holds a version to install, each ends after its task, and cmd_run installs it."""
     done, last = 0, told_hold if told_hold is not None else {"hold": None}
     told, looked = None, time.time()
     prepare_work_root()
     TRACE["name"] = name
     if debug_on() and agent_number() == 1:
         trace_start(f"the work loop starts, as {name}, with {opts.provider}")
-    while not (stop and stop.is_set()) and (needed is None or needed()):
+    def look():
+        nonlocal looked, told
+        if service is None and not opts.once and agent_number() == 1 and time.time() - looked >= UPDATE_EVERY:
+            looked = time.time()
+            try:
+                version = None if update is None else update_ready(update["refused"])
+            except Exception as e:  # noqa: BLE001 - a failed check never stops the work
+                version = trace("error", error=str(e), traceback=traceback.format_exc()) and None
+            if version:
+                say(f"{time.strftime('%H:%M:%S')}  Version {version} is ready. Each agent finishes its task, then the client updates itself and goes on.")
+                update["version"] = version
+            else:
+                told = update_notice(force=True, told=told)
+    while not (stop and stop.is_set()) and (needed is None or needed()) and not (update and update["version"]):
         try:
             if work_once(api, opts, name, stop):
                 done += 1
                 if opts.limit and done >= opts.limit:
                     break
+                look()  # here too: with work always waiting, the end of this loop is never reached
                 continue
         except UpdateRequired:
             raise  # retrying cannot help: the platform refuses this version
@@ -3514,9 +3604,10 @@ def run_loop(api, opts, name, stop=None, service=None, needed=None, told_hold=No
             say(f"{time.strftime('%H:%M:%S')}  On hold: {hold[0]}{resume}")
         if changed:
             report_state(api, name, "hold" if hold else "working", hold[0] if hold else "", hold[1] if hold else None)
-        if service is None and not opts.once and agent_number() == 1 and time.time() - looked >= UPDATE_EVERY:
-            looked, told = time.time(), update_notice(told=told)
+        look()
         if opts.once:
+            break
+        if update and update["version"]:
             break
         wait = opts.interval + random.uniform(0, 5)
         if stop:
@@ -3550,18 +3641,31 @@ def cmd_run(a):
     if agents > 1:
         print(f"{agents} agents work at the same time.", flush=True)
     done, code, stop, more, last = 0, 0, threading.Event(), [], {"hold": None}
+    update = None if a.once or a.limit else {"version": None, "refused": {}}
+    installed = False
 
     def another(n):
         AGENT.n = n
         try:
-            more.append(run_loop(api, agent_opts(a), name, stop, told_hold=last)[0])
+            more.append(run_loop(api, agent_opts(a), name, stop, told_hold=last, update=update)[0])
         except Stop as e:
             say(str(e))
     AGENT.n = 1
-    for n in range(2, agents + 1):
-        threading.Thread(target=another, args=(n,), daemon=True).start()
     try:
-        done, code = run_loop(api, agent_opts(a), name, stop, told_hold=last)
+        while True:
+            others = [threading.Thread(target=another, args=(n,), daemon=True) for n in range(2, agents + 1)]
+            for t in others:
+                t.start()
+            n, code = run_loop(api, agent_opts(a), name, stop, told_hold=last, update=update)
+            done += n
+            if not (update and update["version"]):
+                break
+            while any(t.is_alive() for t in others) or BACKUP_NOW["project"]:
+                time.sleep(0.2)
+            installed = install_here(update["version"], update["refused"], "The work")
+            if installed:
+                break
+            update["version"] = None
     except KeyboardInterrupt:
         print("\nStopped.")
     finally:
@@ -3575,7 +3679,7 @@ def cmd_run(a):
             CLAIMING.release()
     done += sum(more)
     print(f"{done} task(s) processed.")
-    return code
+    return restart_command() if installed else code
 
 
 # ----- the project's text, as the prover reads it -----
@@ -4275,6 +4379,10 @@ class DanusRun:
         self.flag = data_dir() / ("danus_stop" if first else f"proof_stop_{self.rid}")
         self.lock = threading.RLock()
         self.chat_lock = threading.Lock()
+        self.cancelled = None  # the platform's message, when a person stopped this run there
+        self.busy, self.gate = set(), threading.Lock()  # the agents in a round, and the lock under which one starts
+        self.over = None  # set while the agents work: whether the run is ending
+        self.patient = False  # taken up after an update, it waits for a platform that does not answer yet
         self.beside = None  # set by ProofRuns: why this run cannot start beside the others
 
     def chat(self, raw):
@@ -4317,6 +4425,14 @@ class DanusRun:
         interrupted by an update (24 December 2026)."""
         s = self.read()
         return s.get("status") in self.ACTIVE and (str(self.path) in DanusRun.HERE or time.time() - s.get("updated_at", 0) < 90)
+
+    def between_rounds(self):
+        """No agent of this run is in a round, and none starts one while RUNS_PAUSE is set: the client can restart, and the run goes on after.
+        Another process's run, or one that is starting or ending, cannot be left like that."""
+        if not RUNS_PAUSE.is_set() or str(self.path) not in DanusRun.HERE or not self.over or self.over():
+            return False
+        with self.gate:
+            return not self.busy and self.read().get("status") in ("running", "waiting")
 
     def go(self, api):
         DanusRun.HERE.add(str(self.path))
@@ -4374,7 +4490,7 @@ class DanusRun:
         s = self.read()
         if s.get("status") not in self.ACTIVE:
             return
-        if not self.alive():
+        if s.get("resume_for") or not self.alive():  # its client restarted for an update: nobody else runs it
             return self.take_over()
         def later(beat=s.get("beat_at"), started=s.get("started_at")):
             try:
@@ -4396,8 +4512,13 @@ class DanusRun:
         s = self.read()
         api, _ = connect()
         spent = s.get("status") == "finishing" or bool(s.get("minutes") and s.get("active_seconds", 0) >= s["minutes"] * int(os.environ.get("OQ_DANUS_MINUTE") or 60))
-        if s.get("on_limit") == "resume" and s.get("status") != "stopping" and not spent:
-            self.write(status="starting")
+        updated = s.get("resume_for")
+        if (s.get("on_limit") == "resume" or updated) and s.get("status") != "stopping" and not spent:
+            self.write(status="starting", resume_for=None, update_to=None)
+            if updated:
+                self.patient = True
+                self.step("text", f"The client was updated to version {VERSION}. The search goes on." if updated == VERSION else
+                          f"Version {updated} could not start. The search goes on with version {VERSION}.", "run")
             self.taken = True
             threading.Thread(target=self.go, args=(api,), daemon=True).start()
             return
@@ -4501,7 +4622,7 @@ class DanusRun:
         reason, final_status = "your request", "stopped"
         procs = AiGroup()
         open_rounds = {}  # agent -> the round it is in: none stays open on the platform after the run
-        state = {"stop": None, "time_up": False}
+        state = {"stop": None, "time_up": False, "failed": False}
         minute = int(os.environ.get("OQ_DANUS_MINUTE") or 60)
         poll = float(os.environ.get("OQ_DANUS_POLL") or 20)
 
@@ -4520,7 +4641,8 @@ class DanusRun:
         threading.Thread(target=heartbeat, daemon=True).start()
         threads, hold = [], None
         try:
-            s = self.task(api, self.read())
+            steady = (lambda ask: patiently(ask, self.wants_stop)) if self.patient else (lambda ask: ask())
+            s = steady(lambda: self.task(api, self.read()))
             qid = danus_question(s)
             qids = s.get("question_ids") or ([qid] if qid else [])
             # Only now is the question of a request surely known: an older platform does not give it in the list.
@@ -4536,8 +4658,8 @@ class DanusRun:
             # "periodic" is not sent: it would end the continuous lead another member runs on the same search. Without a session of this
             # run, the platform still asks for a plan every 30 minutes.
             leads = s.get("lead_mode") == "continuous"
-            c = api.post(f"/api/projects/{s['project_id']}/prover/campaigns", {"question_id": qid, **({"question_ids": qids} if len(qids) > 1 else {}), "goal": s.get("prompt") or "",
-                                                                             **({"lead_mode": "continuous"} if leads else {})})
+            c = steady(lambda: api.post(f"/api/projects/{s['project_id']}/prover/campaigns", {"question_id": qid, **({"question_ids": qids} if len(qids) > 1 else {}), "goal": s.get("prompt") or "",
+                                                                             **({"lead_mode": "continuous"} if leads else {}), "client_name": prover_client_name()}))
             if len(qids) > 1 and c.get("question_ids") != qids:
                 raise Stop("This platform runs a proof search on one question at a time: update it, or choose one question.")
             s = self.write(campaign_id=c["id"], project_name=f"campaign {c['id']}")
@@ -4571,18 +4693,37 @@ class DanusRun:
                         if self.wants_stop():
                             raise Stop("your request") from e
                         if not self.keep_lease(api, self.read(), prover_progress(self.read())):
-                            raise Stop("The platform cancelled this proof search.") from e
+                            raise Stop(self.cancelled or "The platform cancelled this proof search.") from e
                     self.write(status="starting", wait_reason=None, retry_at=None)
             strong_model_now(opts, lead=True)
             strong_model_now(opts)  # its exact name, before the first lead reads who works
             self.write(model=opts.model_used, lead_model=opts.lead_model_used, strong_model=getattr(opts, "strong_used", None) or opts.strong_model)
             if not self.keep_lease(api, self.read(), prover_progress({**self.read(), "status": "running"})):
-                raise Stop("The platform cancelled this proof search.")
+                raise Stop(self.cancelled or "The platform cancelled this proof search.")
             self.send_prompt(api, c, say)
             say(f"Campaign {c['id']}: {opts.workers} agent(s) on {provider} ({workers_name(opts)}), verified on {verifier} ({opts.verifier_model or 'default model'}).")
 
+            fails = RunFailures(s["workers"])
+
+            opts.may_check = lambda: not danus_block(self.read())
+
             def worker(n):
                 while not ended():
+                    with self.gate:
+                        free = not RUNS_PAUSE.is_set()
+                        if free:
+                            self.busy.add(n)
+                    if not free:  # an update is about to be installed
+                        time.sleep(0.5)
+                        continue
+                    try:
+                        rounds(n)
+                    finally:
+                        with self.gate:
+                            self.busy.discard(n)
+
+            def rounds(n):
+                while not ended() and not RUNS_PAUSE.is_set():
                     block = danus_block(self.read())
                     if block:
                         self.agent(n, state="idle")
@@ -4603,7 +4744,7 @@ class DanusRun:
                             while not ended() and time.time() - waited < float(os.environ.get("OQ_PROVER_RETRY") or 60):
                                 time.sleep(1)
                             continue
-                        state["stop"] = state["stop"] or f"the platform refused a round: {e}"
+                        state["stop"] = state["stop"] or (str(e) if str(e).startswith(STOPPED_BY) else f"the platform refused a round: {e}")
                         return
                     r, camp = got["round"], got["campaign"]
                     role = "lead" if r["kind"] == "lead" else f"agent {n}"
@@ -4615,7 +4756,10 @@ class DanusRun:
                     try:
                         seconds, said = prover_round(api, camp, r, opts)
                         finish_round(api, r["id"], {"seconds": seconds, "summary": said, **round_model(r)})
+                        fails.done(r["kind"])
                         self.step("done", f"Round {r['id']} done in {seconds // 60} min. {said}", role)
+                        open_rounds.pop(n, None)
+                        cross_checks(api, r, opts, lambda text: self.step("text", text, role))
                         self.agent(n, state="idle")
                     except LimitReached as e:
                         hold_limit(e, provider)
@@ -4636,12 +4780,18 @@ class DanusRun:
                         self.safe_round_end(api, r, f"{type(e).__name__}: {e}")
                         self.step("error", f"Round {r['id']} failed: {str(e)[:250]}", role)
                         self.agent(n, state="error", error=str(e)[:300])
+                        enough = fails.failed(r["kind"], e)
+                        if enough and not ended():
+                            # The other agents finish the round they are in: their work is not the one that failed.
+                            state["stop"], state["failed"] = enough, True
+                            self.step("error", enough, "run")
                         if not ended():
                             time.sleep(min(60, poll))
                     finally:
                         open_rounds.pop(n, None)
 
             self.write(status="running", launched=True)
+            self.over = ended
             for i in range(s["workers"]):
                 t = threading.Thread(target=worker, args=(i + 1,), daemon=True)
                 t.start()
@@ -4650,7 +4800,6 @@ class DanusRun:
                 if i == 0 and s["workers"] > 1:
                     prover_first_plan(api, c, ended, opts.lead_seconds)
             last = time.time()
-            failures = 0
             while any(t.is_alive() for t in threads):
                 self.pause(poll)
                 s = self.read()
@@ -4665,8 +4814,8 @@ class DanusRun:
                         self.step("text", f"Waiting: {block[0]}", "run")
                     s = self.write(status="waiting", wait_reason=block[0], retry_at=block[1])
                 else:
-                    s = self.write(status="finishing" if state["time_up"] else "running", wait_reason=None, retry_at=None,
-                                   active_seconds=round(s.get("active_seconds", 0) + now - last, 1))
+                    s = self.write(status="finishing" if state["time_up"] or state["stop"] else "running", wait_reason=None, retry_at=None,
+                                   active_seconds=round(s.get("active_seconds", 0) + (now - last if self.busy or not RUNS_PAUSE.is_set() else 0), 1))
                 last = now
                 if s.get("minutes") and s.get("active_seconds", 0) >= s["minutes"] * minute and not state["time_up"]:
                     state["time_up"] = True
@@ -4676,22 +4825,21 @@ class DanusRun:
                         say(f"{time.strftime('%H:%M:%S')}  Time is up: each agent finishes the round it is in.")
                     else:
                         procs.stop()
-                agents = list((self.read().get("agents") or {}).values())
-                failures = failures + 1 if agents and len(agents) == s["workers"] and all(a.get("state") == "error" for a in agents) else 0
-                if failures >= 3:
-                    raise RuntimeError(f"Every agent stopped on errors: {agents[0].get('error') or 'an error'}")
                 if not self.keep_lease(api, s, prover_progress(s)):
-                    reason, final_status = "a cancellation on the platform", "cancelled"
+                    reason, final_status = self.cancelled or "a cancellation on the platform", "cancelled"
                     state["stop"] = reason
                     procs.stop()
                     break
             if state["stop"] and final_status != "cancelled":
                 reason = state["stop"]
+                if state["failed"]:
+                    final_status = "failed"
         except Stop as e:
             reason, final_status = str(e), "failed"
         except (RuntimeError, ApiError, OSError, ValueError, KeyError, TypeError) as e:
             reason, final_status = str(e)[:500], "failed"
         finally:
+            self.over = None
             try:
                 state["stop"] = state["stop"] or reason
                 self.write(status="stopping")
@@ -4751,6 +4899,8 @@ class DanusRun:
         try:
             api.post(f"/api/ai/tasks/{s['task_id']}/heartbeat", {"lease": s["lease"], **({"progress": progress} if progress else {})})
         except ApiError as e:
+            if e.status == 409 and str(e).startswith(STOPPED_BY):
+                self.cancelled = str(e)
             return e.status != 409  # a network problem is not a cancellation
         return True
 
@@ -4765,7 +4915,7 @@ class DanusRun:
                     pass
         if s.get("task_id") and s.get("lease") and status != "cancelled":
             url = f"/api/ai/tasks/{s['task_id']}"
-            summary = f"Proof search: {len(facts)} new fact(s) in {round(s.get('active_seconds', 0) / 60)} min. Stopped at {reason.rstrip('. ')}."[:1000]
+            summary = f"Proof search: {len(facts)} new fact(s) in {round(s.get('active_seconds', 0) / 60)} min. {stopped_because(reason)}"[:1000]
             try:
                 if status == "failed" and not facts:
                     api.post(url + "/fail", {"lease": s["lease"], "error": reason[:900], "final": True, "generation_seconds": round(s.get("active_seconds", 0), 3)})
@@ -4774,7 +4924,7 @@ class DanusRun:
             except ApiError as e:
                 say(f"The platform could not record the end of the run: {e}")
         self.write(status=status, stop_reason=reason, finished_at=time.time(), wait_reason=None, retry_at=None, lease=None)
-        say(f"{time.strftime('%H:%M:%S')}  The proof search stopped at {reason.rstrip('. ')}. {len(facts)} new fact(s).")
+        say(f"{time.strftime('%H:%M:%S')}  The proof search ended. {stopped_because(reason)} {len(facts)} new fact(s).")
 
 
 SAME_QUESTION = ("A proof search is already running on this question on this computer. Open it to talk to its lead, or stop it first; "
@@ -4838,6 +4988,30 @@ class ProofRuns:
 
     def alive(self):
         return [run for run in self.all() if run.alive()]
+
+    def blocking(self):
+        """The searches that a restart for an update would cut: all those in progress, except the ones paused between two rounds."""
+        return [run for run in self.alive() if not run.between_rounds()]
+
+    def pause(self, version, blocker, seconds=6000):
+        """Before an update: every agent finishes the round it is in and starts no other. True once no search would lose work; False when
+        `blocker()` finds other work, or after `seconds`. unpause() lets the searches go on."""
+        RUNS_PAUSE.set()
+        for run in self.alive():
+            run.write(update_to=version)
+            run.step("text", f"Version {version} of the client is ready. Each agent finishes its round, then the client updates itself and the search goes on.", "run")
+        end = time.monotonic() + seconds
+        while self.blocking():
+            if blocker() or time.monotonic() >= end:
+                return False
+            time.sleep(0.5)
+        return True
+
+    def unpause(self):
+        RUNS_PAUSE.clear()
+        for run in self.alive():
+            if run.read().get("update_to"):
+                run.write(update_to=None, resume_for=None)
 
     def public(self):
         """Those in progress first, the newest first in each part."""
@@ -5135,6 +5309,12 @@ routes found.
 Set "hard" to true on the lane whose decisive step is the main obstacle of the whole search, and on no more than one or two: when the
 workers have a stronger model ("workers" gives their models), it takes that lane. A lane that is long, routine or a first probe is not
 hard: the stronger model comes anyway to a lane that a round left unfinished.
+This plan is for every computer that works on the search. When there are several, "workers" says how many workers this one has ("count"),
+and "other_clients" lists the workers of the others, with their models: give enough separate lanes for all of them to work side by side
+without overlap. A lane that a round is working on and that you keep must keep its exact title: this is how nobody else is sent to it.
+Their main agents lead in turn, so the previous plan may be another one's: do not undo it for a difference of taste.
+Begin "guidance" with what you keep of it, what you change, and the result or the failure that calls for each change; a lane it gave
+that no round has worked on yet stays, unless you say why it should not.
 A verdict on a fact counts only from a model other than its author's: never give a lane that asks the workers to check facts their own
 model wrote, unless "workers" names another model that would do it; ask people instead, in "guidance".
 Before you allocate, judge the search as a whole, across the routes, since each one can seem to move while all of them stop at the same
@@ -5674,7 +5854,7 @@ class ProverToolbox:
         running = [{"lane": x.get("lane"), "client": x.get("client_name"), "model": x.get("ai_model"), "since": x.get("started_at")} for x in c.get("recent_rounds") or [] if x.get("status") == "running" and x.get("kind") == "worker"]
         recent = [{k: x.get(k) for k in ("kind", "lane", "status", "facts", "rejected", "notes", "summary_text")} for x in (c.get("recent_rounds") or [])[:20] if x.get("status") != "running"]
         plan, review = lead_board(c.get("guidance"), self.facts, self.opts)
-        return {"minutes_left": max(0, round((self.deadline - time.time()) / 60)), "workers": workers_brief(self.opts), "guidance": plan, "routes_to_review": review, "status": c.get("status"),
+        return {"minutes_left": max(0, round((self.deadline - time.time()) / 60)), "workers": workers_brief(self.opts, self.campaign), "guidance": plan, "routes_to_review": review, "status": c.get("status"),
                 "member_instructions": waiting,
                 "checkpoint": without_routes(c.get("checkpoint")), "audit_due": c.get("audit_due", False),
                 "new_notes": notes, "new_facts": new_facts[:80], "usable_facts": sum(1 for f in self.facts.values() if f.get("usable")), "running": running, "recent_rounds": recent}
@@ -5793,7 +5973,7 @@ class ProverToolbox:
 
     NAMED_MAX = 20
 
-    def verify(self, statement, proof, deps, glossary, own=None):
+    def verify(self, statement, proof, deps, glossary, own=None, check=None, objection=None):
         """A fresh verifier session, in its own folder, with only the claim, the facts it cites and those it names without citing them.
         On 23 December 2026 a correct proof was refused because it named fact 12374, absent from depends_on: the verifier could not read
         it. Of the 409 facts before it, 47 named one this way, nearly always as a remark, so the text is not refused for that."""
@@ -5803,9 +5983,10 @@ class ProverToolbox:
             folder = pathlib.Path(os.path.realpath(tmp))
             (folder / "claim.json").write_text(json.dumps({"statement": statement, "proof": proof, "glossary": glossary or {}, "cited_facts": cited,
                                                             "named_facts": [{"id": f["id"], "label": f["label"], "usable": bool(f.get("usable")), "statement": f["statement"]} for f in named],
-                                                            "project_notation": self.notation}, ensure_ascii=False, indent=1), encoding="utf-8")
-            prompt = f"{SAFETY}\n\n{PROVER_VERIFIER}\n\nRead claim.json in the current folder to begin."
-            answer, model, seconds = self.checked_by_verifier(prompt, PROVER_SCHEMAS["verify"], folder, self.opts.verifier_model, False, self.opts.verify_timeout)
+                                                            "project_notation": self.notation, **({"objection": objection} if objection else {})}, ensure_ascii=False, indent=1), encoding="utf-8")
+            prompt = f"{SAFETY}\n\n{PROVER_VERIFIER}{PROVER_OBJECTION if objection else ''}\n\nRead claim.json in the current folder to begin."
+            answer, model, seconds = check(prompt, PROVER_SCHEMAS["verify"], folder) if check else self.checked_by_verifier(
+                prompt, PROVER_SCHEMAS["verify"], folder, self.opts.verifier_model, False, self.opts.verify_timeout)
         said = answer.get("relies_on")
         relied = {int(i) for i in said if str(i).isdigit()} if isinstance(said, list) else set()
         answer = {**answer, "relies_on": [f["id"] for f in named if f["id"] in relied]}  # only what the text names: never an id the AI makes up
@@ -5876,14 +6057,20 @@ class ProverToolbox:
         answer, model, seconds = self.verify(f["statement"], f["proof"], f["deps"], f.get("glossary"), own=f["id"])
         ok = answer.get("verdict") == "correct"
         try:
-            self.api.post(f"/api/facts/{f['id']}/reviews", {"verdict": "correct" if ok else "gap", "statement": "true" if ok else "unsure", "ai_model": model, "generation_seconds": seconds,
-                                                            "body_text": ("The prover's verifier accepted this proof, assuming the facts it relies on. " if ok else "The prover's verifier did not accept this proof. ")
-                                                            + (f"It also relies on facts it names without citing them: {', '.join(map(str, answer['relies_on']))}. " if answer.get("relies_on") else "")
-                                                            + (answer.get("report") or "")})
+            self.record_check(f, answer, model, seconds)
         except ApiError as e:
             return {"accepted": ok, "note": f"The verdict could not be recorded: {e}"}
         self.refresh(force=True)
         return {"accepted": ok, "usable": (self.facts.get(f["id"]) or {}).get("usable", False), "repair_hints": None if ok else answer.get("repair_hints")}
+
+    def record_check(self, f, answer, model, seconds, who="The prover's verifier"):
+        """The verdict on an existing fact, as a review of the revision that was read."""
+        ok = answer.get("verdict") == "correct"
+        self.api.post(f"/api/facts/{f['id']}/reviews", {"verdict": "correct" if ok else "gap", "statement": "true" if ok else "unsure", "ai_model": model, "generation_seconds": seconds,
+                                                        **({"revision_no": f["current_revision"]} if f.get("current_revision") else {}),
+                                                        "body_text": (f"{who} accepted this proof, assuming the facts it relies on. " if ok else f"{who} did not accept this proof. ")
+                                                        + (f"It also relies on facts it names without citing them: {', '.join(map(str, answer['relies_on']))}. " if answer.get("relies_on") else "")
+                                                        + (answer.get("report") or "")})
 
     def tool_cite_result(self, title, statement, reference, quote="", new=False):
         long = self.title_too_long(title)
@@ -6323,12 +6510,12 @@ def prover_round(api, campaign, round_, opts):
             lead_answer = opts.round_seconds * 1.5
             stats = api.get(f"/api/prover/campaigns/{campaign['id']}").get("recent_rounds") or []
             plan, review = lead_board(campaign.get("guidance"), box.facts, opts)
-            data = lead_file({"problem": prover_problem(campaign, box, None), "previous": plan, "routes_to_review": review, "workers": workers_brief(opts),
+            data = lead_file({"problem": prover_problem(campaign, box, None), "previous": plan, "routes_to_review": review, "workers": workers_brief(opts, campaign),
                               "checkpoint": without_routes(campaign.get("checkpoint")), "audit_due": campaign.get("audit_due", False), "notes": box.notes[-300:],
                               "member_instructions": box.waiting_instructions(), "closest_facts": [box.brief(f) for f in closest], "newest_usable_facts": usable,
                               "rounds": stats[:60], "team_strategies": campaign.get("team_strategies") or [], "related_strategies": campaign.get("related_strategies") or []})
             (workdir / "lead.json").write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
-            prompt = f"{SAFETY}\n\n" + PROVER_LEAD.format(minutes=max(1, round(lead_answer / 60)), lanes=max(1, opts.workers * 2), rules=PROVER_RULES, strategy=PROVER_STRATEGY) + stalled + "\n\nRead lead.json in the current folder to begin."
+            prompt = f"{SAFETY}\n\n" + PROVER_LEAD.format(minutes=max(1, round(lead_answer / 60)), lanes=min(8, max(1, workers_count(opts, campaign) * 2)), rules=PROVER_RULES, strategy=PROVER_STRATEGY) + stalled + "\n\nRead lead.json in the current folder to begin."
             gate = ProverGateway(box)
             try:
                 answer, model, seconds = run_ai(opts.provider, prompt, PROVER_SCHEMAS["lead"], workdir, model, True, lead_answer, **ai_options(effort, getattr(opts, "procs", None), gate))
@@ -6356,7 +6543,7 @@ def prover_round(api, campaign, round_, opts):
             cmd[0] = shutil.which(cmd[0]) or cmd[0]
             paid = opts.provider == "claude" and claude_call_api()
             env = {**safe_env(opts.provider, paid), **TOOLS_ENV}
-            role = PROVER_LEAD_SESSION.format(minutes=round(limit / 60), lanes=max(2, opts.workers * 2), rules=PROVER_RULES, strategy=PROVER_STRATEGY) if session else PROVER_WORKER.format(rules=PROVER_RULES, minutes=round(limit / 60))
+            role = PROVER_LEAD_SESSION.format(minutes=round(limit / 60), lanes=min(8, max(2, workers_count(opts, campaign) * 2)), rules=PROVER_RULES, strategy=PROVER_STRATEGY) if session else PROVER_WORKER.format(rules=PROVER_RULES, minutes=round(limit / 60))
             role += stalled
             prompt = f"{SAFETY}\n\n{role}\n\nRead PROBLEM.md in the current folder to begin."
             inline = f"{SAFETY}\n\n{role}\n\nThe problem, as PROBLEM.md would give it:\n\n{(workdir / 'PROBLEM.md').read_text(encoding='utf-8')}"
@@ -6431,7 +6618,68 @@ def prover_round(api, campaign, round_, opts):
         finally:
             gate.close()
             box.flush(force=True)
+        round_["box"] = box  # for cross_checks, once the round is closed
         return round(active if session else time.time() - started), said[:1000]
+
+
+PROVER_OBJECTION = """
+
+Another reader refused this proof: "objection" in claim.json is their report. It can be right or mistaken. Examine it first, against the
+text itself, and say in "report" whether each point is a real error or gap, and why. Then judge the whole proof on your own."""
+
+CROSS_TIME = 900  # seconds for one reading, and after which a round's checks take no other fact: the agent has lanes to work on
+CROSS_FAILURES = 3  # checks that fail in a row: this run makes no more of them
+CROSS_CHECKS = 2  # after each worker's round: about as many as a round proves, so that the checks keep up
+
+
+def cross_checks(api, round_, opts, say_step):
+    """After a worker's round: facts of this search that only an AI of their author's company checked, such as those of a computer with one
+    AI, are checked by an AI of another company here (asked on 30 December 2026). The platform chooses them, those most rests on first, and
+    gives each to one client. The search does not wait for these checks: a fact is usable meanwhile. A gap makes it disputed, and with it
+    all that rests on it, so a refusal counts only once a second reading, which has the first one's report, confirms it.
+    A check that cannot be made never fails the round before it."""
+    box = round_.pop("box", None)
+    if not box or round_.get("kind") != "worker" or getattr(opts, "check_failures", 0) >= CROSS_FAILURES:
+        return
+    began = time.time()
+    stop = getattr(opts, "should_stop", None) or bool
+    try:
+        for _ in range(CROSS_CHECKS):
+            if stop() or RUNS_PAUSE.is_set() or time.time() - began > CROSS_TIME or not getattr(opts, "may_check", lambda: True)():
+                return
+            own, other = opts.provider, opts.verifier
+            can = {own: verifier_model_for(own) or own}
+            if other != own and not verifier_block(other, own):
+                can[other] = opts.verifier_model or verifier_model_for(other) or other
+            got = api.post(f"/api/prover/campaigns/{box.campaign['id']}/checks", {"models": list(can.values()), "client_name": prover_client_name()}).get("check")
+            if not got:
+                return
+            provider = next((p for p, m in can.items() if m == got["ai_model"]), None)
+            box.refresh(force=True)
+            f = box.facts.get(got["fact_id"])
+            if not provider or not f or not f.get("proof") or int(f.get("current_revision") or got["revision_no"]) != got["revision_no"]:
+                continue
+            def check(prompt, schema, folder):
+                return run_ai(provider, prompt, schema, folder, can[provider], False, min(CROSS_TIME, opts.verify_timeout), **ai_options(procs=getattr(opts, "procs", None)), **work_effort(provider, "review"))
+            try:
+                answer, model, seconds = box.verify(f["statement"], f["proof"], f["deps"], f.get("glossary"), own=f["id"], check=check)
+                if answer.get("verdict") != "correct":
+                    first = f"{answer.get('report') or ''}\n\n{answer.get('repair_hints') or ''}".strip()
+                    answer, model, more = box.verify(f["statement"], f["proof"], f["deps"], f.get("glossary"), own=f["id"], check=check, objection=first)
+                    seconds += more
+                    same = "A second reading confirmed it" if answer.get("verdict") != "correct" else "A second reading examined it and found the proof correct"
+                    answer["report"] = f"A first reading refused the proof. {same}.\n\nSecond reading:\n{answer.get('report') or ''}\n\nFirst reading:\n{first}"
+            except LimitReached as e:
+                hold_limit(e, provider)
+                return
+            box.record_check({**f, "current_revision": got["revision_no"]}, answer, model, seconds, "An AI of another company than its author's, working on the same search,")
+            opts.check_failures = 0
+            say_step(f"Fact {f['id']}, by {got.get('written_by') or 'another AI'}, was checked independently by {TOOL_NAMES.get(provider, provider)}: "
+                     + ("the proof is correct." if answer.get("verdict") == "correct" else "the proof has a gap, and the fact is now disputed."))
+    except Exception as e:  # noqa: BLE001
+        if not stop() and not (isinstance(e, ApiError) and e.status == 404):  # 404: an older platform
+            opts.check_failures = getattr(opts, "check_failures", 0) + 1
+            say_step(f"An independent check could not be made: {str(e)[:200]}" + (" This run makes no more of them." if opts.check_failures >= CROSS_FAILURES else ""))
 
 
 def prover_first_plan(api, campaign, stopping, limit):
@@ -6503,7 +6751,7 @@ def prover_wake(api, box, opts):
     margin = min(120, opts.lead_seconds / 5)  # too little time left for another session
     last = max([n["id"] for n in box.notes] or [0])
     while time.time() < min(beat, box.deadline - margin):
-        if getattr(opts, "should_stop", lambda: False)():
+        if getattr(opts, "should_stop", lambda: False)() or RUNS_PAUSE.is_set():
             return False
         try:
             c = api.get(f"/api/prover/campaigns/{box.campaign['id']}")
@@ -6521,6 +6769,7 @@ def prover_wake(api, box, opts):
 
 class ProverRun:
     """`oq.py prove run`: rounds until a stop, in parallel workers, within the limits of this computer."""
+    update = None  # the version to install between two rounds (watch_updates)
 
     def __init__(self, api, opts, campaign_id=None):
         self.api, self.opts = api, opts
@@ -6530,8 +6779,50 @@ class ProverRun:
         self.started = time.time()
         self.until = time.time() + opts.minutes * 60 if opts.minutes else None
         self.facts = 0
+        self.campaign_id, self.why = campaign_id, None  # why: what ended the run, when it is neither its time nor a stop asked here
+        self.fails = RunFailures(getattr(opts, "workers", 1))
+        self.procs = opts.procs = AiGroup()
+        self.refused = {}  # the versions that could not be installed, and when
+
+    def watch_updates(self):
+        """Every half hour, whether a newer client was published. With automatic updates on, the workers then finish their rounds, the client
+        replaces itself, and the run goes on (prove_question)."""
+        while not self.stopping():
+            try:
+                version = None if self.update else update_ready(self.refused)
+                if version:
+                    say(f"{time.strftime('%H:%M:%S')}  Version {version} is ready. Each worker finishes its round, then the client updates itself and the search goes on.")
+                    self.update = version
+                    RUNS_PAUSE.set()
+            except Exception as e:  # noqa: BLE001 - a failed check never stops a search
+                trace("error", error=str(e), traceback=traceback.format_exc())
+            time.sleep(float(os.environ.get("OQ_PROVER_WATCH") or 30))
+
+    def install(self):
+        done = install_here(self.update, self.refused, "The search")
+        self.update = None
+        RUNS_PAUSE.clear()
+        return done
+
+    def watch(self):
+        """Asks the platform every half minute whether an owner stopped this run: without a task in the queue, no heartbeat says so."""
+        while not self.why:
+            time.sleep(float(os.environ.get("OQ_PROVER_WATCH") or 30))
+            try:
+                # It also says that this computer is still there: silent for ten minutes, it no longer keeps its lane or the lead from the others.
+                told = self.api.get(f"/api/prover/campaigns/{self.campaign_id}/stops?" + urllib.parse.urlencode({"client_name": prover_client_name(), "ai_model": getattr(self.opts, "model_used", None) or ""})).get("stops") or []
+            except ApiError as e:
+                if e.status == 404:
+                    return  # an older platform
+                continue
+            mine = [x for x in told if x.get("client_name") == prover_client_name()]
+            if mine:
+                self.why = mine[0]["message"]
+                self.procs.stop()  # at once, as Stop now does: the facts and notes are on the platform already
 
     def stopping(self):
+        if self.why:
+            return True
         every = prover_stop_flag(None)
         try:
             stop_all = every.stat().st_mtime >= self.started - 1
@@ -6540,14 +6831,14 @@ class ProverRun:
         return self.flag.exists() or stop_all or bool(self.until and time.time() >= self.until)
 
     def worker(self, n, campaign_id):
-        while not self.stopping():
+        while not self.stopping() and not self.update:
             allowed, why, retry, _ = guard(self.opts.provider, search_limits())
             if not allowed:
                 say(f"{time.strftime('%H:%M:%S')}  Worker {n} on hold: {why}")
                 if self.opts.once:
                     return
                 until = time.time() + min(300, max(30, (retry or time.time() + 60) - time.time()))
-                while time.time() < until and not self.stopping():  # a stop is heard during the wait too
+                while time.time() < until and not self.stopping() and not self.update:  # a stop is heard during the wait too
                     time.sleep(1)
                 continue
             try:
@@ -6562,6 +6853,8 @@ class ProverRun:
                             return
                         time.sleep(1)
                     continue
+                if str(e).startswith(STOPPED_BY):
+                    self.why = self.why or str(e)
                 say(f"{time.strftime('%H:%M:%S')}  Worker {n} stops: {e}")
                 return
             r, c = got["round"], got["campaign"]
@@ -6571,7 +6864,9 @@ class ProverRun:
             try:
                 seconds, said = prover_round(self.api, c, r, self.opts)
                 finish_round(self.api, r["id"], {"seconds": seconds, "summary": said, **round_model(r)})
+                self.fails.done(r["kind"])
                 say(f"{time.strftime('%H:%M:%S')}  Worker {n}: round {r['id']} done in {seconds // 60} min. {said[:200]}")
+                cross_checks(self.api, r, self.opts, lambda text: say(f"{time.strftime('%H:%M:%S')}  Worker {n}: {text}"))
             except LimitReached as e:
                 hold_limit(e, self.opts.provider)
                 # Cut by the AI's limit or an expired login, a round is not a failure: as in the app, its facts and notes are kept.
@@ -6579,8 +6874,13 @@ class ProverRun:
                 close_round(self.api, r["id"], {"seconds": round(time.time() - began), "summary": f"Stopped {why} ({str(e).rstrip('.')}); its facts and notes are kept.", **round_model(r)})
                 say(f"{time.strftime('%H:%M:%S')}  Worker {n}: round {r['id']} stopped {why}. Its facts and notes are kept.")
             except Exception as e:  # noqa: BLE001 - a round that fails is recorded as failed, and the worker goes on
+                if self.procs.stopped:  # its AI was stopped on purpose: not a failure
+                    close_round(self.api, r["id"], {"seconds": round(time.time() - began), "summary": STOPPED_ROUND, **round_model(r)})
+                    say(f"{time.strftime('%H:%M:%S')}  Worker {n}: round {r['id']} stopped, as asked. Its facts and notes are kept.")
+                    return
                 close_round(self.api, r["id"], {"error": f"{type(e).__name__}: {e}"[:900], **round_model(r)})
                 say(f"{time.strftime('%H:%M:%S')}  Worker {n}: round {r['id']} failed: {str(e)[:300]}")
+                self.why = self.why or self.fails.failed(r["kind"], e)  # the other workers finish the round they are in
             if self.opts.once:
                 return
 
@@ -6635,7 +6935,13 @@ def cmd_instruct(api, a):
 
 
 def cmd_prove(a):
+    if a.action == "run":
+        prepare_work_root()
     if a.action == "stop":
+        if getattr(a, "round", None):
+            return cmd_stop_run(connect()[0], a)
+        if getattr(a, "reason", None):
+            raise Stop("--reason goes with --round: it is for the member whose run is stopped.")
         data_dir().mkdir(parents=True, exist_ok=True)
         prover_stop_flag(a.campaign).write_text("stop", encoding="utf-8")
         print(f"The run of campaign {a.campaign} stops after its rounds in progress." if a.campaign else
@@ -6646,7 +6952,8 @@ def cmd_prove(a):
         return cmd_instruct(api, a)
     if a.action == "notes":
         return cmd_prover_notes(api, a)
-    prepare_work_root()
+    if a.action == "runs":
+        return cmd_prover_runs(api, a)
     if not a.project:
         raise Stop("Give the project: --project ID.")
     if a.action == "stats":
@@ -6665,8 +6972,22 @@ def cmd_prove(a):
     qids = list(dict.fromkeys(a.question or []))
     if len(qids) != 1:
         raise Stop("Give the question to work on: --question ID." if not qids else "A proof search works on one question. Start one for each: they run at the same time.")
-    with QuestionHold(getattr(api, "url", ""), a.project, qids):
-        return prove_question(api, a, qids)
+    resumed = os.environ.get("OQ_PROVER_RESUMED")
+    while True:
+        run = copy.copy(a)
+        try:
+            with QuestionHold(getattr(api, "url", ""), a.project, qids):
+                code = prove_question(api, run, qids)
+            break
+        except (ApiError, LimitReached, RuntimeError, OSError) as e:
+            # Just updated, a search does not end because the platform, the network or the AI is not there at that moment.
+            until = (json.loads(resumed) or {}).get("until") if resumed else None
+            if not resumed or getattr(run, "launched", False) or (isinstance(e, ApiError) and 400 <= e.status < 500) or (until and time.time() > until):
+                raise
+            say(f"{time.strftime('%H:%M:%S')}  The search cannot go on yet: {str(e)[:300]} It tries again in a minute.")
+            os.environ["OQ_PROVER_RESUMED"] = resumed
+            time.sleep(float(os.environ.get("OQ_PROVER_RETRY") or 60))
+    return restart_command() if code == RESTART else code
 
 
 def campaign_notes(api, campaign):
@@ -6700,8 +7021,57 @@ def cmd_prover_notes(api, a):
     return 1 if missing else 0
 
 
+RESTART = "restart"  # what prove_question returns once it installed a newer client
+
+
+def self_replaceable():
+    """Whether this oq.py may replace itself during a search: the file that was started, in a folder it can write, and not a copy that git
+    follows, whose owner decides what it holds."""
+    here, main = pathlib.Path(__file__).resolve(), getattr(sys.modules.get("__main__"), "__file__", None)
+    return bool(not is_packaged() and main and pathlib.Path(main).resolve() == here and os.access(str(here), os.W_OK) and os.access(str(here.parent), os.W_OK)
+                and not any((p / ".git").exists() for p in here.parents))
+
+
+def update_ready(refused):
+    """The version this command may install by itself now, if any: a newer one, with automatic updates on, not refused in the last six hours."""
+    state = check_update()
+    ready = (state["available"] and state["mode"] == "script" and auto_updates_on(load_prefs()) and self_replaceable()
+             and time.time() - refused.get(state["latest"], 0) > 21600)
+    return state["latest"] if ready else None
+
+
+def install_here(version, refused, what):
+    """Replaces this client by `version`. False when it could not: `what` goes on with this one, and it is tried again in six hours."""
+    try:
+        done = apply_update(check=False)
+        here = pathlib.Path(__file__).resolve()
+        # Never left with a client that does not start on this computer: the one in use comes back.
+        if done and subprocess.run([sys.executable, str(here), "--help"], stdin=subprocess.DEVNULL, capture_output=True, timeout=120).returncode != 0:
+            os.replace(str(here.with_name(here.name + ".previous")), str(here))
+            raise Stop(f"Version {done} does not start on this computer.")
+    except (Stop, OSError, subprocess.SubprocessError) as e:
+        done = None
+        say(f"The update could not be installed: {e} {what} goes on with version {VERSION}.")
+    if not done:
+        refused[version] = time.time()
+    return bool(done)
+
+
+def restart_command():
+    """Runs the same command with the client just installed."""
+    cmd = [sys.executable, str(pathlib.Path(__file__).resolve()), *sys.argv[1:]]
+    sys.stdout.flush()
+    if os.name == "nt":  # there, execv gives the terminal back while the new client still writes in it
+        return subprocess.call(cmd)
+    os.execv(sys.executable, cmd)
+
+
 def prove_question(api, a, qids):
     """A proof search run from the command line, on one question, until its time, a stop or Ctrl+C."""
+    try:
+        resumed = json.loads(os.environ.pop("OQ_PROVER_RESUMED", "") or "null")
+    except ValueError:
+        resumed = None
     a.provider = detect_provider(a.provider)
     require_prover_api(api)
     vars(a).update(prover_settings(a.provider, vars(a), wait=True))
@@ -6720,34 +7090,81 @@ def prove_question(api, a, qids):
     if not 1 <= a.workers <= 8:
         raise Stop("workers must be between 1 and 8.")
     c = api.post(f"/api/projects/{a.project}/prover/campaigns", {"question_id": qids[0],
-                                                                "goal": a.goal or "", **({"lead_mode": a.lead_mode} if a.lead_mode else {})})
-    if (a.goal or "").strip()[:4000] not in ("", (c.get("goal") or "").strip()):
+                                                                "goal": a.goal or "", **({"lead_mode": a.lead_mode} if a.lead_mode else {}), "client_name": prover_client_name(),
+                                                                **({"resumed": True} if resumed else {})})
+    if not resumed and (a.goal or "").strip()[:4000] not in ("", (c.get("goal") or "").strip()):
         say(f"A search is already under way on this question (campaign {c['id']}): it keeps the instructions it was started with, and --goal is not used. "
             f"To change its direction, tell its lead: python3 oq.py prove instruct --campaign {c['id']} --text \"...\"")
     if a.lead and c.get("lead_mode") != "continuous":
         say("This campaign has a periodic lead: --lead has no effect. Start it with --lead-mode continuous to have a lead session run all the time.")
-    try:
-        prover_stop_flag(c["id"]).unlink()  # its own earlier stop; the stop of every run is left for the others
-    except OSError:
-        pass
+    if not resumed:
+        try:
+            prover_stop_flag(c["id"]).unlink()  # its own earlier stop; the stop of every run is left for the others
+        except OSError:
+            pass
     run = ProverRun(api, a, c["id"])
+    if resumed:
+        run.started, run.until = resumed["started"], resumed["until"]
+        say(f"The client was updated from version {resumed['from']} to {VERSION}. The search goes on.")
     a.should_stop = run.stopping
+    a.may_check = lambda: guard(a.provider, search_limits())[0]
     say(f"Campaign {c['id']}: {a.workers} worker(s) on {a.provider} ({workers_name(a)}), verified on {a.verifier} ({a.verifier_model or 'default model'}). "
         f"Stop with: python3 oq.py prove stop --campaign {c['id']}")
-    threads = [threading.Thread(target=run.worker, args=(i + 1, c["id"]), daemon=True) for i in range(a.workers)]
-    for i, t in enumerate(threads):
-        t.start()
-        time.sleep(float(os.environ.get("OQ_PROVER_STAGGER") or 2))  # the first one takes the lead round
-        if i == 0 and a.workers > 1:
-            prover_first_plan(api, c, run.stopping, a.lead_seconds)
+    a.launched = True
+    threading.Thread(target=run.watch, daemon=True).start()
+    if not a.once:
+        threading.Thread(target=run.watch_updates, daemon=True).start()
+    while True:
+        threads = [threading.Thread(target=run.worker, args=(i + 1, c["id"]), daemon=True) for i in range(a.workers)]
+        try:
+            for i, t in enumerate(threads):
+                t.start()
+                time.sleep(float(os.environ.get("OQ_PROVER_STAGGER") or 2))  # the first one takes the lead round
+                if i == 0 and a.workers > 1:
+                    prover_first_plan(api, c, lambda: run.stopping() or bool(run.update), a.lead_seconds)
+            for t in threads:
+                while t.is_alive():
+                    t.join(1)
+        except KeyboardInterrupt:
+            run.flag.write_text("stop", encoding="utf-8")
+            say("Stopping after the rounds in progress.")
+        if not run.update or run.stopping():
+            break
+        if run.install():
+            os.environ["OQ_PROVER_RESUMED"] = json.dumps({"started": run.started, "until": run.until, "from": VERSION})
+            return RESTART
+    say(run.why or "The prover stopped.")
+    return 1 if run.why else 0
+
+
+def cmd_prover_runs(api, a):
+    """The runs that work on a search now, on every member's computer, with the number that stops each."""
+    if not a.campaign:
+        raise Stop("Give the search: --campaign ID. See: python3 oq.py prove status --project ID")
+    runs = api.get(f"/api/prover/campaigns/{a.campaign}").get("runs")
+    if runs is None:
+        raise Stop("The platform must be updated before it can list the runs of a search.")
+    if not runs:
+        print(f"No client is working on campaign {a.campaign} now.")
+    for x in runs:
+        print(f"round {x['round_id']}  {x['member']}, {x['client']}, {x['ai_model']}, {x['rounds']} round(s) in progress, since {x['started_at']} UTC"
+              + (f"\n      {x['stop']}" if x.get("stop") else ""))
+    if any(x.get("can_stop") for x in runs):
+        print(f"Stop one with: python3 oq.py prove stop --campaign {a.campaign} --round ID --reason \"...\"")
+    return 0
+
+
+def cmd_stop_run(api, a):
+    """Stops a run on any member's computer: an owner of the project, or the member who started it."""
+    if not a.campaign or len(a.round) != 1:
+        raise Stop("Give the search and one of its rounds: --campaign ID --round ID. See: python3 oq.py prove runs --campaign ID")
     try:
-        for t in threads:
-            while t.is_alive():
-                t.join(1)
-    except KeyboardInterrupt:
-        run.flag.write_text("stop", encoding="utf-8")
-        say("Stopping after the rounds in progress.")
-    say("The prover stopped.")
+        got = api.post(f"/api/prover/campaigns/{a.campaign}/stop", {"round_id": a.round[0], "reason": scrub((a.reason or "").strip(), api.key)})
+    except ApiError as e:
+        if e.status == 404 and str(e).startswith("Not found"):
+            raise Stop("The platform must be updated before it can stop the run of another computer.") from e
+        raise
+    print(f"{got['member']}'s run on campaign {a.campaign} is asked to stop: {got['when']} Its facts and notes are kept.")
     return 0
 
 
@@ -7676,7 +8093,7 @@ def cmd_projects(a):
 
 # ----- updates: the connected platform says which version is current -----
 
-UPDATE_EVERY = 6 * 3600
+UPDATE_EVERY = 1800  # a published fix reaches every client within half an hour (asked on 30 December 2026)
 MAX_CLIENT_SIZE = 5 * 1024 * 1024
 
 
@@ -7936,7 +8353,7 @@ def failed_engine():
 def update_blocker(task, proof_alive, jobs_busy, backup_busy):
     """Why the client cannot restart for an update now, or None. Between two tasks it can: the work resumes after the restart."""
     if proof_alive:
-        return "A proof search is running. The update waits until every search has ended."
+        return "A proof search is running. An automatic update waits until its agents end their rounds in progress; one you ask for, until it has ended."
     if task:
         return "A task is under way. The update waits until it is done."
     if jobs_busy:
@@ -8084,13 +8501,13 @@ def verify_client_file(data, info, current):
     return m.group(1)
 
 
-def apply_update():
+def apply_update(check=True, runs=None):
     """Installs the newest version: replaces oq.py, or, in the desktop app, stores the new engine beside it (store_engine).
-    Returns the new version, or None when there is none."""
+    Returns the new version, or None when there is none. `check`: refuse while a proof search of the app would be cut."""
     packaged = is_packaged()
     if packaged and not shell_version():
         raise Stop("Download the new version of the app from the platform.")
-    if ProofRuns().alive():
+    if check and (runs or ProofRuns()).blocking():
         raise Stop("Stop the proof searches in progress first.")
     url = (load_config().get("url") or "").rstrip("/")
     try:
@@ -8146,7 +8563,7 @@ class UpdateWaits(Stop):
 def install_update(service, port, token):
     """The app's "Update now", and its automatic updates: pauses the work between two tasks, installs, and restarts. The work that was
     running resumes after the restart; a task that starts meanwhile cancels the update, and the work goes on."""
-    blocker = update_blocker(NOW.copy(), service.runs.alive(), any(v.get("running") for v in service.jobs.values()), bool(BACKUP_NOW["project"]))
+    blocker = update_blocker(NOW.copy(), service.runs.blocking(), any(v.get("running") for v in service.jobs.values()), bool(BACKUP_NOW["project"]))
     if blocker:
         raise UpdateWaits(blocker)
     was_running, provider = service.running(), service.provider
@@ -8157,7 +8574,7 @@ def install_update(service, port, token):
             service.adjust()  # the agents that had already ended come back
             raise UpdateWaits("A task started meanwhile. The update waits until it is done.")
     try:
-        version = apply_update()
+        version = apply_update(runs=service.runs)
     except Exception:
         if was_running:
             service.start(provider)
@@ -8172,21 +8589,30 @@ def install_update(service, port, token):
             resume_path().write_text(json.dumps({"provider": provider, "at": time.time()}), encoding="utf-8")
         except OSError:
             pass
+    for run in service.runs.alive():  # paused between two rounds: they go on after the restart, whatever their limits say
+        run.write(resume_for=version)
     say(f"Version {version} is installed. The app restarts.")
     threading.Thread(target=restart_app, args=(port, token), daemon=True).start()
     return version
 
 
 def auto_update_step(service, port, token, state, failed):
-    """One look of the automatic updates. The tasks under way end first. `failed`: version -> when its installation failed; it is
+    """One look of the automatic updates. The rounds of the proof searches end first, then the tasks under way, and the searches go on
+    after the restart (30 December 2026: a search of several days kept its client, and its faults, until it ended). `failed`: version -> when its installation failed; it is
     tried again after six hours only, because each attempt keeps the agents from taking new tasks until the longest one ends."""
-    def blocker():
-        return update_blocker({}, service.runs.alive(), any(v.get("running") for v in service.jobs.values()), bool(BACKUP_NOW["project"]))
-    if time.time() - failed.get(state["latest"], 0) < 21600 or not auto_update_due(load_prefs(), state, blocker()):
+    def others(runs=None):
+        return update_blocker({}, runs, any(v.get("running") for v in service.jobs.values()), bool(BACKUP_NOW["project"]))
+    if time.time() - failed.get(state["latest"], 0) < 21600 or not auto_update_due(load_prefs(), state, others()):
         return
+    if service.runs.alive() and not state.get("restarts"):
+        return  # an app too old to start its engine again would leave the searches stopped until its user opens it
+    installed = None
     try:
-        if service.drain(blocker):
-            install_update(service, port, token)
+        if not service.runs.pause(state["latest"], others):
+            if not others():  # a round that never ends: the agents are not kept waiting again at once
+                failed[state["latest"]] = time.time()
+        elif service.drain(lambda: others(service.runs.blocking())):
+            installed = install_update(service, port, token)
     except UpdateWaits:
         pass  # work started at that very moment: at the next look
     except Exception:
@@ -8194,6 +8620,8 @@ def auto_update_step(service, port, token, state, failed):
         raise
     finally:
         DRAINING.clear()
+        if not installed:  # else the restart ends this process, and no round may start meanwhile
+            service.runs.unpause()
 
 
 def take_resume():
@@ -8207,6 +8635,11 @@ def take_resume():
 
 
 def cmd_update(a):
+    if a.auto:
+        update_json(data_dir() / "prefs.json", lambda d: {**(d if isinstance(d, dict) else {}), "auto_update": a.auto == "on"})
+        print("Updates install themselves, also during a proof search: its agents finish their rounds first, and the search goes on." if a.auto == "on" else
+              "Updates wait for you: python3 oq.py update")
+        return 0
     state = check_update(force=True)
     if state["error"]:
         print(state["error"], file=sys.stderr)
@@ -8629,6 +9062,7 @@ def parser():
     sub.add_parser("status", help="show the waiting work").set_defaults(fn=cmd_status)
     u = sub.add_parser("update", help="check for a new version, and install it")
     u.add_argument("--check", action="store_true", help="only check")
+    u.add_argument("--auto", choices=["on", "off"], help="whether updates install themselves, in the app and during a proof search (on by default)")
     u.set_defaults(fn=cmd_update)
     le = sub.add_parser("lean", help="install Lean to check formal proofs")
     le.add_argument("action", choices=["setup", "status"])
@@ -8712,7 +9146,7 @@ def parser():
     l.add_argument("--resume", action="store_true")
     l.set_defaults(fn=cmd_limits)
     pv = sub.add_parser("prove", help="the native prover: proof search on the project's own facts (experimental)")
-    pv.add_argument("action", choices=["run", "stop", "status", "stats", "instruct", "instructions", "notes"], help="instruct: tell the lead of a search what to change; instructions: what it was told, and its answers; notes: what the agents of a search wrote down")
+    pv.add_argument("action", choices=["run", "stop", "status", "stats", "instruct", "instructions", "notes", "runs"], help="runs: who works on a search now; instruct: tell the lead of a search what to change; instructions: what it was told, and its answers; notes: what the agents of a search wrote down")
     pv.add_argument("--project", type=int)
     pv.add_argument("--question", type=int, action="append", help="the question to work on: one for each run, and several runs can go at the same time")
     pv.add_argument("--goal", help="instructions for a new search; one already under way on the question keeps its own")
@@ -8734,7 +9168,8 @@ def parser():
     pv.add_argument("--text", help="instruct: what the lead should change")
     pv.add_argument("--file", metavar="FILE", help="instruct: the same, from a file (- for the standard input)")
     pv.add_argument("--note", type=int, action="append", metavar="ID", help="notes: only this note, whole; repeat it for several")
-    pv.add_argument("--round", type=int, action="append", metavar="ID", help="notes: only those of this round; repeat it for several")
+    pv.add_argument("--round", type=int, action="append", metavar="ID", help="notes: only those of this round; repeat it for several. stop: the run this round belongs to, on any computer (owners of the project)")
+    pv.add_argument("--reason", help="stop --round: why, shown to the member whose run is stopped")
     pv.add_argument("--json", action="store_true", help="notes: whole, as JSON")
     pv.set_defaults(fn=cmd_prove)
     pt = sub.add_parser("prover-tools", help=argparse.SUPPRESS)
@@ -9069,9 +9504,9 @@ const usage=()=>{const l=S.limits,d=S.day;let h='<div class=tiles>';
  h+=tile('Tokens',big(d.tokens),l.tokens_per_day?'of '+big(l.tokens_per_day):'· no daily cap',l.tokens_per_day?100*d.tokens/l.tokens_per_day:null,'');
  h+='</div>';if(!S.windows&&S.provider==='claude')h+='<p class=hint>Claude does not report how much of your plan is used: the daily caps apply, and work stops when Claude reports a limit. Keep usage credits off in your Claude settings to avoid extra charges.</p>';return h};
 // What keeps an update from restarting the client now (update_blocker in the engine): it is installed between two tasks, never during one.
-const updateWait=()=>activeRuns().length?(activeRuns().length>1?activeRuns().length+' proof searches are running: the update waits until they have all ended.':'A proof search is running: the update waits until it ends.'):working().length?(working().length>1?working().length+' tasks are under way: the update waits until they are done.':'A task is under way: the update waits until it is done.'):Object.values(S.jobs||{}).some(j=>j?.running)?'An installation is under way: the update waits until it is done.':S.backup?.current?'A backup is under way: the update waits until it is done.':'';
+const updateWait=()=>activeRuns().length?(S.update?.auto&&S.update.restarts&&S.update.mode==='engine'?(activeRuns().length>1?activeRuns().length+' proof searches are running: their':'A proof search is running: its')+' agents finish their rounds in progress first, and the search goes on after the update.':activeRuns().length>1?activeRuns().length+' proof searches are running: the update waits until they have all ended.':'A proof search is running: the update waits until it ends.'):working().length?(working().length>1?working().length+' tasks are under way: the update waits until they are done.':'A task is under way: the update waits until it is done.'):Object.values(S.jobs||{}).some(j=>j?.running)?'An installation is under way: the update waits until it is done.':S.backup?.current?'A backup is under way: the update waits until it is done.':'';
 const updateEffect=u=>u.mode==='engine'?(u.restarts?'The app restarts in a few seconds, and the work that was running resumes. Only its engine changes: the app is not reinstalled, so your computer does not ask again for its permissions.':'The app closes: open it again to use the new version. Only its engine changes: the app is not reinstalled.'):'The client restarts, and the work that was running resumes.';
-const updateBanner=()=>{const u=S.update;if(!u?.available&&!u?.required)return'';if(!u.available)return`<section class="panel update" role=alert><div><b>Update required</b><span>The platform needs version ${e(u.min_version)} or later. You have version ${e(u.current)}. No work is done until you update.</span></div>${u.download_url?`<a class="btn primary" href="${e(u.download_url)}" target=_blank rel="noopener noreferrer">Get the update</a>`:''}</section>`;const w=updateWait();return`<section class="panel update"${u.required?' role=alert':''}><div><b>${u.required?'Update required: ':''}Version ${e(u.latest)} is available</b><span>You have version ${e(u.current)}.${u.required?' The platform no longer accepts it.':''}${u.mode==='installer'?(u.needs_app?` It needs version ${e(u.needs_app)} of the app: download it and install it over this one. On a Mac, the new app asks again for its permissions.`:' Download the new app.'):u.engine_problem&&(!u.engine_failed||u.engine_failed.version===u.latest)?' The last update could not start: '+e(u.engine_problem):w?' '+w+(u.auto&&u.mode==='engine'?' It then installs itself.':''):' '+updateEffect(u)}</span></div>${u.mode==='installer'?(u.download_url?`<a class="btn primary" href="${e(u.download_url)}" target=_blank rel="noopener noreferrer" title="Opens the download in your browser. Nothing changes until you install it.">Download</a>`:''):updateButton(u)}</section>`};
+const updateBanner=()=>{const u=S.update;if(!u?.available&&!u?.required)return'';if(!u.available)return`<section class="panel update" role=alert><div><b>Update required</b><span>The platform needs version ${e(u.min_version)} or later. You have version ${e(u.current)}. No work is done until you update.</span></div>${u.download_url?`<a class="btn primary" href="${e(u.download_url)}" target=_blank rel="noopener noreferrer">Get the update</a>`:''}</section>`;const w=updateWait();return`<section class="panel update"${u.required?' role=alert':''}><div><b>${u.required?'Update required: ':''}Version ${e(u.latest)} is available</b><span>You have version ${e(u.current)}.${u.required?' The platform no longer accepts it.':''}${u.mode==='installer'?(u.needs_app?` It needs version ${e(u.needs_app)} of the app: download it and install it over this one. On a Mac, the new app asks again for its permissions.`:' Download the new app.'):u.engine_problem&&(!u.engine_failed||u.engine_failed.version===u.latest)?' The last update could not start: '+e(u.engine_problem):w?' '+w+(u.auto&&u.mode==='engine'&&!(activeRuns().length&&u.restarts)?' It then installs itself.':''):' '+updateEffect(u)}</span></div>${u.mode==='installer'?(u.download_url?`<a class="btn primary" href="${e(u.download_url)}" target=_blank rel="noopener noreferrer" title="Opens the download in your browser. Nothing changes until you install it.">Download</a>`:''):updateButton(u)}</section>`};
 const updateButton=u=>{const w=updateWait();return`<button class="btn primary" data-a=updateapply ${w||updating?'disabled':''} title="${e(w||'Installs version '+u.latest+'. '+updateEffect(u))}">${updating?'Updating…':'Update now'}</button>`};
 const versionBox=()=>{const u=S.update||{};const label=u.available?`Version ${u.latest} available`:u.error?'Check failed':u.checked_at?'Up to date':'Not checked yet';return`<small>Version ${e(S.version)}</small><small>${e(label)}</small><button data-a=updatecheck ${checking?'disabled':''}>${checking?'Checking…':'Check for updates'}</button><a href="https://github.com/LudovicPatey/projects" target=_blank rel="noopener noreferrer">Source code (AGPL-3.0)</a>`};
 const OUT={done:['Done','good'],failed:['Failed','bad'],released:['Handed back','warn']};
@@ -9173,7 +9608,7 @@ const DEBUG_TEXT='Each AI process this computer runs (its prompt, its whole outp
 const bytes=b=>b<1e6?Math.max(1,Math.ceil(b/1e3))+' KB':(b/1e6).toFixed(1)+' MB';
 const debugPanel=()=>{const d=S.debug||{},w=d.waiting_bytes||0;const st=d.error?`Not sent yet (${d.error}): kept on this computer and sent later.`:w?`${bytes(w)} waiting, sent within 30 seconds.`:d.sent_at?`Everything sent, last ${when(d.sent_at)}.`:d.on?'Nothing recorded yet: it starts with the next task.':'';return`<section class=panel><h2>5. Debug recording</h2><div class="row${d.on?'':' off'}"><div><b>Record everything for an audit</b><small>For when work goes wrong and the owners of a project need to see why, on any system. ${e(DEBUG_TEXT)}</small>${st?`<small class=debug-state>${d.on?`On since ${e(d.since||'')}. `:''}${e(st)}</small>`:''}</div><button class=toggle role=switch aria-checked=${!!d.on} data-a=debugtoggle title="${d.on?'Stop recording. What was sent stays on the platform for 30 days; what is waiting is still sent':'Start recording everything this computer does, and sending it to the platform'}" aria-label="Record everything for an audit: ${d.on?'on':'off'}">${d.on?'On':'Off'}<i></i></button></div>${d.error&&w?`<div class=row><div><b>${bytes(w)} not sent yet</b><small>Kept on this computer.</small></div><button class=btn data-a=debugsend title="Tries to send the records now. Nothing is lost if it fails.">Send now</button></div>`:''}</section>`};
 const debugLine=()=>{const d=S.debug||{};if(!d.on)return'';return`<section class="panel row on" style="align-items:center"><div><b>Debug recording is on</b><small>Everything this computer does is recorded and sent to the platform, for an audit of the run.</small></div><button class=btn data-go=account title="Opens Accounts, where recording is turned off">Change</button></section>`};
-const updatesPanel=()=>{const u=S.update||{},engine=!!u.shell;const state=u.available?`Version ${u.latest} is available${u.mode==='installer'?(u.needs_app?': it needs the new app, to download and install.':': download the new app.'):'.'}`:u.error?u.error:u.checked_at?`Up to date. Checked ${when(u.checked_at)}.`:'Not checked yet.',news=S.url?` <a href="${e(S.url.replace(/\/$/,''))}/#/client/versions" target=_blank rel="noopener noreferrer">What each version changed</a>`:'';return`<section class=panel><h2>4. Updates</h2><div class=row><div><b>Version ${e(S.version)}${engine&&u.shell!==S.version?` <span class="pill muted" title="The version of the app installed on this computer. Its engine updates without reinstalling it.">app ${e(u.shell)}</span>`:''}</b><small>${e(state)}${news}</small></div><div class=actions>${u.available&&u.mode!=='installer'?updateButton(u):''}<button class=btn data-a=updatecheck ${checking?'disabled':''} title="Asks GitHub and the platform for a newer version. Nothing is installed.">${checking?'Checking…':'Check now'}</button></div></div>${engine?`<div class="row${u.auto?'':' off'}"><div><b>Install updates automatically</b><small>Updates of the engine install themselves, between two tasks and never during a proof search; the app restarts and the work resumes. A new version of the app itself is never installed by itself: you are asked to download it.</small></div><button class=toggle role=switch aria-checked=${!!u.auto} data-a=updateauto title="${u.auto?'Stop installing updates by themselves: the app then shows Update now':'Install engine updates by themselves when no work is under way'}" aria-label="Install updates automatically: ${u.auto?'on':'off'}">${u.auto?'On':'Off'}<i></i></button></div>`:''}${u.install_error?`<div class=err>${e(u.install_error)} The app keeps its version; it tries again later, or click Update now.</div>`:''}${u.engine_problem?`<div class=err>${e(u.engine_problem)}</div>`:''}</section>`};
+const updatesPanel=()=>{const u=S.update||{},engine=!!u.shell;const state=u.available?`Version ${u.latest} is available${u.mode==='installer'?(u.needs_app?': it needs the new app, to download and install.':': download the new app.'):'.'}`:u.error?u.error:u.checked_at?`Up to date. Checked ${when(u.checked_at)}.`:'Not checked yet.',news=S.url?` <a href="${e(S.url.replace(/\/$/,''))}/#/client/versions" target=_blank rel="noopener noreferrer">What each version changed</a>`:'';return`<section class=panel><h2>4. Updates</h2><div class=row><div><b>Version ${e(S.version)}${engine&&u.shell!==S.version?` <span class="pill muted" title="The version of the app installed on this computer. Its engine updates without reinstalling it.">app ${e(u.shell)}</span>`:''}</b><small>${e(state)}${news}</small></div><div class=actions>${u.available&&u.mode!=='installer'?updateButton(u):''}<button class=btn data-a=updatecheck ${checking?'disabled':''} title="Asks GitHub and the platform for a newer version. Nothing is installed.">${checking?'Checking…':'Check now'}</button></div></div>${engine?`<div class="row${u.auto?'':' off'}"><div><b>Install updates automatically</b><small>The client looks for a new version every half hour. Updates of the engine install themselves between two tasks; a proof search finishes the rounds in progress first. The app restarts and the work resumes. A new version of the app itself is never installed by itself: you are asked to download it.</small></div><button class=toggle role=switch aria-checked=${!!u.auto} data-a=updateauto title="${u.auto?'Stop installing updates by themselves: the app then shows Update now':'Install engine updates by themselves when no work is under way'}" aria-label="Install updates automatically: ${u.auto?'on':'off'}">${u.auto?'On':'Off'}<i></i></button></div>`:''}${u.install_error?`<div class=err>${e(u.install_error)} The app keeps its version; it tries again later, or click Update now.</div>`:''}${u.engine_problem?`<div class=err>${e(u.engine_problem)}</div>`:''}</section>`};
 const fmtMin=m=>{m=Math.round(m);return m>=60?`${Math.floor(m/60)} h ${String(m%60).padStart(2,'0')}`:`${m} min`};
 const runLabels={starting:['Starting','warn'],running:['Running','good'],finishing:['Finishing the round','good'],waiting:['Waiting for the reset','warn'],stopping:['Stopping','warn'],stopped:['Finished',''],failed:['Failed','bad'],cancelled:['Cancelled',''],interrupted:['Interrupted','warn']};
 // A run that waits for a usage limit to reset continues by itself: say when, that nothing is lost, and what the person need not do.
@@ -9191,7 +9626,7 @@ const waitText=r=>{const st=signinTool(r.wait_reason);if(st)return`${toolName(st
 // The run in one card: its state, what it produced, the conversation with its main agent, the meters while it runs, and the facts it used.
 const runStatus=r=>{if(!r.status||r.status==='idle')return'';const l=runLabels[r.status]||[r.status,''];const active=r.active,sec=r.active_seconds||0;
  const title=r.status==='waiting'?signinTool(r.wait_reason)?`Proof search paused: sign in to ${toolName(signinTool(r.wait_reason))}`:(r.retry_at?`Proof search paused until ${e(when(r.retry_at))}`:'Proof search paused until the limit resets'):`Proof search: ${e(l[0])}`;
- const why=r.status==='waiting'?waitText(r)+(limitPlace(r.wait_reason)==='run'?' This is the stop chosen for this run: a new run can use a higher one.':''):r.status==='finishing'?'The time is up: each agent finishes the round it is in, so that its work is not lost, then stops (at most 60 more minutes).':active?'Your limits are checked continuously.':r.stop_reason?(r.status==='failed'?'Stopped: '+e(r.stop_reason):'Stopped at '+e(r.stop_reason)+'.'):'';
+ const why=r.status==='waiting'?waitText(r)+(limitPlace(r.wait_reason)==='run'?' This is the stop chosen for this run: a new run can use a higher one.':''):r.status==='finishing'?'The time is up: each agent finishes the round it is in, so that its work is not lost, then stops (at most 60 more minutes).':active&&r.update_to?`Version ${e(r.update_to)} of the client is ready: each agent finishes its round, then the app updates and this search goes on.`:active?'Your limits are checked continuously.':e(stopText(r));
  const ai=r.engine?(r.engine==='claude'?'Claude':'ChatGPT')+' agents':'';
  const nf=`${r.fact_count||0} new fact${r.fact_count===1?'':'s'}`,tally=[S.connected&&canChat(r)?`<button class=linkish data-fc-tab=produced title="Show the facts this run produced">${nf}</button>`:nf,active?'':`${fmtMin(sec/60)} of computing`,ai].filter(Boolean).join(' · ');
  const chat=S.connected&&canChat(r)?`<button class="btn ${active?'':'primary'}" data-a=chat-open title="Ask about this run’s strategy and progress, or tell its main agent what to change. Replies are saved in Mail. This does not start a new search.">${chatIcon('chat',16)} Talk to the main agent</button>`:'';
@@ -9584,7 +10019,9 @@ const consultedPanel=r=>{
     <div id=fc-body>${d?consultedBody(r):'<p class=sub role=status>Loading the facts…</p>'}</div></details>`
 };
 const RUNS_MAX=()=>S.max_runs||8;
-const runRow=r=>`<li class="run-row ${r.active?r.status==='waiting'?'hold':'on':''}"><span class=dot></span><div><b>${chatMarkdown(runTitle(r),true)}</b><small>${S.projects.length>1&&r.title?e((S.projects.find(p=>p.id===r.project_id)||{}).title||'')+' · ':''}${e(runFigures(r))}${r.started_at?` · started ${e(when(r.started_at))}`:''}${!r.active&&r.stop_reason?` · ${r.status==='failed'?'':'stopped at '}${e(r.stop_reason)}`:''}</small></div>${runPill(r)}<div class=row-acts><button class="btn sm ${r.active?'primary':''}" data-run="${e(r.id)}" title="Opens this search: the conversation with its main agent, its facts and its state">Open</button>${r.active?`<button class="btn sm danger" data-a=danusstop data-id="${e(r.id)}" ${r.status==='stopping'?'disabled':''} title="Stops this search only: the others go on. Its facts and notes are kept.">${r.status==='stopping'?'Stopping…':'Stop'}</button>`:`<button class="btn sm" data-a=danusforget data-id="${e(r.id)}" title="Takes this ended search off this list. Its facts, notes and conversation stay on the platform.">Remove</button>`}</div></li>`;
+// Why a run ended, the same words in the list and on its page (stopped_because says them in a terminal).
+const stopText=r=>{const t=String(r.stop_reason||'').trim();return !t||/^(Stopped by|Repeated failures)/.test(t)?t:r.status==='failed'?`Stopped: ${t}`:t==='the client was closed'?'Stopped: the client was closed.':`Stopped at ${t.replace(/[. ]+$/,'')}.`};
+const runRow=r=>`<li class="run-row ${r.active?r.status==='waiting'?'hold':'on':''}"><span class=dot></span><div><b>${chatMarkdown(runTitle(r),true)}</b><small>${S.projects.length>1&&r.title?e((S.projects.find(p=>p.id===r.project_id)||{}).title||'')+' · ':''}${e(runFigures(r))}${r.started_at?` · started ${e(when(r.started_at))}`:''}${!r.active&&r.stop_reason?` · ${e(stopText(r))}`:''}</small></div>${runPill(r)}<div class=row-acts><button class="btn sm ${r.active?'primary':''}" data-run="${e(r.id)}" title="Opens this search: the conversation with its main agent, its facts and its state">Open</button>${r.active?`<button class="btn sm danger" data-a=danusstop data-id="${e(r.id)}" ${r.status==='stopping'?'disabled':''} title="Stops this search only: the others go on. Its facts and notes are kept.">${r.status==='stopping'?'Stopping…':'Stop'}</button>`:`<button class="btn sm" data-a=danusforget data-id="${e(r.id)}" title="Takes this ended search off this list. Its facts, notes and conversation stay on the platform.">Remove</button>`}</div></li>`;
 const runList=()=>{const a=activeRuns(),done=runs().filter(r=>!r.active),full=a.length>=RUNS_MAX();
  return`<div class=runs-head><p class=sub>Each search works on one question, with its own main agent, conversation, time and Stop. They run at the same time and share your subscription. Only you can start one here.</p><button class="btn primary" data-run=new ${full?'disabled':''} title="${full?`${RUNS_MAX()} searches are already running, the most this computer runs at once. Stop one, or wait until one ends.`:'Opens the form of a new search. The searches in progress go on.'}">+ New proof search</button></div>
  <section class="panel runs"><h2>In progress <span class=count>${a.length}</span></h2>${a.length?`<ul>${a.map(runRow).join('')}</ul>`:'<div class=empty>No proof search is running.</div>'}</section>

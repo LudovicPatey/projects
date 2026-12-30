@@ -12,7 +12,7 @@ const STATE = {
   stopping: { label: 'Stopping', tone: 'neutral' },
   stopped: { label: 'Stopped', tone: 'neutral' },
   failed: { label: 'Stopped on an error', tone: 'bad' },
-  cancelled: { label: 'Cancelled', tone: 'off' },
+  cancelled: { label: 'Stopped by a member', tone: 'off' },
 };
 const ACTIVE = ['starting', 'running', 'finishing', 'waiting', 'stopping'];
 export const SILENT_MINUTES = 3; // a client sends its state every 30 s or so: longer means it is not running now
@@ -33,7 +33,7 @@ export function runProgress(p, { status = 'running', now = Date.now() } = {}) {
   let state = p.state && STATE[p.state] ? p.state : 'running';
   if (status === 'failed' && ACTIVE.includes(state)) state = 'failed';
   if (status === 'done' && ACTIVE.includes(state)) state = 'stopped';
-  if (status === 'cancelled') state = 'cancelled';
+  if (status === 'cancelled') { state = 'cancelled'; p = { ...p, reason: null }; } // why it waited before; who stopped it is on the task
   const heard = parseDate(p.received_at)?.getTime() ?? (p.at ? p.at * 1000 : null);
   const silent = ACTIVE.includes(state) && status === 'running' && heard !== null && now - heard > SILENT_MINUTES * 60000;
   const minutes = Math.round((p.active_seconds || 0) / 60);

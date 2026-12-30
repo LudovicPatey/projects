@@ -200,7 +200,11 @@ export function aiWorkRows(work, strategies = [], projectWide = false) {
   // A proof search started from the client app runs the native prover: its request says where it stands, and its campaign is not listed
   // a second time while it runs.
   const fromApp = (work || []).some((w) => w.kind === 'derive' && w.status === 'running' && /\(prover\)/i.test(w.client || ''));
-  return (work || []).filter((w) => !(fromApp && w.kind === 'prover')).map((w) => {
+  // A search has one entry for each computer that works on it without a request of its own: only the first was shown, and none while
+  // another member's client ran beside it (30 December 2026), so nobody could see or stop them.
+  const each = (work || []).flatMap((w) => (w.kind === 'prover' && w.runs?.length
+    ? w.runs.map((r) => ({ ...w, status: 'running', run: r, client: r.client, ai_model: r.ai_model, owner: r.member, rounds: r.rounds, started_at: r.started_at })) : [w]));
+  return each.filter((w) => !(fromApp && w.kind === 'prover' && !w.run)).map((w) => {
     const name = AI_WORK_NAME[w.kind] || 'AI task';
     if (w.kind === 'prover') {
       // A search on several chosen questions writes its strategy on the first one only.
@@ -208,9 +212,11 @@ export function aiWorkRows(work, strategies = [], projectWide = false) {
         : w.has_strategy ? 'It revises its strategy, Proof search with the native prover, below after each lead round.'
         : 'Its strategy, Proof search with the native prover, appears below after its first lead round.';
       if (w.status === 'running') {
-        return { id: `c${w.campaign_id}`, href: null, running: true, head: `${name} running`, on: null,
+        return { id: w.run ? `r${w.run.round_id}` : `c${w.campaign_id}`, href: null, running: true, head: w.run?.stop ? `${name} asked to stop` : `${name} running`, on: null,
+          stop: w.run?.can_stop && !w.run.stop ? { url: `api/prover/campaigns/${w.campaign_id}/stop`, body: { round_id: w.run.round_id }, member: w.owner, client: w.client || 'An AI client',
+            when: 'It stops within a minute with client 1.27.10 or later, and after its rounds in progress (up to an hour) with an earlier one.' } : null,
           who: [w.client || 'An AI client', w.ai_model, w.owner && `for ${w.owner}`, w.rounds > 1 && `${w.rounds} rounds at once`].filter(Boolean).join(' · '), at: w.started_at,
-          text: `${strategy} The facts its verifier accepts are added as they come.` };
+          text: w.run?.stop || `${strategy} The facts its verifier accepts are added as they come.` };
       }
       return { id: `c${w.campaign_id}`, href: null, running: false, head: w.status === 'paused' ? `${name} paused` : `${name} waiting`, on: null,
         who: w.requested_by ? `Started by ${w.requested_by}` : 'Started by a member', at: w.created_at,
@@ -219,10 +225,12 @@ export function aiWorkRows(work, strategies = [], projectWide = false) {
     const on = w.strategy_id ? (strategies.find((s) => s.id === w.strategy_id)?.title ?? null) : null;
     // A run that ended stays listed a while with why it stopped and its last steps (QuestionController::RUN_SHOWN_HOURS).
     if (['done', 'failed', 'cancelled'].includes(w.status)) {
-      return { id: w.id, href: w.id, running: false, ended: true, head: `${name} ${w.status === 'failed' ? 'stopped on an error' : w.status === 'cancelled' ? 'cancelled' : 'ended'}`, on,
+      // One that ended on an error after it proved something is a finished request: its last state says how it ended.
+      const failed = w.status === 'failed' || (w.status === 'done' && w.progress?.state === 'failed');
+      return { id: w.id, href: w.id, running: false, ended: true, head: `${name} ${failed ? 'stopped on an error' : w.status === 'cancelled' ? 'cancelled' : 'ended'}`, on,
         who: [w.client || 'An AI client', w.ai_model, w.owner && `for ${w.owner}`].filter(Boolean).join(' · '), at: w.finished_at, when: 'ended',
         // Its last state already gives the reason it stopped: said once.
-        text: w.progress?.reason ? '' : w.status === 'failed' ? (w.error || 'It stopped on an error.') : (w.summary || ''), progress: w.progress, status: w.status };
+        text: w.status === 'cancelled' ? (w.error || '') : w.progress?.reason ? '' : w.status === 'failed' ? (w.error || 'It stopped on an error.') : (w.summary || ''), progress: w.progress, status: failed ? 'failed' : w.status };
     }
     if (w.status === 'running') {
       const prover = w.kind === 'derive' && /\(prover\)/i.test(w.client || '');
@@ -232,7 +240,8 @@ export function aiWorkRows(work, strategies = [], projectWide = false) {
           : 'The facts it proves are linked to this question when it stops.';
       const state = runProgress(w.progress);
       const head = !state || state.state === 'running' ? `${name} running` : state.label === 'Not heard from' ? `${name} not heard from` : state.state === 'waiting' ? `${name} on hold` : `${name} ${state.label.toLowerCase()}`;
-      return { id: w.id, href: w.id, running: true, head, on, who: [w.client || 'An AI client', w.ai_model, w.owner && `for ${w.owner}`].filter(Boolean).join(' · '), at: w.started_at, when: 'started', text, progress: w.progress, status: w.status };
+      return { id: w.id, href: w.id, running: true, head, on, who: [w.client || 'An AI client', w.ai_model, w.owner && `for ${w.owner}`].filter(Boolean).join(' · '), at: w.started_at, when: 'started', text, progress: w.progress, status: w.status,
+        stop: w.can_stop ? { url: `api/ai/tasks/${w.id}/cancel`, body: {}, member: w.owner, client: w.client || 'An AI client', when: 'It stops within a minute.' } : null };
     }
     return { id: w.id, href: w.id, running: false, head: `${name} waiting`, on, who: w.requested_by ? `Asked by ${w.requested_by}` : 'Asked by the platform', at: w.created_at, when: 'asked',
       text: w.kind === 'derive' ? 'It starts when a member starts a proof search from their AI client.' : 'It starts when an AI client takes it.' };

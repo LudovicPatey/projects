@@ -255,8 +255,10 @@ final class Sweeps
         $author = array_column($graph['facts'], 'ai_model', 'id');
         $around = null;
         $out = [];
+        // Those a proof search is checking at this moment (ProverController::nextCheck).
+        $checking = array_flip(array_column(Db::all('SELECT k.fact_id FROM prover_checks k JOIN prover_campaigns c ON c.id = k.campaign_id WHERE c.project_id = ? AND k.created_at > ?', [$pid, gmdate('Y-m-d H:i:s', time() - 2700)]), 'fact_id'));
         foreach ($rank as $id => $x) {
-            if (!in_array($x['level'], ['none', 'same_ai'], true)) continue;
+            if (!in_array($x['level'], ['none', 'same_ai'], true) || isset($checking[$id])) continue;
             // A model that wrote the proof was refused, not left it out: it does not count as one of the readers.
             $readers = array_filter(array_unique($tried[$id . ':' . (int)$revision[$id]] ?? []), fn($m) => !Verification::sameModel($m, $author[$id] ?? null));
             if (count($readers) >= self::REVIEW_READERS) continue;
