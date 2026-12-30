@@ -234,6 +234,28 @@ test('the computers on one question plan in turn, and share out the lanes', asyn
   await lead(await next(A)); // B is gone
 });
 
+// On 30 December 2026 one computer led continuously: it asked for its next session the second the last one ended, and the other never planned.
+test('a continuous lead leaves its place to the other computer after each session, for half an hour at most', async () => {
+  const c = await begin(memberKey, await question(), { lead_mode: 'continuous' }); const A = 'a.local (prover)'; const B = 'b.local (prover)';
+  const at = (minutes) => new Date(Date.now() - minutes * 60000).toISOString().slice(0, 19).replace('T', ' ');
+  const sql = (q) => execFileSync('php', ['-r', '$p = new PDO("sqlite:" . $argv[1]); $p->exec("PRAGMA busy_timeout = 5000"); $p->exec($argv[2]);', path.join(app.dir, 'storage/t.sqlite'), q]);
+  const next = async (client_name, offer_lead) => (await app.call(memberKey, 'POST', `/api/prover/campaigns/${c}/rounds`, { engine: 'claude', ai_model: 'claude-opus-5-6', client_name, offer_lead })).data.round;
+  const session = async (r, minutes = 60) => {
+    assert.equal(r.kind, 'lead');
+    assert.equal((await app.call(memberKey, 'POST', `/api/prover/rounds/${r.id}/lead`, { summary: 'S', guidance: 'G', lanes: [0, 1, 2, 3].map((i) => ({ title: `L${i}`, task: 'T' })) })).status, 200);
+    await app.call(memberKey, 'POST', `/api/prover/rounds/${r.id}/finish`, { seconds: 1, summary: 'x' });
+    sql(`UPDATE prover_campaigns SET lead_at = '${at(minutes)}' WHERE id = ${c}`);
+  };
+  const first = await next(A, true); assert.equal(first.session, true); await session(first);
+  const alone = await next(A, true); assert.equal(alone.kind, 'lead', 'alone, it goes on leading'); await session(alone);
+  assert.equal((await next(B, false)).kind, 'lead', 'the other computer arrives, and writes the plan that is due');
+  sql(`UPDATE prover_rounds SET status = 'done', finished_at = '${at(0)}' WHERE campaign_id = ${c} AND status = 'running'`);
+  const again = await next(A, true); assert.equal(again.kind, 'lead', 'then the continuous lead takes its next session at once'); await session(again);
+  assert.equal((await next(A, true)).kind, 'worker', 'and leaves its place again: the plan is for B');
+  sql(`UPDATE prover_rounds SET finished_at = '${at(31)}' WHERE campaign_id = ${c} AND kind = 'lead'`);
+  assert.equal((await next(A, true)).kind, 'lead', 'B did not come for half an hour');
+});
+
 test('a plan written while a computer works on a lane does not send another computer to that lane', async () => {
   // A real run of 30 December 2026: the second computer got the lane the first one was on, while another lane was free.
   const c = await begin(memberKey, await question()); const A = 'a.local (prover)'; const B = 'b.local (prover)';

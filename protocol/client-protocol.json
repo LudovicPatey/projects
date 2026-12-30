@@ -1,7 +1,7 @@
 {
  "min_version": "1.0.0",
  "client_version": "1.27.11",
- "fingerprint": "71f2d423eb1433d7d3ef5211c276d14efce9397fe751cf8183c5005c232a9af6",
+ "fingerprint": "74641190dcfd87f23c0f24edea79808416e787127c416479a26c2b6a10bcc002",
  "routes": [
   "GET /api/ai/procedures AiTaskController::procedures",
   "GET /api/audit/traces AuditController::traces",
@@ -311,7 +311,7 @@
   "ExportController::factMarkdown": "e88e371f15ac01c8bb9f6dbe1dc5f89a8b2d9f236b9587f6c4f30ba7604a6af4",
   "ExportController::facts": "829c4bfa137d831c1ef6ad80dcf7738a02460e68d84522de29599a8f56eae45b",
   "ExportController::fileSlug": "2ab8becf2fb8b8cf2e06e2c53924765b21ed1adee06ca6d0412bf6bf0b6c4560",
-  "ExportController::project": "c3add591eb631b384386a5db4f0eaf3826fdec99d7442298b1640c950c0bbe7b",
+  "ExportController::project": "c42208c30e6c03fd22ac43ac455183735193273124c6b04ed67ad2d8ac3c56ad",
   "ExportController::questions": "ec3c96ed48d40923763ecc99f6532b86f0e0a16c2fb6bb0e33951c7b294a9764",
   "ExportController::readme": "feff121c7f761476e29d17412bedfd6f2ecfb7957d302ad7ba85416e48d5b2b3",
   "ExportController::slug": "d5f758684314f96899865e06c2ab5ebbad2ac10bc6e8cb9bc89746466fb478a0",
@@ -572,6 +572,7 @@
   "Procedures::variant": "63d2b798ce253327a8d0d7472961455fa896e7e93657eeedb2ae6f0adf4e7af0",
   "Procedures::version": "8a770886d2b5c7ce2adeb58d6c8bacb8ae945d7b5d10049f9c10184431d9cd4a",
   "ProjectCache::READS": "cf81eed82202115a68a0079787cea6c5a21aa6d35dac1fd1fe1ba19e7421f4d4",
+  "ProjectCache::WHOLE": "016768b606f9577c10a9b239a638c099d71a9cd3fca181955564ad7623812206",
   "ProjectCache::code": "e0e8298330eaef97ffd44b61441ab919e4b4be704c977d5510840d5cf6370781",
   "ProjectCache::file": "359e82e909b2b2fbef50b82213f7d62210832188087284ddf95c8bd9ca5fc200",
   "ProjectCache::fingerprint": "d87f939270e0c08a85b15ca5308e1e3d0686a81de1486bbb4019ce35dde09589",
@@ -580,6 +581,7 @@
   "ProjectCache::perFact": "eb99e3c213cb5d8b90891bcf9e36077fb6cbc05b7dabb8b153bf8a702759b238",
   "ProjectCache::put": "151af4c03014c274205de378056551e8e8f59bab30e7e5031b10729650a834f7",
   "ProjectCache::read": "7d2048650065eea79c7b883f3bf1aaf34afa520b03059a34ab7f6477c0a9f812",
+  "ProjectCache::wholeProject": "95164f0a510032b5ee5ca865466bf3c63a20615f0b48b6f35cfd972b94ca1ef2",
   "ProjectCache::write": "ef12c11b72f6b76d67d83585045ea3403e5aba013e7529e95c5eb5fdabad48a2",
   "ProjectController::canCreate": "99b77ff6a28721afaf239e3383695c8357e9a929c17d2bb66d57386e200d0055",
   "ProjectController::list": "f701e8a47bb0055db842c1fe000bc381682b7c44dda25fefb7b92d7a67a9a4e8",
@@ -650,7 +652,7 @@
   "ProverController::chatRun": "5c6bfce52f931befd5c0f981309a3d5cbd0fd9e20105632f4fe08ff6e4b5b4a2",
   "ProverController::chatState": "e54288e39943c13e9a5f27783fe9844bf1c195303211a32ca0bce325a9ca5763",
   "ProverController::checkpoint": "196c86794fe74a2a1ca44ba2ae18d0457c1c3464f05ef102f76ae438acc37921",
-  "ProverController::claim": "9d86e8a2fe2df89a7e1113b6a45c97f6666bd8c8c3f4cd6ce0b4f13f5a6ec25b",
+  "ProverController::claim": "0acadb15883cd6b61c1e1cc16800c4625950967cd66f0ee2dfc295f6df7053c5",
   "ProverController::consulted": "7b38e38b94bc87b19b90aac04823e23dd905565ad2c616cd095c05330c4973e3",
   "ProverController::consultedList": "1a3e1bea88d2d4de1d84874dfb1a575a4ffcfa3ca59af4fbd4a897c8b6edaa6f",
   "ProverController::escalation": "1ea71bb74d5e2798ea261c7bf07c458d3266a0e84cbcc72e4bde0c4ded6a04f0",
@@ -664,7 +666,7 @@
   "ProverController::ints": "c95cedb8f2c6cce2480c4cddcfd15cf49165dc0e7871f35e4b47949d398c57b5",
   "ProverController::laneDone": "c98092d94af85660484e3ad9bd624dd3571a0756b01db4383fc16e6c61604c8a",
   "ProverController::lead": "f30f04bf8cde6a76ec904f1f427f87a0a636f826bbc52128bb4dd6474861a893",
-  "ProverController::leadIsOthers": "596aff3b0d0df50933e7912e35ffadfbf4c264dfaedd67e50a7cdf850982d387",
+  "ProverController::leadIsOthers": "a4379ef516783a69e78a026eaab5e6ec660008204ebd15d973caf601a8051ae7",
   "ProverController::leadStalled": "3dc6095390e6a3eb997b7534c41b703a958cad54f4394abb8f9e76fb766279b3",
   "ProverController::list": "18cf6aee0b859f4bd5ac095b55ff00a03b4555ffc9ca64cf3157b4ffe7ff0b26",
   "ProverController::namedFacts": "dd3f9f4a69021b74c53956599d6d8aa8ad137fcb271ecaf5fa78c3a11e70f953",
@@ -3860,6 +3862,20 @@
     "ProjectCache::get",
     "ProjectCache::write",
     "+ProjectCache::put"
+   ]
+  },
+  {
+   "date": "2026-12-30",
+   "decision": "compatible",
+   "client_version": "1.27.11",
+   "min_version": "1.0.0",
+   "note": "Older clients ask for a round as before: a continuous lead that is told to work as a worker already happens when another lead runs. The export and the audit only get more memory.",
+   "changed": [
+    "ExportController::project",
+    "ProverController::claim",
+    "ProverController::leadIsOthers",
+    "+ProjectCache::WHOLE",
+    "+ProjectCache::wholeProject"
    ]
   }
  ]

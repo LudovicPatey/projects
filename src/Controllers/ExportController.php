@@ -24,6 +24,7 @@ final class ExportController
         // The export can take a while: do not block the user's other requests.
         if (session_status() === PHP_SESSION_ACTIVE) session_write_close();
         @set_time_limit(0);
+        \App\ProjectCache::wholeProject();
 
         $dir = rtrim((string)Config::get('storage_path'), '/') . '/tmp';
         if (!is_dir($dir) && !mkdir($dir, 0700, true) && !is_dir($dir)) throw new HttpError(500, 'Cannot prepare the export.');

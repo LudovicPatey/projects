@@ -482,8 +482,13 @@ final class ProverController
                 $tried = Db::all("SELECT user_id, client_name, status FROM prover_rounds WHERE campaign_id = ? AND kind = 'lead' AND id > ? ORDER BY id DESC", [$cid, (int)($plan['round'] ?? 0)]);
                 if ($tried && $tried[0]['status'] === 'failed' && !array_filter($tried, fn($t) => (int)$t['user_id'] === (int)Auth::id() && $t['client_name'] === $name)) $due = true;
             }
-            if ($due && $leadAt && $open && $name !== '' && $c['lead_mode'] !== 'continuous' && self::leadIsOthers($cid, $plan, $name, (string)$leadAt)) $due = false;
-            $session = $c['lead_mode'] === 'continuous' && $r->input('offer_lead') === true;
+            // A continuous lead takes turns too, one session each: it asked for the next session the second the last one ended, so that the
+            // agents of the other computers never wrote a plan (30 December 2026).
+            $continuous = $c['lead_mode'] === 'continuous';
+            $others = $leadAt && $open && $name !== '' && ($due || $continuous) && self::leadIsOthers($cid, $plan, $name, $continuous
+                ? (string)Db::value("SELECT MAX(finished_at) FROM prover_rounds WHERE campaign_id = ? AND kind = 'lead'", [$cid]) : gmdate('Y-m-d H:i:s', strtotime((string)$leadAt) + self::LEAD_EVERY));
+            if ($others) $due = false;
+            $session = $continuous && $r->input('offer_lead') === true && !$others;
             if (!$leadRunning && ($session || $due)) { $kind = 'lead'; $lane = null; }
             else {
                 $kind = 'worker';
@@ -564,9 +569,9 @@ final class ProverController
      * less recently, works on the search and has not failed at it since the last plan. It takes it when it asks for its next round. Past
      * half an hour of waiting whoever asks writes it, so that a computer that went to sleep does not hold the search.
      */
-    private static function leadIsOthers(int $cid, array $plan, string $name, string $leadAt): bool
+    private static function leadIsOthers(int $cid, array $plan, string $name, string $dueSince): bool
     {
-        if (strtotime($leadAt) < time() - 2 * self::LEAD_EVERY) return false;
+        if ($dueSince === '' || strtotime($dueSince) < time() - self::LEAD_EVERY) return false;
         $rows = Db::all("SELECT user_id, client_name, MAX(CASE WHEN kind = 'lead' THEN id ELSE 0 END) AS led, MAX(CASE WHEN kind = 'lead' AND status = 'failed' AND id > ? THEN 1 ELSE 0 END) AS failed,
                                 MAX(CASE WHEN status = 'running' AND started_at >= ? OR finished_at >= ? THEN 1 ELSE 0 END) AS here
                          FROM prover_rounds WHERE campaign_id = ? AND client_name IS NOT NULL GROUP BY user_id, client_name",

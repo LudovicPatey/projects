@@ -339,7 +339,8 @@ For each search:
   while another is free. A plan that failed on one computer is due at once on another, and each computer tries it once; before 30 December
   2026 all of them waited half an hour. Otherwise the computers lead in turn (`leadIsOthers`): a plan that is due waits, at most half an
   hour, for the one that led least recently to ask for its next round, unless it failed since the last plan. An instruction of a member, or
-  a plan whose lanes are all finished, does not wait. Each lead says what it keeps and what it changes of the plan before. The claim of a round lists the `other_clients`, so that a lead plans enough lanes for all.
+  a plan whose lanes are all finished, does not wait. A continuous lead takes turns too, one session each: until 30 December 2026 it took its
+  next session the second the last one ended, and no other computer ever planned. Each lead says what it keeps and what it changes of the plan before. The claim of a round lists the `other_clients`, so that a lead plans enough lanes for all.
   A round under way when the plan changes keeps its lane when the new plan keeps the lane's title (`held`): nobody else is sent to it.
 - **Independent checks between computers** (`POST .../checks`, `cross_checks`, client 1.27.10): a computer with one AI accepts its own proofs.
   After each round, a worker checks up to two facts of the search that only the AI of their author's company checked, when it has an AI of

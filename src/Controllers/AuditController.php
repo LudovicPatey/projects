@@ -74,6 +74,7 @@ final class AuditController
     public static function facts(Request $r): never
     {
         $pid = self::key();
+        \App\ProjectCache::wholeProject();
         $offset = max(0, (int)($r->query['offset'] ?? 0));
         $ids = array_map('intval', array_column(Db::all('SELECT id FROM facts WHERE project_id = ? AND deleted_at IS NULL ORDER BY id LIMIT ' . self::PAGE . ' OFFSET ' . $offset, [$pid]), 'id'));
         $total = (int)Db::value('SELECT COUNT(*) FROM facts WHERE project_id = ? AND deleted_at IS NULL', [$pid]);

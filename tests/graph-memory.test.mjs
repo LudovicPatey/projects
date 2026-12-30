@@ -53,3 +53,12 @@ test('a cache that cannot be written costs the next request, never this one', ()
     $n = count(FactController::graph(${pid})['facts']); chmod($dir, 0700); echo json_encode([$n, count(glob("$dir/*"))]);`));
   assert.deepEqual(r, [FACTS, 0]);
 });
+
+test('the export of a whole project is not held to the memory of a page, and the limit is never lowered', async () => {
+  const limit = (start) => php("ProjectCache::wholeProject(); echo ini_get('memory_limit');", start);
+  assert.equal(limit('64M'), String(2 ** 30)); assert.equal(limit('2G'), '2G'); assert.equal(limit('-1'), '-1');
+  const asked = fs.readFileSync('src/Controllers/ExportController.php', 'utf8').split('function project(')[1].split('self::facts(')[0];
+  assert.match(asked, /ProjectCache::wholeProject\(\)/);
+  const r = await fetch(`${app.base}/api/projects/${pid}/export`, { headers: { Cookie: ann.cookie } });
+  assert.equal(r.status, 200); assert.ok((await r.arrayBuffer()).byteLength > 1e5);
+});

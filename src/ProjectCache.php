@@ -102,6 +102,19 @@ final class ProjectCache
         return $out;
     }
 
+    /**
+     * For the few requests that show a whole project at once (its export, the audit's facts): they hold the graph, the rank, the notation
+     * and what waits for each AI pass together, more than the limit of a page. The export of 7,900 facts ran out of 256 MB (30 December
+     * 2026). Never lowers the limit.
+     */
+    public static function wholeProject(): void
+    {
+        $v = trim((string)ini_get('memory_limit'));
+        $limit = (int)$v * (['g' => 1 << 30, 'm' => 1 << 20, 'k' => 1 << 10][strtolower(substr($v, -1))] ?? 1);
+        if ($limit > 0 && $limit < self::WHOLE) @ini_set('memory_limit', (string)self::WHOLE);
+    }
+    private const WHOLE = 1 << 30;
+
     /** Forget what this request read: after a rollback, and for tests that change the database behind the server's back. */
     public static function forget(): void { self::$memo = []; }
 
