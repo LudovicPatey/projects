@@ -485,8 +485,16 @@ final class ProverController
             // A continuous lead takes turns too, one session each: it asked for the next session the second the last one ended, so that the
             // agents of the other computers never wrote a plan (30 December 2026).
             $continuous = $c['lead_mode'] === 'continuous';
+            // When its last plans brought no progress, another computer writes the next one as soon as it asks for a round, once: a fresh
+            // look, often by another model. The continuous lead waits an hour for it instead of half an hour (asked on 30 December 2026).
+            $stalled = $continuous && (int)($plan['stalled'] ?? 0) >= self::STALLED_PLANS;
+            if ($stalled && !$due && $leadAt && $name !== '') {
+                $led = Db::one("SELECT user_id, client_name, status FROM prover_rounds WHERE campaign_id = ? AND kind = 'lead' ORDER BY id DESC LIMIT 1", [$cid]);
+                $due = $led && $led['status'] !== 'running' && ((int)$led['user_id'] !== (int)Auth::id() || $led['client_name'] !== $name)
+                    && !Db::value("SELECT 1 FROM prover_rounds WHERE campaign_id = ? AND kind = 'lead' AND status = 'failed' AND id > ? AND user_id = ? AND client_name = ?", [$cid, (int)($plan['round'] ?? 0), Auth::id(), $name]);
+            }
             $others = $leadAt && $open && $name !== '' && ($due || $continuous) && self::leadIsOthers($cid, $plan, $name, $continuous
-                ? (string)Db::value("SELECT MAX(finished_at) FROM prover_rounds WHERE campaign_id = ? AND kind = 'lead'", [$cid]) : gmdate('Y-m-d H:i:s', strtotime((string)$leadAt) + self::LEAD_EVERY));
+                ? (string)Db::value("SELECT MAX(finished_at) FROM prover_rounds WHERE campaign_id = ? AND kind = 'lead'", [$cid]) : gmdate('Y-m-d H:i:s', strtotime((string)$leadAt) + self::LEAD_EVERY), $stalled ? 2 * self::LEAD_EVERY : self::LEAD_EVERY);
             if ($others) $due = false;
             $session = $continuous && $r->input('offer_lead') === true && !$others;
             if (!$leadRunning && ($session || $due)) { $kind = 'lead'; $lane = null; }
@@ -569,9 +577,9 @@ final class ProverController
      * less recently, works on the search and has not failed at it since the last plan. It takes it when it asks for its next round. Past
      * half an hour of waiting whoever asks writes it, so that a computer that went to sleep does not hold the search.
      */
-    private static function leadIsOthers(int $cid, array $plan, string $name, string $dueSince): bool
+    private static function leadIsOthers(int $cid, array $plan, string $name, string $dueSince, int $wait): bool
     {
-        if ($dueSince === '' || strtotime($dueSince) < time() - self::LEAD_EVERY) return false;
+        if ($dueSince === '' || strtotime($dueSince) < time() - $wait) return false;
         $rows = Db::all("SELECT user_id, client_name, MAX(CASE WHEN kind = 'lead' THEN id ELSE 0 END) AS led, MAX(CASE WHEN kind = 'lead' AND status = 'failed' AND id > ? THEN 1 ELSE 0 END) AS failed,
                                 MAX(CASE WHEN status = 'running' AND started_at >= ? OR finished_at >= ? THEN 1 ELSE 0 END) AS here
                          FROM prover_rounds WHERE campaign_id = ? AND client_name IS NOT NULL GROUP BY user_id, client_name",

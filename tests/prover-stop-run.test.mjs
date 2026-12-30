@@ -256,6 +256,37 @@ test('a continuous lead leaves its place to the other computer after each sessio
   assert.equal((await next(A, true)).kind, 'lead', 'B did not come for half an hour');
 });
 
+// Asked on 30 December 2026: a stalled search gets one plan from the other computer, even when one leads continuously.
+test('when a continuous lead is stalled, the other computer writes the next plan at once, and once', async () => {
+  const A = 'a.local (prover)'; const B = 'b.local (prover)';
+  const at = (minutes) => new Date(Date.now() - minutes * 60000).toISOString().slice(0, 19).replace('T', ' ');
+  const sql = (q) => execFileSync('php', ['-r', '$p = new PDO("sqlite:" . $argv[1]); $p->exec("PRAGMA busy_timeout = 5000"); $p->exec($argv[2]);', path.join(app.dir, 'storage/t.sqlite'), q]);
+  const search = async (stalled) => {
+    const c = await begin(memberKey, await question(), { lead_mode: 'continuous' });
+    const next = async (client_name) => (await app.call(memberKey, 'POST', `/api/prover/campaigns/${c}/rounds`, { engine: 'claude', ai_model: 'claude-opus-5-6', client_name, offer_lead: client_name === A })).data.round;
+    const finish = (r, x = {}) => app.call(memberKey, 'POST', `/api/prover/rounds/${r.id}/finish`, { seconds: 1, summary: 'x', ...x });
+    const plan = async (r) => { assert.equal(r.kind, 'lead'); await app.call(memberKey, 'POST', `/api/prover/rounds/${r.id}/lead`, { summary: 'S', guidance: 'G', lanes: [0, 1, 2, 3].map((i) => ({ title: `L${i}`, task: 'T' })) }); await finish(r); };
+    await plan(await next(A)); assert.equal((await next(B)).kind, 'worker', 'B is there, and the plan is new');
+    sql(`UPDATE prover_campaigns SET guidance_json = json_set(guidance_json, '$.stalled', ${stalled}) WHERE id = ${c}`);
+    const ended = (minutes) => sql(`UPDATE prover_rounds SET finished_at = '${at(minutes)}' WHERE campaign_id = ${c} AND kind = 'lead'`);
+    return { c, next, finish, plan, ended };
+  };
+  const well = await search(1);
+  assert.equal((await well.next(B)).kind, 'worker', 'while the search advances, B waits until a plan is due');
+  const s = await search(2);
+  s.ended(40); assert.equal((await s.next(A)).kind, 'worker', 'A leaves its place for up to an hour');
+  await s.plan(await s.next(B));
+  sql(`UPDATE prover_campaigns SET guidance_json = json_set(guidance_json, '$.stalled', 2) WHERE id = ${s.c}`);
+  assert.equal((await s.next(B)).kind, 'worker', 'once: the next plan is not for B again');
+  assert.equal((await s.next(A)).kind, 'lead', 'A leads again');
+  const late = await search(2);
+  late.ended(61); assert.equal((await late.next(A)).kind, 'lead', 'B did not come within the hour: the search is not kept waiting');
+  const bad = await search(2);
+  await bad.finish(await bad.next(B), { error: 'x' });
+  assert.equal((await bad.next(B)).kind, 'worker', 'a plan that failed on B is not tried there again');
+  assert.equal((await bad.next(A)).kind, 'lead', 'and A does not wait for it');
+});
+
 test('a plan written while a computer works on a lane does not send another computer to that lane', async () => {
   // A real run of 30 December 2026: the second computer got the lane the first one was on, while another lane was free.
   const c = await begin(memberKey, await question()); const A = 'a.local (prover)'; const B = 'b.local (prover)';

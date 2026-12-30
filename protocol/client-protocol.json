@@ -1,7 +1,7 @@
 {
  "min_version": "1.0.0",
- "client_version": "1.27.11",
- "fingerprint": "74641190dcfd87f23c0f24edea79808416e787127c416479a26c2b6a10bcc002",
+ "client_version": "1.27.13",
+ "fingerprint": "3e35778c788fb024b3ff92c0b3befc3ebde5447e29dc4389b0b6935908695352",
  "routes": [
   "GET /api/ai/procedures AiTaskController::procedures",
   "GET /api/audit/traces AuditController::traces",
@@ -652,7 +652,7 @@
   "ProverController::chatRun": "5c6bfce52f931befd5c0f981309a3d5cbd0fd9e20105632f4fe08ff6e4b5b4a2",
   "ProverController::chatState": "e54288e39943c13e9a5f27783fe9844bf1c195303211a32ca0bce325a9ca5763",
   "ProverController::checkpoint": "196c86794fe74a2a1ca44ba2ae18d0457c1c3464f05ef102f76ae438acc37921",
-  "ProverController::claim": "0acadb15883cd6b61c1e1cc16800c4625950967cd66f0ee2dfc295f6df7053c5",
+  "ProverController::claim": "aeb8d6841d50badd151f519dd13b6bfcaef3dba5a533bc6ef76eaabc5c2585e9",
   "ProverController::consulted": "7b38e38b94bc87b19b90aac04823e23dd905565ad2c616cd095c05330c4973e3",
   "ProverController::consultedList": "1a3e1bea88d2d4de1d84874dfb1a575a4ffcfa3ca59af4fbd4a897c8b6edaa6f",
   "ProverController::escalation": "1ea71bb74d5e2798ea261c7bf07c458d3266a0e84cbcc72e4bde0c4ded6a04f0",
@@ -666,7 +666,7 @@
   "ProverController::ints": "c95cedb8f2c6cce2480c4cddcfd15cf49165dc0e7871f35e4b47949d398c57b5",
   "ProverController::laneDone": "c98092d94af85660484e3ad9bd624dd3571a0756b01db4383fc16e6c61604c8a",
   "ProverController::lead": "f30f04bf8cde6a76ec904f1f427f87a0a636f826bbc52128bb4dd6474861a893",
-  "ProverController::leadIsOthers": "a4379ef516783a69e78a026eaab5e6ec660008204ebd15d973caf601a8051ae7",
+  "ProverController::leadIsOthers": "f8b797c3852f5ce5e8dbefe326dc73bab9d0298e979fa48db2fe1725db10f6b2",
   "ProverController::leadStalled": "3dc6095390e6a3eb997b7534c41b703a958cad54f4394abb8f9e76fb766279b3",
   "ProverController::list": "18cf6aee0b859f4bd5ac095b55ff00a03b4555ffc9ca64cf3157b4ffe7ff0b26",
   "ProverController::namedFacts": "dd3f9f4a69021b74c53956599d6d8aa8ad137fcb271ecaf5fa78c3a11e70f953",
@@ -3876,6 +3876,17 @@
     "ProverController::leadIsOthers",
     "+ProjectCache::WHOLE",
     "+ProjectCache::wholeProject"
+   ]
+  },
+  {
+   "date": "2026-12-30",
+   "decision": "compatible",
+   "client_version": "1.27.13",
+   "min_version": "1.0.0",
+   "note": "Only who writes the next plan changes: any client already receives a lead round when a plan is due.",
+   "changed": [
+    "ProverController::claim",
+    "ProverController::leadIsOthers"
    ]
   }
  ]
