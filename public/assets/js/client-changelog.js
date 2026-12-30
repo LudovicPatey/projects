@@ -2,6 +2,10 @@
 // improvements, `fixed` lists bugs, each in one sentence a member understands. A version is released only with its entry here
 // (tests/client-changelog.test.mjs compares the first one with VERSION in client/oq.py).
 export const CLIENT_VERSIONS = [
+  { version: '1.27.9', date: '2026-12-30', title: 'Proofs left in the notes of a search can become facts', new: [
+    '**oq.py prove notes --campaign 6** lists what the agents of a proof search wrote down, and **--note 5979** prints a note whole. Agents sometimes leave a full proof there, when they could not submit it.',
+    '**oq.py fact add** adds a proof found outside a proof round to the facts, under the AI that wrote it, together with the check another AI made of it. Without a check it adds nothing.',
+  ], fixed: [] },
   { version: '1.27.8', date: '2026-12-30', title: 'Long proof searches plan from their latest notes', new: [
     'An agent of a proof search can read a note whole, by its number. Before, it saw only the first 4,000 characters, so a proof kept in a note had to be partly rebuilt.',
   ], fixed: [

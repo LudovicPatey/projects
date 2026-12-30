@@ -58,7 +58,7 @@ import webbrowser
 import zipfile
 import zlib
 
-VERSION = "1.27.8"
+VERSION = "1.27.9"
 # The oldest desktop app this engine runs in. Raise it, with the app's version, only when the app itself must change (main.js,
 # engine.js, or a module the packaged build lacks): its users then get the full installer instead of an engine update.
 MIN_SHELL_VERSION = "1.26.0"
@@ -6644,6 +6644,8 @@ def cmd_prove(a):
     api, _ = connect()
     if a.action in ("instruct", "instructions"):
         return cmd_instruct(api, a)
+    if a.action == "notes":
+        return cmd_prover_notes(api, a)
     prepare_work_root()
     if not a.project:
         raise Stop("Give the project: --project ID.")
@@ -6665,6 +6667,37 @@ def cmd_prove(a):
         raise Stop("Give the question to work on: --question ID." if not qids else "A proof search works on one question. Start one for each: they run at the same time.")
     with QuestionHold(getattr(api, "url", ""), a.project, qids):
         return prove_question(api, a, qids)
+
+
+def campaign_notes(api, campaign):
+    """Every note of a search, oldest first. The platform gives them 2,000 at a time."""
+    notes, since = [], 0
+    while True:
+        page = [n for n in api.get(f"/api/prover/campaigns/{campaign}/notes?since={since}").get("notes") or [] if n["id"] > since]
+        if not page:
+            return notes
+        notes += page
+        since = max(n["id"] for n in page)
+
+
+def cmd_prover_notes(api, a):
+    """What the agents of a search wrote down: the list, or some notes whole. An agent whose submissions were refused for a reason
+    other than its mathematics (30 December 2026: a wrong name for the verifier's model) leaves whole proofs there."""
+    if not a.campaign:
+        raise Stop("Give the search: --campaign ID. See: python3 oq.py prove status --project ID")
+    wanted, rounds = set(a.note or []), set(a.round or [])
+    notes = [n for n in campaign_notes(api, a.campaign) if (not wanted or n["id"] in wanted) and (not rounds or n.get("round_id") in rounds)]
+    missing = sorted(wanted - {n["id"] for n in notes})
+    if a.json:
+        print(json.dumps(notes, ensure_ascii=False, indent=1))
+    else:
+        for n in notes:
+            claim, evidence = str(n.get("claim") or ""), str(n.get("evidence") or "")
+            print(f"#{n['id']}  round {n.get('round_id') or '-'}  {n.get('kind')}  {n.get('ai_model') or ''}  {n.get('created_at')}" + (f"  fact {n['fact_id']}" if n.get("fact_id") else ""))
+            print(f"{claim}\n\n{evidence}\n" if wanted else f"      {' '.join(claim.split())[:200]} ({len(evidence):,} characters of evidence)")
+    if missing:
+        print(f"Not in this search: {', '.join(map(str, missing))}.", file=sys.stderr)
+    return 1 if missing else 0
 
 
 def prove_question(api, a, qids):
@@ -7563,6 +7596,63 @@ def cmd_review(a):
             if a.full and v.get("body_text"):
                 print("    " + str(v["body_text"]).replace("\n", "\n    "))
     return 1 if failed else 0
+
+
+FACT_FIELDS = ("title", "kind", "statement", "proof", "depends_on", "glossary", "model", "id")
+
+
+def cmd_fact(a):
+    """Adds a proved result that exists outside a proof round, such as one left in a note, under the model that wrote it. It comes
+    with the check another session made, so no unchecked proof enters the project this way."""
+    api, _ = connect()
+    try:
+        item = json.loads(read_report(a.file, "fact", empty="give a JSON object"))
+    except ValueError as e:
+        raise Stop(f"The fact is not valid JSON: {e}")
+    if not isinstance(item, dict):
+        raise Stop("The fact must be one JSON object.")
+    unknown = sorted(set(item) - set(FACT_FIELDS))
+    if unknown:
+        raise Stop(f"Unknown fields: {', '.join(unknown)}. Use: {', '.join(FACT_FIELDS)}.")
+    for k in ("title", "statement", "proof", "model", "id"):
+        if not isinstance(item.get(k), str) or not item[k].strip():
+            raise Stop(f'The fact needs "{k}".' + (" It names the proof's origin, such as note-6011: the same one is never added twice." if k == "id" else ""))
+    if a.checked_by.strip().lower() == item["model"].strip().lower():
+        raise Stop("The model that wrote the proof cannot be the one that checks it.")
+    empty = proof_precheck(item["statement"], item["proof"])
+    if empty:
+        raise Stop(empty)
+    try:
+        deps = sorted({int(x) for x in item.get("depends_on") or []})
+    except (TypeError, ValueError):
+        raise Stop("depends_on is a list of fact numbers.")
+    check = scrub(read_report(a.report), api.key)
+    for d in deps:  # before anything is written: a proof is no better than what it relies on
+        f = api.get(f"/api/facts/{d}")
+        if f.get("project_id") != a.project:
+            raise Stop(f"Fact {d} is not in project {a.project}.")
+        if f.get("status") in ("retracted", "disputed", "proof_disputed"):
+            raise Stop(f"Fact {d} is {f['status'].replace('_', ' ')}: this proof cannot rely on it.")
+    known = item.get("kind") if item.get("kind") in ("lemma", "proposition", "theorem", "corollary", "observation", "counterexample") else "lemma"
+    done = api.post(f"/api/projects/{a.project}/facts/batch", {"format": "native", "facts": [{
+        "ref": item["id"], "external_id": item["id"], "title": item["title"], "kind": known, "labels": ["counterexample" if known == "counterexample" else "conclusion"],
+        "method": "deduced", "statement_text": scrub(item["statement"], api.key), "proof_text": scrub(item["proof"], api.key), "depends_on": [str(d) for d in deps],
+        "glossary": item.get("glossary") or None, "ai_model": item["model"], "tool": "prover", "notes": f"From {item['id']}, checked by {a.checked_by}"}]})
+    new = (done.get("created") or []) + (done.get("skipped") or [])
+    if not new:
+        raise Stop("The platform refused the fact: " + "; ".join(str(e.get("error")) for e in done.get("errors") or [{"error": "no reason given"}]))
+    fid = new[0]["id"]
+    # Stopped between the two writes, the same command finishes the work: the fact is found by its id, and the check is written over itself.
+    fact = api.get(f"/api/facts/{fid}")
+    api.post(f"/api/facts/{fid}/reviews", {"verdict": "correct", "statement": "true", "body_text": check, "ai_model": a.checked_by, "revision_no": int(fact.get("current_revision") or 1), "same_model": True})
+    if a.question:
+        try:
+            api.post(f"/api/questions/{a.question}/links", {"target_type": "fact", "target_id": fid, "ai_model": item["model"]})
+        except ApiError as e:
+            if e.status != 409:
+                print(f"Fact {fid} is recorded, but not linked to question {a.question}: {e}", file=sys.stderr)
+    print(f"Fact {fid} {'added' if done.get('created') else 'was already there'}: {item['title']}. Written by {item['model']}, checked by {a.checked_by}.")
+    return 0
 
 
 def cmd_projects(a):
@@ -8577,6 +8667,14 @@ def parser():
     rv.add_argument("--replace", action="store_true", help="record: write over this model's earlier review of this revision")
     rv.add_argument("--full", action="store_true", help="show: with the reports")
     rv.set_defaults(fn=cmd_review)
+    fa = sub.add_parser("fact", help="add a proved result found outside a proof round, with the check made of it")
+    fa.add_argument("action", choices=["add"])
+    fa.add_argument("--project", type=int, required=True)
+    fa.add_argument("--file", required=True, metavar="FILE", help="a JSON object: title, statement, proof, model (the AI that wrote the proof), id (its origin, such as note-6011), and optionally kind, depends_on, glossary")
+    fa.add_argument("--checked-by", required=True, metavar="MODEL", help="the exact model that checked the proof, in a session that did not write it")
+    fa.add_argument("--report", required=True, metavar="FILE", help="what was checked and found, as text")
+    fa.add_argument("--question", type=int, help="also link the fact to this question")
+    fa.set_defaults(fn=cmd_fact)
     g = sub.add_parser("app", help="open the graphic interface")
     g.add_argument("--port", type=int, default=0)
     g.add_argument("--no-open", action="store_true", help="print the address instead of opening a browser")
@@ -8614,7 +8712,7 @@ def parser():
     l.add_argument("--resume", action="store_true")
     l.set_defaults(fn=cmd_limits)
     pv = sub.add_parser("prove", help="the native prover: proof search on the project's own facts (experimental)")
-    pv.add_argument("action", choices=["run", "stop", "status", "stats", "instruct", "instructions"], help="instruct: tell the lead of a search what to change; instructions: what it was told, and its answers")
+    pv.add_argument("action", choices=["run", "stop", "status", "stats", "instruct", "instructions", "notes"], help="instruct: tell the lead of a search what to change; instructions: what it was told, and its answers; notes: what the agents of a search wrote down")
     pv.add_argument("--project", type=int)
     pv.add_argument("--question", type=int, action="append", help="the question to work on: one for each run, and several runs can go at the same time")
     pv.add_argument("--goal", help="instructions for a new search; one already under way on the question keeps its own")
@@ -8635,6 +8733,9 @@ def parser():
     pv.add_argument("--campaign", type=int, help="with stop: stop only the run of this campaign (default: every run on this computer); with instruct and instructions: the search")
     pv.add_argument("--text", help="instruct: what the lead should change")
     pv.add_argument("--file", metavar="FILE", help="instruct: the same, from a file (- for the standard input)")
+    pv.add_argument("--note", type=int, action="append", metavar="ID", help="notes: only this note, whole; repeat it for several")
+    pv.add_argument("--round", type=int, action="append", metavar="ID", help="notes: only those of this round; repeat it for several")
+    pv.add_argument("--json", action="store_true", help="notes: whole, as JSON")
     pv.set_defaults(fn=cmd_prove)
     pt = sub.add_parser("prover-tools", help=argparse.SUPPRESS)
     pt.add_argument("--port", type=int, required=True)

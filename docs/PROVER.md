@@ -124,6 +124,12 @@ and fact graph and redesigns the main agent. Its first improvements are adapted 
    one to any search, also one started from the command line, which has no conversation (`POST /api/prover/campaigns/{id}/instructions`),
    and `oq.py prove instructions --campaign ID` lists what the lead was told and what it answered. At most 20 wait at a time, since
    every round starts with all of them.
+   From client 1.27.9, `oq.py prove notes --campaign ID` lists the notes of a search (`--round ID`, `--note ID` for a note whole,
+   `--json` for all of them whole). A proof left there, because the verifier could not run, becomes a fact with
+   `oq.py fact add --project ID --file FACT.json --checked-by MODEL --report FILE [--question ID]`. The file holds `title`, `statement`,
+   `proof`, `model` (the AI that wrote the proof), `id` (its origin, such as `note-6011`: the same one is never added twice) and
+   optionally `kind`, `depends_on` and `glossary`. The report is recorded as that model's review, so it must come from a session that
+   did not write the proof; the author's own model is refused, as is a proof that relies on a retracted or disputed fact.
 7. What a search took into account: the client reports, at most once a minute and at the end of each round, the facts each round
    was given at its start, was shown by `fact_search`, read with `fact_read`, cited in `fact_submit` or named in the lead's
    guidance (`POST /api/prover/rounds/{id}/consulted`). The run's card on **Prove new facts** has a **Facts** section with two tabs.

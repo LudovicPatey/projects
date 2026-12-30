@@ -905,6 +905,8 @@ export const ARTICLES = [
       cmd('python3 oq.py review ask --fact 12', 'Ask for an independent review of a fact'),
       cmd('python3 oq.py review show --fact 12 --full', 'Read the reviews of a fact'),
       cmd('python3 oq.py review record --fact 12 --verdict correct --model gpt-6.2-sol --report report.txt', 'Record a check made elsewhere'),
+      cmd('python3 oq.py prove notes --campaign 6 --note 5979', 'Read a note of a proof search whole (without --note, list them)'),
+      cmd('python3 oq.py fact add --project 1 --file fact.json --checked-by claude-opus-5-6 --report report.txt', 'Add a proof found outside a proof round, with the check another AI made of it'),
       cmd('python3 oq.py procedures', 'List the platform\'s procedures, and whether each one runs here'),
       cmd('python3 oq.py procedures --on consolidate --auto off', 'Turn one on, and keep new ones off'),
     ],
