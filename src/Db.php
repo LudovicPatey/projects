@@ -17,19 +17,39 @@ final class Db
     public static function pdo(): PDO
     {
         if (!self::$pdo) {
-            self::$pdo = new PDO(
-                Config::get('db.dsn'),
-                Config::get('db.user'),
-                Config::get('db.password'),
-                [
-                    PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
-                    PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
-                    PDO::ATTR_EMULATE_PREPARES => false,
-                ]
-            );
+            self::$pdo = self::connect();
             if (self::isSqlite()) self::$pdo->exec('PRAGMA foreign_keys = ON');
         }
         return self::$pdo;
+    }
+
+    /** Refusals that pass: too many connections (of the server, of this site's user), and a server that does not answer or went away. */
+    private const BUSY = [1040, 1203, 1226, 2002, 2003, 2006, 2013];
+    private const WAITS_MS = [200, 600, 1500];
+
+    /**
+     * Connects, and tries again for about two seconds when the server is busy: with several searches at work, sixteen requests in a row
+     * failed within seconds, as errors of the site that nothing recorded (30 December 2026). Then a 503, which says to try again.
+     */
+    private static function connect(): PDO
+    {
+        for ($i = 0; ; $i++) {
+            try {
+                return new PDO(Config::get('db.dsn'), Config::get('db.user'), Config::get('db.password'), [
+                    PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
+                    PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
+                    PDO::ATTR_EMULATE_PREPARES => false,
+                ]);
+            } catch (\PDOException $e) {
+                $code = (int)($e->errorInfo[1] ?? $e->getCode());
+                if (!in_array($code, self::BUSY, true)) throw $e;
+                if (isset(self::WAITS_MS[$i])) { usleep(self::WAITS_MS[$i] * 1000); continue; }
+                // Without the names the message quotes: the user and the host.
+                Journal::unrecorded(['error' => "The database refused the connection ($code): " . preg_replace("/'[^']*'/", "'…'", $e->getMessage()),
+                    'method' => $_SERVER['REQUEST_METHOD'] ?? '', 'path' => parse_url($_SERVER['REQUEST_URI'] ?? '', PHP_URL_PATH)]);
+                throw new HttpError(503, 'The database of the site is busy. Try again in a moment.');
+            }
+        }
     }
 
     public static function isSqlite(): bool

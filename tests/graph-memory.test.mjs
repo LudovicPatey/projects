@@ -62,3 +62,8 @@ test('the export of a whole project is not held to the memory of a page, and the
   const r = await fetch(`${app.base}/api/projects/${pid}/export`, { headers: { Cookie: ann.cookie } });
   assert.equal(r.status, 200); assert.ok((await r.arrayBuffer()).byteLength > 1e5);
 });
+
+// The record of a review ran out of 256 MB on 30 December 2026: a change reads the graph twice, and the project grew past that.
+test('any request that reads the graph of a project gets the room for it', () => {
+  assert.equal(php(`FactController::graph(${pid}); echo ini_get('memory_limit');`, '200M'), String(2 ** 30));
+});

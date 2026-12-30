@@ -41,7 +41,7 @@ matters, and propose a fix. Separate what is wrong from what could be better.
 
 The data is consistent and up to date.
 
-- Start with `GET /api/audit/health`. Every item in `stuck` is a bug: something the platform says an AI will do and that no pass will
+- Start with `GET /api/audit/health`. `errors_not_recorded` holds the last errors the journal could not take, the database being out of reach: read them with the journal's. Every item in `stuck` is a bug: something the platform says an AI will do and that no pass will
   ever take. Find the cause in the code, fix it with a regression test, and say so in the report. `waiting` lists what waits by design
   for people or for a client: check that the reasons it gives are true.
 - Counts that should be small: facts not in the current notation, cited results never checked, rewrites never checked, proposals

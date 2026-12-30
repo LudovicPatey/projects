@@ -67,11 +67,37 @@ final class Journal
             Db::insert('journal', ['project_id' => $pid, 'action' => mb_substr($action, 0, 40), 'item_type' => $type ? mb_substr($type, 0, 40) : null, 'item_id' => $id,
                 'actor_id' => Auth::idOrNull(), 'actor_kind' => Auth::kindOrNull(), 'data_json' => mb_substr((string)json_encode($data, JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE), 0, 4000000),
                 'created_at' => Db::now()]);
-        } catch (\Throwable) {
+        } catch (\Throwable $e) {
             // The record of a change must never stop the change.
+            if ($action === 'error') self::unrecorded($data + ['not_recorded' => get_class($e)]);
         } finally {
             self::$writing = false;
         }
+    }
+
+    /** Errors the journal could not take, the database being out of reach: kept in a file, the last ones only, which the audit reads (Health). */
+    public static function unrecorded(array $data): void
+    {
+        $file = self::errorFile();
+        if (!$file) return;
+        $old = is_file($file) ? (string)@file_get_contents($file) : '';
+        $line = json_encode(['at' => gmdate('Y-m-d H:i:s')] + $data, JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE | JSON_PARTIAL_OUTPUT_ON_ERROR);
+        @file_put_contents($file, implode("\n", array_slice([...array_filter(explode("\n", $old)), mb_substr((string)$line, 0, 2000)], -self::UNRECORDED)) . "\n", LOCK_EX);
+    }
+    private const UNRECORDED = 100;
+
+    /** @return list<array> */
+    public static function unrecordedErrors(): array
+    {
+        $file = self::errorFile();
+        $lines = $file && is_file($file) ? array_filter(explode("\n", (string)@file_get_contents($file))) : [];
+        return array_values(array_map(fn($l) => array_diff_key((array)(json_decode($l, true) ?: ['error' => $l]), ['trace' => 1]), $lines));
+    }
+
+    private static function errorFile(): ?string
+    {
+        $root = rtrim((string)Config::get('storage_path'), '/');
+        return $root !== '' && is_dir($root) ? "$root/errors-not-recorded.jsonl" : null;
     }
 
     private static function project(string $table, array $row): ?int

@@ -1,7 +1,7 @@
 {
  "min_version": "1.0.0",
- "client_version": "1.27.13",
- "fingerprint": "e6c541517f8423c10d09a7510eb70ad318d22f40019d380568346e1a44e11bda",
+ "client_version": "1.27.14",
+ "fingerprint": "e87989c7996e444cb2531edb7d14bc7359577d98f3c4b2822f555fbdada82db8",
  "routes": [
   "GET /api/ai/procedures AiTaskController::procedures",
   "GET /api/audit/traces AuditController::traces",
@@ -285,13 +285,16 @@
   "ConsolidationController::toQuestion": "78fcbb968862d34d5330bc23ca6dea8ca9a7c77717839d7ee69c24d0cedc86f2",
   "ConsolidationController::topics": "78fa2bed5a80d92e9b494facdebd86e5f5947d5f897e9dada0b79f84aafd5b0c",
   "ConsolidationController::whole": "64cf315105e2194e9632d6a88c6207046d224469a3aabed5dfc5141530c3f93e",
+  "Db::BUSY": "0e88240bce93782449202b23e777794a2081aee6698174dbc0f2e3a9c19e2660",
+  "Db::WAITS_MS": "57f510e127e3a4b135853b5dd974bd69251060dfbb91a83b9403180f0c336e11",
   "Db::all": "de07a4cedefc99ae113180807b7325401321505d297db9166193ddaab882615b",
+  "Db::connect": "b6dafdf16de378f1cc7ac560d8364e12504a80513b1c68be13adcad4d61207f4",
   "Db::in": "b760305dc7e03c9be25bfb6f902965877b8a6c367322f0092eede9a0a3e6e7bd",
   "Db::insert": "aeb59d02c4cdf0e8d1b72e57d29102c49ff0b9cc6f120bff4a47380f0ff99f9b",
   "Db::isSqlite": "f3f07cdc5eb49b508cce8d17a80ee439e32f8c963adaa9446ddbb24d6f54b5fe",
   "Db::now": "b6acc16b79ef12be09949f7bf0a40c7ec7a15d8be146b0361cc176071fb3881a",
   "Db::one": "28ccfafa35690b401cb237b8bdbf3f9abae345146902bbe1ef4ebd2ebff6c702",
-  "Db::pdo": "82e6afb4bc7ffa9070338e8216a2c9253c63b98cad1dcddb445bd54aa15bb3ec",
+  "Db::pdo": "7b2e99fa58f4928d5bdc25c34ed76a2eb867a6329e66b2f167d5affdc773704c",
   "Db::run": "6bb59f63467a8d225311c2974bfe00ec69f0bd9bfcec1a3479caf5c48eb43cd9",
   "Db::setColumns": "dbb6dced54873bc6e79ad4760444625a880dcfc2865ebca7f10ff52accdd69e1",
   "Db::tx": "9b933b3d4ba06e2872a40c939468f84038eaccef098ec5868e6e0eedb25f240f",
@@ -449,11 +452,14 @@
   "Journal::QUIET": "a1df65c68d285e820f3c90146c1a478c8b3498d2d7c5f8eda5443ce4145b54f4",
   "Journal::SECRET": "b4a477f347b3eb9c4376e0b325c3b3865fdcbd0242e09c294191f93839c93120",
   "Journal::SKIP_TABLES": "ce6039a85240eb4189c56c0e5dbc3b914c7971801898123748d8527935e48e2e",
+  "Journal::UNRECORDED": "311d0d489b4d5016e271766d0aa98e675413dd344ced3f253ebc9e2cc222db34",
   "Journal::clean": "bfe2c2eb92d0848b882dc39cb224e3ba7fb4c6a593fff4313ee8280a1e14fd6b",
   "Journal::deleted": "528c30f4c03301a53743c5fb5c5831abc9586c6f9ecb62858b733072ff6bb9a3",
+  "Journal::errorFile": "b9e82cbf64419d94da1553d47866f64aa715b9dbcbabd79c401d224761ae639f",
   "Journal::event": "81006d77671b2b80373717fc625388dfcb18dc548dda8ad98700cf5e0e6496de",
-  "Journal::insert": "3369831662f4b1474bd4bfc028a3c82d451726dc217e9e374528e6366e08fed2",
+  "Journal::insert": "e956a458685fd7b8d86cda54633fc0e8f239933e319a2223c902e3818a4e20c1",
   "Journal::project": "de83d8442eed9da17dc54f493c2f523d4bcb704bac6fc62c28ed55ba7a3c3f64",
+  "Journal::unrecorded": "a1efc2b4e97c799d5e2da8da43070945fe4e88109c2b29ca2b43ca46717b71b7",
   "Journal::updated": "13b69bb61407756c5a08a6683c7db0f4e80acceb3dcab75fc7e0b864efcd270d",
   "Journal::wants": "a262c147bfabe677d55e968264cffb74a74b971f0883db7e04d98bb7eb9cce97",
   "Journal::write": "f3ec020f90b04f52717e8bf2535c1c4a770f8b49a96cb85819e0e22ba392ab0f",
@@ -577,7 +583,7 @@
   "ProjectCache::file": "359e82e909b2b2fbef50b82213f7d62210832188087284ddf95c8bd9ca5fc200",
   "ProjectCache::fingerprint": "d87f939270e0c08a85b15ca5308e1e3d0686a81de1486bbb4019ce35dde09589",
   "ProjectCache::forget": "4eb4ee1a66ae65d06b5c8f9e81c8198267890937eebfdfeaca258a9f780775be",
-  "ProjectCache::get": "a14c52fcd9bdb846b53e014c7f31100514be8c35af71a64582eac93cb84aba27",
+  "ProjectCache::get": "f15aafb008d0d131ef4ab44324a2efbc776336a85e52d3d72b15b02b91839803",
   "ProjectCache::perFact": "eb99e3c213cb5d8b90891bcf9e36077fb6cbc05b7dabb8b153bf8a702759b238",
   "ProjectCache::put": "151af4c03014c274205de378056551e8e8f59bab30e7e5031b10729650a834f7",
   "ProjectCache::read": "7d2048650065eea79c7b883f3bf1aaf34afa520b03059a34ab7f6477c0a9f812",
@@ -3899,6 +3905,24 @@
     "ProverController::claim",
     "ProverController::leadIsOthers",
     "ProverController::leadStalled"
+   ]
+  },
+  {
+   "date": "2026-12-30",
+   "decision": "compatible",
+   "client_version": "1.27.14",
+   "min_version": "1.0.0",
+   "note": "A busy database answers 503 after two seconds of tries, which clients treat like any server error; the audit reads one more list.",
+   "changed": [
+    "Db::pdo",
+    "Journal::insert",
+    "ProjectCache::get",
+    "+Db::BUSY",
+    "+Db::WAITS_MS",
+    "+Db::connect",
+    "+Journal::UNRECORDED",
+    "+Journal::errorFile",
+    "+Journal::unrecorded"
    ]
   }
  ]

@@ -39,6 +39,7 @@ final class ProjectCache
         $key = "$name-$pid" . ($variant !== '' ? '-' . preg_replace('/[^a-z0-9]/i', '', $variant) : '');
         $fingerprint = self::fingerprint($pid, $name);
         if ((self::$memo[$key][0] ?? null) === $fingerprint) return self::$memo[$key][1];
+        self::wholeProject();
         unset(self::$memo[$key]); // the value from before a change is not held while the new one is read or computed
         $file = self::file($key);
         $found = $file ? self::read($file, $fingerprint) : null;
@@ -103,9 +104,8 @@ final class ProjectCache
     }
 
     /**
-     * For the few requests that show a whole project at once (its export, the audit's facts): they hold the graph, the rank, the notation
-     * and what waits for each AI pass together, more than the limit of a page. The export of 7,900 facts ran out of 256 MB (30 December
-     * 2026). Never lowers the limit.
+     * Room for a request that holds a whole project: its export, the audit's facts, and any that reads the graph, before and after a
+     * change. The export of 7,900 facts ran out of 256 MB, then the record of a review did (30 December 2026). Never lowers the limit.
      */
     public static function wholeProject(): void
     {

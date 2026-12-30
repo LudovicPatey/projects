@@ -206,7 +206,7 @@ final class AuditController
     /** Work that waits for a step that will never come, and what is left to people or to a client (src/Health.php). */
     public static function health(Request $r): never
     {
-        Response::json(\App\Health::report(self::key()));
+        Response::json(\App\Health::report(self::key()) + ['errors_not_recorded' => \App\Journal::unrecordedErrors()]);
     }
 
     /** Proof-search campaigns: guidance and route board, every round, and the checkpoints. */
