@@ -1,0 +1,16 @@
+name: Windows file access
+# The real setup of ChatGPT's file access, on a real Windows computer, with the current Codex: no sign-in and no AI are needed.
+on:
+  workflow_dispatch:
+  push:
+    branches: [windows-file-access]
+jobs:
+  setup:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - run: npm install -g @openai/codex
+      - run: python tests/windows-file-access.py

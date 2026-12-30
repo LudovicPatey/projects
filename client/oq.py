@@ -59,7 +59,7 @@ import webbrowser
 import zipfile
 import zlib
 
-VERSION = "1.27.11"
+VERSION = "1.27.12"
 # The oldest desktop app this engine runs in. Raise it, with the app's version, only when the app itself must change (main.js,
 # engine.js, or a module the packaged build lacks): its users then get the full installer instead of an engine update.
 MIN_SHELL_VERSION = "1.26.0"
@@ -2582,7 +2582,8 @@ def checked_run(provider, prompt, schema, workdir, model, web, timeout, path, ch
                 say(f"{provider} confirmed the input when it was in the prompt. Future tasks use this form when it fits.")
     if str(answer.get("input_check") or "").strip() != check:
         detail = "It also missed the check with the JSON in its prompt." if sent_inline else "The JSON was too large to include in the prompt."
-        raise RuntimeError(f"The AI did not confirm it read {path.name}. {detail} The result was discarded.")
+        fix = " On this computer ChatGPT cannot open files yet: allow it under Accounts, or with py oq.py file-access allow." if provider == "codex" and codex_files() == "off" else ""
+        raise RuntimeError(f"The AI did not confirm it read {path.name}. {detail} The result was discarded.{fix}")
     answer.pop("input_check", None)
     return answer, used, seconds
 
@@ -3269,6 +3270,8 @@ def cmd_doctor(a):
                 version = "found"
         tools[name] = bool(path)
         line(bool(path), label, version or "not installed", needed=False)
+    if codex_files():
+        line(codex_files() == "on", "ChatGPT can open files", "" if codex_files() == "on" else "not allowed yet: py oq.py file-access allow", needed=False)
     line(any(tools.values()), "An AI tool is available", "" if any(tools.values()) else "install Claude Code or Codex")
     line(bool(shutil.which("pdftotext")), "pdftotext", "reads PDFs" if shutil.which("pdftotext") else "recommended, and required with Codex", needed=tools.get("codex", False) and not tools.get("claude", False))
     cfg = load_config()
@@ -3566,6 +3569,7 @@ def prepare_work_root():
             os.makedirs(root, exist_ok=True)
         except OSError:
             pass
+    protect_key()
 
 
 def agent_opts(opts):
@@ -4356,10 +4360,10 @@ def danus_engine():
     return "claude" if shutil.which("claude") and not shutil.which("codex") else "chatgpt"
 
 
-def finish_round(api, rid, body):
+def finish_round(api, rid, body, waits=(1, 3, 10, 30, 60)):  # over the 20 seconds of an update of the platform (30 December 2026)
     """Ends a round on the platform. A moment without network is tried again: a round left open holds the next lead back, and one that
-    had done its work was recorded as failed."""
-    for wait in (1, 3, None):
+    had done its work was recorded as failed. `waits`: a round cut short is told quickly, since somebody waits for the stop."""
+    for wait in (*waits, None):
         try:
             return api.post(f"/api/prover/rounds/{rid}/finish", body)
         except ApiError as e:
@@ -4371,7 +4375,7 @@ def finish_round(api, rid, body):
 def close_round(api, rid, body):
     """finish_round for a round cut short: that the platform cannot be told changes nothing for the run."""
     try:
-        return finish_round(api, rid, body)
+        return finish_round(api, rid, body, (1, 3))
     except ApiError:
         return None
 
@@ -6649,7 +6653,11 @@ def prover_round(api, campaign, round_, opts):
 PROVER_OBJECTION = """
 
 Another reader refused this proof: "objection" in claim.json is their report. It can be right or mistaken. Examine it first, against the
-text itself, and say in "report" whether each point is a real error or gap, and why. Then judge the whole proof on your own."""
+text itself, and say in "report" whether each point is a real error or gap, and why. Then judge the whole proof on your own.
+This fact is already in use, and refusing it takes from the project all that rests on it. So one rule differs here: a true result that
+specialists of the subject use without proof, stated correctly and with its hypotheses met, is not a gap when it is only uncited. Name it
+in "report" with the citation it deserves, and do not refuse the proof for that alone. Refuse it if the result is false, doubtful, misused,
+not well known, or is the very thing to prove."""
 
 CROSS_TIME = 900  # seconds for one reading, and after which a round's checks take no other fact: the agent has lanes to work on
 CROSS_FAILURES = 3  # checks that fail in a row: this run makes no more of them
@@ -7516,6 +7524,7 @@ class Service:
             other.join()
             tools["claude"]["via_app"] = str(shutil.which("claude") or "").startswith(str(claude_app_root()) + os.sep)
             tools["claude"]["outdated"] = claude_outdated()
+            tools["codex"]["files"] = codex_files()
             return tools
 
         project_state = ([], None)
@@ -7701,6 +7710,16 @@ def make_handler(service, token, port):
                     open_login_terminal(name)
                 else:
                     service.job(f"login-{name}", lambda: check_run([shutil.which(name)] + TOOL_LOGIN[name][1:], f"Signing in to {name}", name))
+            elif path == "/api/tool/files":
+                if b.get("tool") != "codex" or codex_files() is None:
+                    raise Stop("Only Codex on Windows needs this.")
+
+                def allow():
+                    try:
+                        allow_codex_files()
+                    finally:
+                        service.invalidate("tools")
+                service.job("files-codex", allow)
             elif path == "/api/project/pause":
                 pid = int(b.get("project_id") or 0)
                 if pid <= 0:
@@ -7820,6 +7839,124 @@ def failure_text(text, keep=400):
     if len(lines) > 3:
         head += "\n…\n" + lines[-1]
     return head if len(head) <= keep else head[:keep - 1] + "…"
+
+
+# On Windows, Codex runs the commands with which ChatGPT opens files in a sandbox that must be set up once, by an administrator. Without
+# it, every command is refused, and ChatGPT reads no file (30 December 2026, two Windows computers). Codex has a command for it
+# (codex-rs/cli/src/sandbox_setup.rs), which must run as administrator: Windows asks the user. The arguments travel in the environment,
+# so that no folder or user name is read as code. The elevated window cannot be read from here: its output goes to a file.
+SANDBOX_SETUP = """[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+$i = New-Object System.Diagnostics.ProcessStartInfo
+$i.FileName = $env:ComSpec; $i.Arguments = $env:OQ_SETUP; $i.Verb = 'runas'; $i.UseShellExecute = $true; $i.WindowStyle = 'Hidden'
+try { $p = [System.Diagnostics.Process]::Start($i); $p.WaitForExit(); exit $p.ExitCode }
+catch { $x = $_.Exception; while ($x.InnerException) { $x = $x.InnerException }; [Console]::Error.WriteLine($x.Message); if ($x.NativeErrorCode -eq 1223) { exit 1223 }; exit 1 }"""
+
+
+def codex_home():
+    return pathlib.Path(os.environ.get("CODEX_HOME") or pathlib.Path.home() / ".codex")
+
+
+def codex_files(windows=None, text=None):
+    """Whether ChatGPT can open files here: None where there is nothing to set up (not Windows, or no Codex), else "on" or "off", read
+    from Codex's settings, which its setup, its own app and its user all write."""
+    if not (os.name == "nt" if windows is None else windows) or not shutil.which("codex"):
+        return None
+    if text is None:
+        try:
+            text = (codex_home() / "config.toml").read_text(encoding="utf-8-sig")
+        except (OSError, ValueError):
+            text = ""
+    table, on = "", False
+    for line in text.splitlines():
+        line = line.strip()
+        head = re.match(r"\[\s*([^\[\]]+?)\s*\]\s*(#.*)?$", line)
+        if head:
+            table = head.group(1) + "."
+            continue
+        m = re.match(r"([\w.]+)\s*=\s*([^#]+)", line)
+        name, value = (table + m.group(1), m.group(2).strip().strip("\"'")) if m else ("", "")
+        on = on or name == "windows.sandbox" and value in ("elevated", "unelevated", "mxc") or name == "features.prefer_mxc" and value == "true"
+    return "on" if on else "off"
+
+
+def protect_key():
+    """Keeps the client's folder, with the platform key, from the accounts in which Codex runs ChatGPT's commands: they read the folders of
+    the user, AppData included. A refusal comes before any permission in Windows. Also done at each start: Codex's own app may have set
+    them up. Returns whether it was done; where Codex has no such accounts, there is nothing to refuse."""
+    if codex_files() != "on":
+        return False
+    try:
+        data_dir().mkdir(parents=True, exist_ok=True)
+        return subprocess.run(["icacls", str(data_dir()), "/deny", "CodexSandboxUsers:(OI)(CI)(RX)"], stdin=subprocess.DEVNULL, capture_output=True, timeout=60).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def codex_files_check(codex):
+    """Codex itself opens a file of the folder the AI works in, in its sandbox: no AI, no sign-in, no usage. Returns what went wrong, or None."""
+    try:
+        with ai_folder("access-") as folder:
+            word = secrets.token_hex(8)
+            (pathlib.Path(folder) / "check.txt").write_text(word, encoding="utf-8")
+            p = subprocess.run([codex, "sandbox", "--", "cmd.exe", "/d", "/c", "type", "check.txt"], stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                               encoding="utf-8", errors="replace", timeout=180, cwd=folder, env=safe_env("codex"))
+            return None if word in p.stdout else failure_text(p.stderr or p.stdout)
+    except subprocess.TimeoutExpired:
+        return "Codex did not answer within three minutes."
+
+
+def allow_codex_files():
+    """Lets ChatGPT open files on Windows: Codex's one-time setup, for which Windows asks an administrator's permission, then a check."""
+    codex = shutil.which("codex")
+    if codex_files() is None:
+        raise Stop("Only Codex on Windows needs this. On this computer there is nothing to allow.")
+    say("Allowing ChatGPT to open files: answer Yes when Windows asks")
+    home, user = codex_home(), "\\".join(x for x in (os.environ.get("USERDOMAIN"), os.environ.get("USERNAME")) if x)
+    if any('"' in str(x) or "%" in str(x) for x in (codex, home, user)):
+        raise Stop("The name of a folder or of your account holds a character this setup cannot pass on. Run Codex's own setup from its app.")
+    home.mkdir(parents=True, exist_ok=True)
+    out = data_dir() / "file-access.log"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        out.unlink()
+    except OSError:
+        pass
+    inner = f'"{codex}" sandbox setup --elevated --user "{user}" --codex-home "{home}" > "{out}" 2>&1'
+    try:
+        p = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", SANDBOX_SETUP], stdin=subprocess.DEVNULL, capture_output=True,
+                           text=True, encoding="utf-8", errors="replace", timeout=900, env={**safe_env("codex"), "OQ_SETUP": f'/d /s /c "{inner}"'})
+    except subprocess.TimeoutExpired:
+        raise Stop("Windows got no answer within 15 minutes. Nothing was changed: try again, and answer Yes when Windows asks.")
+    if p.returncode == 1223:
+        raise Stop("The permission was refused in the window of Windows. Nothing was changed: ChatGPT still cannot open files.")
+    if p.returncode != 0:
+        try:
+            said = out.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            said = ""
+        raise Stop("Codex could not set up file access: " + failure_text(said or p.stderr) + " If your version of Codex is old, run codex update in a terminal, then try again. A computer managed by an organization may forbid it.")
+    problem = codex_files_check(codex)
+    if problem:
+        raise Stop("The setup ended, but ChatGPT still could not open a test file: " + problem)
+    if not protect_key():
+        raise Stop("ChatGPT can open files, but the client could not keep its own folder, with your platform key, out of its reach. Undo the access as the site's help explains, or accept this risk.")
+    INLINE_INPUT.discard("codex")  # its next tasks read their files again
+    say("ChatGPT can now open files on this computer.")
+
+
+FILE_ACCESS = ("Codex, the tool of ChatGPT, sets up a protected account in which its commands run. They can then read the files of your Windows account, "
+               "except folders such as .ssh and .aws and the client’s own folder, which holds your key, and change none during the client's tasks.")
+
+
+def cmd_file_access(a):
+    state = codex_files()
+    if a.action == "allow" and state is not None:
+        print(FILE_ACCESS + " Windows asks for an administrator's permission.")
+        allow_codex_files()
+        return 0
+    print({None: "Nothing to allow here: only Codex on Windows needs it.", "on": "ChatGPT can open files on this computer.",
+           "off": "ChatGPT cannot open files on this computer: Codex refuses every command. To allow it: py oq.py file-access allow"}[state])
+    return 0
 
 
 def check_run(cmd, label, tool=None):
@@ -9186,6 +9323,9 @@ def parser():
     dg = sub.add_parser("debug", help="record everything the client does, and send it to the platform for an audit of the run")
     dg.add_argument("action", nargs="?", choices=["status", "on", "off", "send"], default="status")
     dg.set_defaults(fn=cmd_debug)
+    fa = sub.add_parser("file-access", help="on Windows, let ChatGPT open files")
+    fa.add_argument("action", nargs="?", choices=["status", "allow"], default="status")
+    fa.set_defaults(fn=cmd_file_access)
     pj = sub.add_parser("projects", help="list your projects, and choose which ones are active")
     pj.add_argument("action", nargs="?", choices=["list", "pause", "resume"], default="list")
     pj.add_argument("ids", nargs="*", type=int, help="project numbers")
@@ -9661,8 +9801,9 @@ const setupBox=()=>{const n=(draft||S.limits).kinds.length,l=preset(S.limits);re
 const toolError=(n,x)=>{const j=(x.installed?S.jobs['login-'+n]:S.jobs['install-'+n])||{};return j.running||!j.error?'':`<div class=err role=alert>${e(j.error)}</div>`};
 // An older Claude Code runs the models before the newest ones: what it runs now, what the update brings, and the button.
 const claudeUpdate=()=>{const x=S.tools?.claude||{},o=x.outdated,j=S.jobs['update-claude']||{};if(!o)return'';const and=l=>l.map(e).join(' and ');return`<div class=row><div><b>${and(o.new)} need${o.new.length===1?'s':''} an update</b><small>Claude Code ${e(o.version)} on this computer runs ${and(o.now)}. Version ${e(o.needs)} or later brings ${and(o.new)}.${x.via_app?' It comes with Claude for Mac: update that app.':''}</small>${j.error&&!j.running?`<div class=err role=alert>${e(j.error)}</div>`:''}</div>${x.via_app?'':`<button class="btn primary" data-tool=update data-n=claude ${j.running?'disabled':''} title="Runs Claude Code’s own updater on this computer. Your sign-in, settings and model choices are kept, and work under way goes on; the next task uses the new models.">${j.running?'Updating…':'Update Claude Code'}</button>`}</div>`};
+const fileAccess=()=>{const x=S.tools?.codex||{},j=S.jobs['files-codex']||{};if(!x.installed||!x.files||x.files==='on'&&!S.jobs['files-codex'])return'';if(x.files==='on'&&!j.error&&!j.running)return'<div class=row><div role=status><b>ChatGPT can now open files</b><small>The client checked it with a test file.</small></div></div>';return`<div class=row><div><b>ChatGPT cannot open files yet</b><small>On Windows, this needs one setup. Until then, a task with a large document can fail. Codex, the tool of ChatGPT, creates a protected Windows account for its commands. They can then read the files of your account, except folders such as .ssh and .aws and the client’s own folder, which holds your key, and change none during the client’s tasks. To undo it, see the site’s help, “Install with ChatGPT”.</small>${j.error&&!j.running?`<div class=err role=alert>${e(j.error)}</div>`:''}</div><button class="btn primary" data-tool=files data-n=codex ${j.running?'disabled':''} title="Windows asks for an administrator’s permission, then the client checks that a test file opens. It uses no AI. Work under way goes on.">${j.running?'Answer Yes in Windows…':'Allow file access'}</button></div>`};
 const account=()=>{const t=n=>{const x=S.tools[n],j=S.jobs['install-'+n]?.running,g=S.jobs['login-'+n]?.running;return`<div class=row><div><b>${toolName(n)}</b><small>${x.installed?(!x.signed_in?'Installed, sign-in needed':signinTool(S.day?.holds?.[n]?.reason)?'Its service refused this login: sign in again':'Installed and signed in'):'Not installed'}${x.via_app?' · from Claude for Mac':''}</small>${toolError(n,x)}${signinHint(n)}</div>${!x.installed?`<button class=btn data-tool=install data-n=${n} ${j?'disabled':''}>${j?'Installing…':'Install'}</button>`:!x.signed_in?`<button class="btn primary" data-tool=login data-n=${n} ${g?'disabled':''}>${g?'Check your browser…':'Sign in'}</button>`:`<div class=row-acts>${bill(n)==='api'?'':`<button class=btn data-tool=login data-n=${n} ${g?'disabled':''} title="Renews ${toolName(n)}’s login before it expires, for instance before a long proof search, or changes the account. Work under way goes on.">${g?'Check your browser…':'Sign in again'}</button>`}<button class=btn data-use=${n} title="Use ${toolName(n)} for background work on this computer" ${S.provider===n?'disabled':''}>${S.provider===n?'In use':'Use '+toolName(n)}</button></div>`}</div>`};
- return`<h1>Accounts</h1><p class=sub>Manage sign-in, billing and updates for this computer.</p><section class=panel><h2>1. Choose your AI</h2>${S.checking_tools?'<div class=empty role=status>Checking sign-in…</div>':t('claude')+claudeUpdate()+t('codex')}</section><section class=panel><h2>2. Platform connection</h2>${S.connected?`<div class=row><div><b>Connected</b><small>${e(S.url)}</small></div><button class="btn danger" data-a=disconnect>Disconnect</button></div>`:`<label class=f>Platform address<input type=text id=url data-c=url value="${e(CF.url??(S.url||'https://projects.ludovicpatey.com'))}"></label><label class=f>Personal key<small>Create it on your profile page on the platform, then paste it here.</small><input type=password id=key data-c=key autocomplete=off placeholder="ouk_…" value="${e(CF.key||'')}"></label>${connectErr||S.error?`<div class=err id=cerr role=alert>${e(connectErr||S.error)}</div>`:''}<button class="btn primary" data-a=connect ${connecting?'disabled':''}>${connecting?'Connecting…':'Connect'}</button>`}</section><section class=panel><h2>3. Billing</h2><p class=hint>Choose how each provider charges for work on this computer.</p>${claudeBilling()}${(()=>{const v=bill('codex');return`<fieldset class=billing><legend>ChatGPT</legend><label class=check><input type=radio name=billing-codex data-billing="codex:subscription" ${v==='subscription'?'checked':''}> <span><b>My subscription only</b> (recommended). ChatGPT API keys on this computer are ignored.</span></label><label class=check><input type=radio name=billing-codex data-billing="codex:api" ${v==='api'?'checked':''}> <span><b>Allow a paid API key.</b> The provider charges each use of ChatGPT.</span></label></fieldset>`})()}<div class=note>If you turned on <b>usage credits</b> in your Claude settings, background work can spend them after your plan limit. Keep them off, or set a monthly cap.</div></section>${updatesPanel()}${debugPanel()}`};
+ return`<h1>Accounts</h1><p class=sub>Manage sign-in, billing and updates for this computer.</p><section class=panel><h2>1. Choose your AI</h2>${S.checking_tools?'<div class=empty role=status>Checking sign-in…</div>':t('claude')+claudeUpdate()+t('codex')+fileAccess()}</section><section class=panel><h2>2. Platform connection</h2>${S.connected?`<div class=row><div><b>Connected</b><small>${e(S.url)}</small></div><button class="btn danger" data-a=disconnect>Disconnect</button></div>`:`<label class=f>Platform address<input type=text id=url data-c=url value="${e(CF.url??(S.url||'https://projects.ludovicpatey.com'))}"></label><label class=f>Personal key<small>Create it on your profile page on the platform, then paste it here.</small><input type=password id=key data-c=key autocomplete=off placeholder="ouk_…" value="${e(CF.key||'')}"></label>${connectErr||S.error?`<div class=err id=cerr role=alert>${e(connectErr||S.error)}</div>`:''}<button class="btn primary" data-a=connect ${connecting?'disabled':''}>${connecting?'Connecting…':'Connect'}</button>`}</section><section class=panel><h2>3. Billing</h2><p class=hint>Choose how each provider charges for work on this computer.</p>${claudeBilling()}${(()=>{const v=bill('codex');return`<fieldset class=billing><legend>ChatGPT</legend><label class=check><input type=radio name=billing-codex data-billing="codex:subscription" ${v==='subscription'?'checked':''}> <span><b>My subscription only</b> (recommended). ChatGPT API keys on this computer are ignored.</span></label><label class=check><input type=radio name=billing-codex data-billing="codex:api" ${v==='api'?'checked':''}> <span><b>Allow a paid API key.</b> The provider charges each use of ChatGPT.</span></label></fieldset>`})()}<div class=note>If you turned on <b>usage credits</b> in your Claude settings, background work can spend them after your plan limit. Keep them off, or set a monthly cap.</div></section>${updatesPanel()}${debugPanel()}`};
 // Updates: the version, its check, and whether the engine updates itself. The installer of the app is never run by itself.
 const DEBUG_TEXT='Each AI process this computer runs (its prompt, its whole output, its exit code and time), each call to the platform, the log and each task\'s outcome are sent to the platform, with keys, tokens, e-mail addresses and account ids removed. The owners of a project read those of its tasks through an audit key, for 30 days; private conversations stay hidden. It uses disk space and bandwidth: turn it off once the problem is understood.';
 const bytes=b=>b<1e6?Math.max(1,Math.ceil(b/1e3))+' KB':(b/1e6).toFixed(1)+' MB';
@@ -9741,7 +9882,7 @@ const runForm=()=>{const l=S.limits;if(!R||!S.projects.some(p=>p.id===R.project_
  const o=O[R.project_id]||{questions:[],requests:[]};const time=R.minutes?fmtMin(R.minutes):'no time limit';const ch=runChoices(o);
  const pb=proverProblem(S.danus);return`<section class="panel run-form">${beforeRun()}${proverPanel(S.danus,pb)}${S.projects.length>1?`<label class="f run-project">Project<select data-r=project_id>${S.projects.map(p=>`<option value=${p.id} ${p.id===R.project_id?'selected':''} ${p.paused?'disabled':''}>${e(p.title)}${p.paused?' (paused)':''}</option>`).join('')}</select></label>`:''}${questionTree(o)}
 <h3>How long, and with how many agents</h3><div class="presets run-presets" role=radiogroup aria-label="Settings of the run">${ch.map(([id,label,desc])=>`<label class="preset ${R.preset===id?'on':''}"><input type=radio name=rpreset data-rp=${id} ${R.preset===id?'checked':''}><b>${label}</b><small>${e(desc)}</small></label>`).join('')}</div>
-<details class=adv data-keep=danus-instructions ${OPEN.has('danus-instructions')?'open':''}><summary>Instructions for the agents (optional)<span id=rpw>${(R.prompt||'').trim()?' · written':''}</span></summary><label class=f><small>Given to every agent of this search with its goal, for example a case to try first or a method to avoid. If a search is already under way on the goal, they go to its lead.</small><textarea data-r=prompt rows=4 maxlength=4000 aria-label="Instructions for the agents" placeholder="For example: focus on the case k = 3">${e(R.prompt)}</textarea></label></details>
+<details class=adv data-keep=danus-instructions ${OPEN.has('danus-instructions')?'open':''}><summary>Instructions for the agents (optional)<span id=rpw>${(R.prompt||'').trim()?' · written':''}</span></summary><label class=f><small>Given to every agent of this search with its goal, for example a case to try first or a method to avoid. If a search is already under way on the goal, they go to its lead. The agents cannot open a file or a link you name here: upload the document on the project\u2019s Files page of the site first. Its results become facts, which every agent can use.</small><textarea data-r=prompt rows=4 maxlength=4000 aria-label="Instructions for the agents" placeholder="For example: focus on the case k = 3">${e(R.prompt)}</textarea></label></details>
 <details class=adv data-keep=danus-advanced ${OPEN.has('danus-advanced')?'open':''}><summary>Advanced: models, agents, time and limits${R.preset==='custom'?' (custom)':''}${proofDiffs()?`<span> · ${proofDiffs()} changed from the defaults</span>`:''}</summary>${proofModels()}<div class=grid><div><label class=f><span>Parallel agents: <span id=rw>${R.workers}</span></span><small>More agents use your subscription faster.</small><input type=range min=1 max=7 data-r=workers value="${R.workers}"></label><label class=f>Running time (minutes)<small>Time spent waiting does not count.${S.danus.engine==='claude'?' Required with Claude.':' 0 means no time limit.'}</small><input type=number required min=${S.danus.engine==='claude'?1:0} max=43200 step=1 data-r=minutes value="${R.minutes}"></label><label class=check title="A round stopped in the middle is lost: nothing of it is kept for a later run."><input type=checkbox data-r=finish_round ${R.finish_round?'checked':''}> <span><b>Let each agent finish its round</b> when the time is up, at most 60 more minutes. Otherwise all stop at once.</span></label></div><div>${S.danus.engine==='claude'?`<div class=note>Claude does not report its usage percentage. The run stops at this time, or when Claude reports a limit. Your daily caps of the Limits page do not apply to it.</div>`:`<label class=f><span>Session usage reaches <span id=rs>${R.stop_session}</span>%</span><small>Your general limit is ${l.max_session_percent}%.</small><input type=range min=1 max=${l.max_session_percent} step=1 data-r=stop_session value="${R.stop_session}"></label><label class=f><span>Weekly usage reaches <span id=rk>${R.stop_weekly}</span>%</span><small>Your general limit is ${l.max_weekly_percent}%.</small><input type=range min=1 max=${l.max_weekly_percent} step=1 data-r=stop_weekly value="${R.stop_weekly}"></label>`}<h3>When a usage limit is reached</h3><label class=check><input type=radio name=onlimit data-r=on_limit value=stop ${R.on_limit==='stop'?'checked':''}> <span><b>End the run</b></span></label><label class=check><input type=radio name=onlimit data-r=on_limit value=resume ${R.on_limit==='resume'?'checked':''}> <span><b>Wait, and continue after the reset</b></span></label></div></div>${leadChoice()}</details>
 <div id=adv>${adviceBox()}</div><div class=note id=runsum aria-live=polite>${runSummary(time)}</div><button class="btn primary run-btn" data-a=danusrun ${pb?'disabled title="Choose an AI that is installed and signed in first"':R.goal?'title="Starts this search now, beside those already running"':'disabled title="Choose the question to work on first"'}>▶ Start proving</button>${R.goal?'':'<small class=run-missing>Choose a question above to start.</small>'}</section>`};
 // What to choose for a goal: a question is deepened by few agents for longer. Each agent first spends a round reading the project

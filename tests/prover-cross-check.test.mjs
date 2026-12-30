@@ -134,3 +134,11 @@ after_round(); print(json.dumps([said, asked]))`, gpt);
   assert.equal(w[1].length, 2, 'only once a second reading confirmed it');
   assert.match((await fact(facts.d)).status, /disputed/);
 });
+
+// Fact 12225 was disputed, with six facts that rest on it, because a textbook result was used without a citation (30 December 2026).
+test('the second reading does not refuse a proof for an uncited well-known result alone; the first check of a new proof still does', () => {
+  const source = fs.readFileSync(path.resolve('client/oq.py'), 'utf8');
+  const second = source.split('PROVER_OBJECTION = )[1].split(')[0]; const first = source.split('PROVER_VERIFIER = )[1].split(')[0];
+  assert.match(second, /do not refuse the proof for that alone/); assert.match(second, /false, doubtful, misused/);
+  assert.match(first, /nor standard undergraduate mathematics is a gap/);
+});

@@ -2,6 +2,13 @@
 // improvements, `fixed` lists bugs, each in one sentence a member understands. A version is released only with its entry here
 // (tests/client-changelog.test.mjs compares the first one with VERSION in client/oq.py).
 export const CLIENT_VERSIONS = [
+  { version: '1.27.12', date: '2026-12-30', title: 'ChatGPT can open files on Windows', new: [
+    'On Windows, ChatGPT could not open files, so a task with a large document could fail. **Allow file access**, on the Accounts page, or **py oq.py file-access allow** in a terminal, sets it up once: Windows asks for an administrator\u2019s permission, then the client checks that a file opens, without using any AI.',
+  ], fixed: [
+    'The form of a new proof search now says how to give the agents a document: they cannot open a file or a link named in the instructions, so upload it on the project\u2019s **Files** page first.',
+    'When a computer checks a proof of another one again, it no longer refuses it only because a well-known result is used without a citation. It names the missing citation instead. A result that is false, doubtful or misused is still refused.',
+    'A round that ends while the site is being updated is now recorded: the client tries for almost two minutes instead of four seconds. Before, its work was kept, but the round still showed as running for hours.',
+  ] },
   { version: '1.27.11', date: '2026-12-30', title: 'The client knows at once when a new version is out', new: [
     'The site names its client version in each reply, so a client hears of a new version at its next exchange with the site, within a few minutes at most, instead of half an hour. It updates as soon as the rounds and tasks in progress have ended. The AI never sees this, and it uses none of your usage.',
     'A new proof search looks for an update first, so that its first round is not made with an old version.',

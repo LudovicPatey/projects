@@ -24,6 +24,9 @@ db.commit()`],{cwd:app.dir});
   // Count SQL on the disposable server only.
   const path=app.dir+'/src/Db.php';
   fs.writeFileSync(path,fs.readFileSync(path,'utf8').replace('        // Nothing is lost:',"        static $queries = 0; header('X-Queries: '.(++$queries));\n        // Nothing is lost:"));
+  // PHP looks for a changed file every 2 seconds only (opcache.revalidate_freq): wait until every worker of the server counts.
+  for(let seen=0,i=0;seen<8&&i<100;i++){const r=await fetch(app.base+'/api/projects?client=1',{headers:{Cookie:a.cookie}});await r.arrayBuffer();
+    if(r.headers.get('X-Queries'))seen++;else{seen=0;await new Promise(d=>setTimeout(d,100));}}
   async function get(url,who=a){
     const res=await fetch(app.base+url,{headers:{Cookie:who.cookie}});
     assert.equal(res.status,200);const n=Number(res.headers.get('X-Queries'));assert.ok(n>0);

@@ -113,6 +113,25 @@ time.sleep(0.3); run.flag.write_text("stop"); t.join(5); print(json.dumps(t.is_a
   assert.equal(stop, false, 'stopped within seconds, not five minutes');
 });
 
+// On 30 December 2026 the platform answered 500 for 20 seconds, during an update: three tries in 4 seconds, and the round stayed "running".
+test('the end of a round outlasts an update of the platform, while a round cut short is told quickly', async () => {
+  const got = await python(`slept = []
+oq.time = types.SimpleNamespace(**{**vars(time), "sleep": slept.append})
+class Down:
+    def __init__(self, status): self.status, self.n = status, 0
+    def post(self, path, body=None):
+        self.n += 1
+        if sum(slept) < 40: raise oq.ApiError(self.status, "down")
+        return {"ok": True}
+ended = oq.finish_round(Down(500), 9, {}); long = list(slept); slept.clear()
+cut = oq.close_round(Down(500), 9, {}); short = list(slept); slept.clear()
+refused = Down(409)
+try: oq.finish_round(refused, 9, {})
+except oq.ApiError as e: refused = [e.status, refused.n]
+print(json.dumps([ended, sum(long) >= 40, cut, sum(short) <= 5, refused]))`);
+  assert.deepEqual(got, [{ ok: true }, true, null, true, [409, 1]]);
+});
+
 // A lead's plan, up to 45 minutes of work, was sent once: a moment without network lost it, and the round was recorded as failed.
 test('a lead\'s plan is sent again when the network fails at that moment', async () => {
   const got = await python(`tries = []
