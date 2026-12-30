@@ -239,6 +239,12 @@ final class Sweeps
         return self::tried($pid, 'proof_review', null);
     }
 
+    /** The facts a proof search is checking at this moment (ProverController::nextCheck), as keys. @return array<int, mixed> */
+    public static function beingChecked(int $pid): array
+    {
+        return array_flip(array_column(Db::all('SELECT k.fact_id FROM prover_checks k JOIN prover_campaigns c ON c.id = k.campaign_id WHERE c.project_id = ? AND k.created_at > ?', [$pid, gmdate('Y-m-d H:i:s', time() - 2700)]), 'fact_id'));
+    }
+
     /**
      * Proved facts that still wait for an independent AI review, in the order of Verification::rank, the same as people's: what an
      * answer to a question rests on first. A proof nobody checked yet, and one only an AI of its author's company found correct,
@@ -255,8 +261,7 @@ final class Sweeps
         $author = array_column($graph['facts'], 'ai_model', 'id');
         $around = null;
         $out = [];
-        // Those a proof search is checking at this moment (ProverController::nextCheck).
-        $checking = array_flip(array_column(Db::all('SELECT k.fact_id FROM prover_checks k JOIN prover_campaigns c ON c.id = k.campaign_id WHERE c.project_id = ? AND k.created_at > ?', [$pid, gmdate('Y-m-d H:i:s', time() - 2700)]), 'fact_id'));
+        $checking = self::beingChecked($pid);
         foreach ($rank as $id => $x) {
             if (!in_array($x['level'], ['none', 'same_ai'], true) || isset($checking[$id])) continue;
             // A model that wrote the proof was refused, not left it out: it does not count as one of the readers.

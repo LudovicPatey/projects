@@ -43,7 +43,7 @@ final class Health
 
         // Proofs that wait for an independent review: a review sweep takes them, or they are left to people or to another company's AI.
         $rank = Verification::rank($pid, $graph);
-        $due = array_flip(Sweeps::reviewCandidates($pid, $graph, $rank));
+        $due = array_flip(Sweeps::reviewCandidates($pid, $graph, $rank)) + Sweeps::beingChecked($pid); // the second: an AI reads them now
         $readers = Sweeps::reviewReaders($pid);
         $around = Verification::companiesAround($pid);
         $left = []; $company = [];

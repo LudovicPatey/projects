@@ -179,3 +179,13 @@ print(json.dumps([one.get("accepted"), one.get("fact_id"), two.get("fact_id"), s
   assert.equal(await n(), 2, 'each once');
   assert.equal((await fact(facts.d)).reviews.filter((r) => r.ai_model === 'gpt-6.1-sol').length, 1);
 });
+
+test('a proof a search is checking at this moment is not reported as stuck', async () => {
+  sql('DELETE FROM prover_checks');
+  const f = await prove(gpt, 'codex', 'gpt-6.3-astra', 'being read', 'gpt-6.2-sol');
+  const stuck = async () => (await app.call(owner, 'GET', `/api/projects/${pid}/health`)).data.stuck.filter((x) => x.kind === 'proof_review' && x.fact_id === f).length;
+  let check;
+  do { check = (await next(claude, ['claude-opus-5-6'])).data.check; } while (check && check.fact_id !== f);
+  assert.equal(check?.fact_id, f);
+  assert.equal(await stuck(), 0);
+});

@@ -1,7 +1,7 @@
 {
  "min_version": "1.0.0",
  "client_version": "1.27.15",
- "fingerprint": "21e1e9d96e92d6cd128e2cab750aabc604c9f8fb8e41ca155d64dbe9e2594de6",
+ "fingerprint": "31d1b80ee2a27fbb49c88b13f6d26f611c762b42425c5002160aca0fcd56199a",
  "routes": [
   "GET /api/ai/procedures AiTaskController::procedures",
   "GET /api/audit/traces AuditController::traces",
@@ -850,6 +850,7 @@
   "Sweeps::SOURCE_BATCH": "d18303e2be5a8ec0e24f7cee02e1164a740220f044d9fa9ea9f5faf12e5bbd14",
   "Sweeps::SYMBOLS_BATCH": "facec7371d997959534afa97a8ec7cdf317bbd2fa03c2c03dda66d3e4db86f30",
   "Sweeps::TYPES_BATCH": "a1ed96d128de60fd4ebebfb82c0c74a58e5a382af6fc3fbb78bb38b7dbab0d38",
+  "Sweeps::beingChecked": "096376ff10fa3b35baf8896bec0b525234b7e61c07b4d0694ee2a4421eaec4cf",
   "Sweeps::checkCandidates": "d573292f0aa4c533a39cf06f2da0671af21e98d914edfe997d97b162a9a785cb",
   "Sweeps::due": "50ef27eef83cf9a878a2be1c5fd6ae0ecc24f9eea2edcba84905a63ef26ca3b3",
   "Sweeps::modelFor": "16db50f4ac85b03cc67a61c91372be6a6e3783832f7bac43e678c4acedd625fd",
@@ -862,7 +863,7 @@
   "Sweeps::readMany": "eab85d0b3374b5866da97d22d6c1f94b1d852d02acd3b25dec226422ead6f7cb",
   "Sweeps::rested": "084fbe29c1b6352592d57a85e5c08709d80e8a73d1a12ca6ca179cd4f4ef6656",
   "Sweeps::reviewBatch": "b4d398ea48f585734ebb03cb090f97f304ad1018b942055fe85c505149899ebc",
-  "Sweeps::reviewCandidates": "cfbc3e8d861d6c329f26ef7e2632a0b26cf46ed0f5286025878cd59ffd6adc18",
+  "Sweeps::reviewCandidates": "6ef533b73e7c923c7ea32b4507002fe9f8b6507fc28ce318894db053e458664c",
   "Sweeps::reviewModel": "914ac192c9beb2bf7a5860923a58d8014add2bdb24487b311a458670029b3fef",
   "Sweeps::reviewReaders": "f4fedf7cbfa15e89bd5c6c23807a7b0ce61df1ad3cf83e350b2dceca2d68547a",
   "Sweeps::rewriteCandidates": "967f832ccbf0682104071b62fbb8ad46ab4aad4206e3a59cd0b9a448ca4e5a44",
@@ -3936,6 +3937,17 @@
     "ProverController::addCited",
     "ProverController::addFact",
     "+ProverController::alreadyRecorded"
+   ]
+  },
+  {
+   "date": "2026-12-30",
+   "decision": "compatible",
+   "client_version": "1.27.15",
+   "min_version": "1.0.0",
+   "note": "Only the health report changes: proofs being checked are not called stuck.",
+   "changed": [
+    "Sweeps::reviewCandidates",
+    "+Sweeps::beingChecked"
    ]
   }
  ]
