@@ -2,6 +2,12 @@
 // improvements, `fixed` lists bugs, each in one sentence a member understands. A version is released only with its entry here
 // (tests/client-changelog.test.mjs compares the first one with VERSION in client/oq.py).
 export const CLIENT_VERSIONS = [
+  { version: '1.27.8', date: '2026-12-30', title: 'Long proof searches plan from their latest notes', new: [
+    'An agent of a proof search can read a note whole, by its number. Before, it saw only the first 4,000 characters, so a proof kept in a note had to be partly rebuilt.',
+  ], fixed: [
+    'In a search with more than 2,000 notes, each round began with the oldest 2,000 only: the main agent planned from old notes, and the agents saw the newest ones a few minutes later. Every round now begins with all of them.',
+    'On Windows with ChatGPT, the plans of a long search could all fail with “The JSON was too large to include in the prompt”. The main agent now receives shortened notes when they are long, and opens the ones it needs.',
+  ] },
   { version: '1.27.7', date: '2026-12-30', title: 'The main agent reads proofs, and you choose how it plans', new: [
     'The main agent of a proof search can now open any fact in full, with its proof, and search the facts and the notes before it writes its plan. Before, it saw statements only, so it could not follow an instruction such as “compare the proofs of these two facts”. It still only reads: it creates no fact.',
     'On **Prove new facts**, under **Advanced**, **How the main agent plans** lets you keep a **periodic** main agent, the default, or choose a **continuous** one, with what each is good for. A continuous main agent was possible from the command line only.',

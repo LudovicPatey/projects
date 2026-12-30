@@ -107,7 +107,9 @@ and fact graph and redesigns the main agent. Its first improvements are adapted 
    usable ones, and `facts.jsonl`, every fact of the project with its statement, which it searches before writing that the project
    has no result of some kind. Until 15 December 2026 it saw only the 400 newest usable facts, and on a project of 5,111 facts a
    lead missed fact 2768, which answered half of its plan. These files hold no proofs: from client 1.27.7 the lead also has the tools
-   `fact_read`, `fact_search` and `note_search` (role `planner`), and only those. If they do not load, it plans from the files.
+   `fact_read`, `fact_search` and `note_search` (role `planner`), and only those. If they do not load, it plans from the files. Its `lead.json` is kept under 500,000
+   characters (`lead_file`, from client 1.27.8), so that it fits in a prompt where the AI cannot read its folder: the evidence of old
+   notes is shortened first, members' instructions never, and `note_search` with a note's number reads that note whole.
 5. Every round starts with the 30 facts closest to the problem (`closest_text`): first those the goal or a waiting instruction
    names by number, then those the current plan (summary, guidance, lanes) names, in its order and for at most a third of the
    places (from client 1.26.33), then in turn those closest to the question, goal and waiting instructions, and those closest to

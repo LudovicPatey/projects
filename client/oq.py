@@ -58,7 +58,7 @@ import webbrowser
 import zipfile
 import zlib
 
-VERSION = "1.27.7"
+VERSION = "1.27.8"
 # The oldest desktop app this engine runs in. Raise it, with the app's version, only when the app itself must change (main.js,
 # engine.js, or a module the packaged build lacks): its users then get the full installer instead of an engine update.
 MIN_SHELL_VERSION = "1.26.0"
@@ -5275,8 +5275,8 @@ PROVER_TOOLS = [
      "inputSchema": {"type": "object", "properties": {"query": {"type": "string"}, "limit": {"type": "integer"}}, "required": ["query"]}},
     {"name": "fact_read", "description": "A fact in full: statement, proof, the facts it depends on, the facts built on it (used_by), its status and whether you may build on it (usable). A long proof comes in parts: proof_parts says how many, and part reads the next.",
      "inputSchema": {"type": "object", "properties": {"id": {"type": "integer"}, "part": {"type": "integer"}}, "required": ["id"]}},
-    {"name": "note_search", "description": "Search the notes the workers shared: findings, plans, dead ends, rejected proofs (at most 20; a long evidence is cut).",
-     "inputSchema": {"type": "object", "properties": {"query": {"type": "string"}, "kinds": {"type": "array", "items": {"type": "string"}}, "limit": {"type": "integer"}}, "required": ["query"]}},
+    {"name": "note_search", "description": "Search the notes the workers shared: findings, plans, dead ends, rejected proofs (at most 20; a long evidence is cut). A note's number alone as the query reads that note whole; past 40,000 characters, ask for part 2, 3...",
+     "inputSchema": {"type": "object", "properties": {"query": {"type": "string"}, "kinds": {"type": "array", "items": {"type": "string"}}, "part": {"type": "integer", "minimum": 1}, "limit": {"type": "integer"}}, "required": ["query"]}},
     {"name": "note_add", "description": "Share a note: kind is conclusion, example, counterexample, proof_attempt, plan, dead_end, direction or obstacle. Verifiable kinds need their evidence.",
      "inputSchema": {"type": "object", "properties": {"kind": {"type": "string"}, "claim": {"type": "string"}, "evidence": {"type": "string"}}, "required": ["kind", "claim"]}},
     {"name": "fact_submit", "description": "Submit a self-contained result with its complete proof. A fresh verifier judges it; if it is correct, it becomes a fact of the project and its id is returned, otherwise you get repair hints. depends_on lists the ids of the usable facts the proof cites: every fact a step relies on, but not one named only as a remark. repairs lists the refused facts (disputed, or resting on a disputed fact) whose place this result takes: they stay as they are, linked to it.",
@@ -5542,11 +5542,17 @@ class ProverToolbox:
                         ProverToolbox._shared = {k: v for k, v in ProverToolbox._shared.items() if time.time() - v["at"] < 3600}
                         ProverToolbox._shared[key] = entry
         self.facts, self.notation = entry["facts"], entry["notation"]
-        new = self.api.get(f"/api/prover/campaigns/{self.campaign['id']}/notes?since={self.last_note}").get("notes") or []
-        have = {n["id"] for n in self.notes}
-        self.notes += [n for n in new if n["id"] not in have]  # the notes added here are already in the list
-        if new:
-            self.last_note = max(self.last_note, new[-1]["id"])
+        # The platform gives the notes 2,000 at a time, oldest first: read once, a search with 3,268 of them began every round without its
+        # 1,268 newest, and its lead planned from old ones (30 December 2026).
+        while True:
+            new = self.api.get(f"/api/prover/campaigns/{self.campaign['id']}/notes?since={self.last_note}").get("notes") or []
+            have = {n["id"] for n in self.notes}
+            self.notes += [n for n in new if n["id"] not in have]  # the notes added here are already in the list
+            if new:
+                self.last_note = max(self.last_note, new[-1]["id"])
+            if len(new) < 1000 or all(n["id"] in have for n in new):  # the last page, or nothing new in it
+                break
+        self.notes.sort(key=lambda n: n["id"])
         self.loaded = time.time()
 
     def saw(self, how, ids):
@@ -5733,8 +5739,18 @@ class ProverToolbox:
                 **({"used_by_more": len(used_by) - 20} if len(used_by) > 20 else {}), "glossary": f.get("glossary"),
                 "references": f.get("external_refs"), "basis": f.get("basis")}
 
-    def tool_note_search(self, query, kinds=None, limit=10):
+    def tool_note_search(self, query, kinds=None, limit=10, part=1):
         self.refresh()
+        # A worker that turned old notes into facts had to rebuild the ends of three proofs: only their first 4,000 characters could
+        # be read (30 December 2026, round 1072).
+        asked = re.fullmatch(r"\s*(?:note\s*)?#?(\d+)\s*", str(query or ""), re.I)
+        one = asked and next((n for n in self.notes if n.get("id") == int(asked.group(1))), None)
+        if one:
+            text, k = str(one.get("evidence") or ""), max(1, int(part or 1))
+            parts = max(1, math.ceil(len(text) / self.PROOF_PART))
+            k = min(k, parts)
+            return {"results": [{"id": one["id"], "kind": one.get("kind"), "claim": one.get("claim"), "evidence": text[(k - 1) * self.PROOF_PART:k * self.PROOF_PART],
+                                 "fact_id": one.get("fact_id"), "model": one.get("ai_model"), **({"part": k, "parts": parts} if parts > 1 else {})}]}
         rows = [n for n in self.notes if not kinds or n["kind"] in kinds]
         found = ranked(rows, query, lambda n: f"{n['kind']} {n['claim']} {n.get('evidence') or ''}", max(1, min(int(limit or 10), 20)))
         cut = lambda t: t if len(t or "") <= self.EVIDENCE_MAX else t[:self.EVIDENCE_MAX] + " [cut]"
@@ -6109,6 +6125,33 @@ def without_routes(checkpoint):
     return {k: v for k, v in checkpoint.items() if k != "routes"} if checkpoint else checkpoint
 
 
+LEAD_FILE_MAX = 500_000  # characters: about 170,000 tokens of mathematics, under the 258,000 that GPT-6.3 Astra takes in all
+
+
+def lead_file(data):
+    """The data of a periodic lead, short enough to be put in its prompt. On 30 December 2026 five plans of a search on Windows, where
+    ChatGPT cannot read its folder, failed with "The JSON was too large to include in the prompt": its workers' proofs could not become
+    facts and were all kept in notes, up to 60,000 characters each. What is cut stays on the platform, where note_search and fact_read
+    find it. The evidence of old notes goes first, then what matters more; the members' instructions stay whole."""
+    size = lambda d: len(json.dumps(d, ensure_ascii=False, indent=1))
+    if size(data) <= LEAD_FILE_MAX:
+        return data
+    notes = data.get("notes") or []
+    shorter = lambda old, new, keep=60: [{**n, "evidence": clip_texts(n.get("evidence"), new if i >= len(notes) - keep else old)} for i, n in enumerate(notes)]
+    said = {"note_from_the_client": "Texts ending with [cut] are shortened, and the oldest notes may be missing, so that this file can be read whole. "
+                                    "note_search with a note's number reads that note whole, and fact_read a fact in full."}
+    steps = [lambda d: {**d, "notes": shorter(4000, 60000)}, lambda d: {**d, "notes": shorter(800, 4000)}, lambda d: {**d, "notes": shorter(200, 1500)},
+             lambda d: {**d, "newest_usable_facts": (d.get("newest_usable_facts") or [])[-60:], "rounds": clip_texts(d.get("rounds"), 600)},
+             lambda d: {**d, "notes": clip_texts(d["notes"], 600)[-120:]},
+             *(lambda d, n=n: {k: v if k in ("problem", "member_instructions") else clip_texts(v, n) for k, v in d.items()} for n in (20000, 4000, 1000, 300))]
+    data = {**said, **data}
+    for step in steps:
+        data = step(data)
+        if size(data) <= LEAD_FILE_MAX:
+            break
+    return data
+
+
 ROUTES_TO_REVIEW = 12  # at a time: a board of 80 routes in full would not fit in one tool answer
 
 
@@ -6280,13 +6323,11 @@ def prover_round(api, campaign, round_, opts):
             lead_answer = opts.round_seconds * 1.5
             stats = api.get(f"/api/prover/campaigns/{campaign['id']}").get("recent_rounds") or []
             plan, review = lead_board(campaign.get("guidance"), box.facts, opts)
-            (workdir / "lead.json").write_text(json.dumps({"problem": prover_problem(campaign, box, None), "previous": plan, "routes_to_review": review, "workers": workers_brief(opts),
-                                                           "checkpoint": without_routes(campaign.get("checkpoint")), "audit_due": campaign.get("audit_due", False), "notes": box.notes[-300:],
-                                                           "member_instructions": box.waiting_instructions(),
-                                                           "closest_facts": [box.brief(f) for f in closest], "newest_usable_facts": usable,
-                                                           "rounds": stats[:60], "team_strategies": campaign.get("team_strategies") or [],
-                                                           "related_strategies": campaign.get("related_strategies") or []},
-                                                          ensure_ascii=False, indent=1), encoding="utf-8")
+            data = lead_file({"problem": prover_problem(campaign, box, None), "previous": plan, "routes_to_review": review, "workers": workers_brief(opts),
+                              "checkpoint": without_routes(campaign.get("checkpoint")), "audit_due": campaign.get("audit_due", False), "notes": box.notes[-300:],
+                              "member_instructions": box.waiting_instructions(), "closest_facts": [box.brief(f) for f in closest], "newest_usable_facts": usable,
+                              "rounds": stats[:60], "team_strategies": campaign.get("team_strategies") or [], "related_strategies": campaign.get("related_strategies") or []})
+            (workdir / "lead.json").write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
             prompt = f"{SAFETY}\n\n" + PROVER_LEAD.format(minutes=max(1, round(lead_answer / 60)), lanes=max(1, opts.workers * 2), rules=PROVER_RULES, strategy=PROVER_STRATEGY) + stalled + "\n\nRead lead.json in the current folder to begin."
             gate = ProverGateway(box)
             try:
