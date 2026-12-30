@@ -117,7 +117,10 @@ and fact graph and redesigns the main agent. Its first improvements are adapted 
    in `lead` (`instructions: [{id, response}]`), which posts its answer in the conversation; until then the workers see it in
    PROBLEM.md and `guidance_read`. A run started on a question whose search is already under way joins that search, which keeps
    its goal: from client 1.26.31 the run's **Instructions** are sent to its lead as such an instruction, once. Before, they were
-   dropped.
+   dropped. From client 1.27.6, `oq.py prove instruct --campaign ID --text "..."` (or `--file FILE`, `-` for the standard input) sends
+   one to any search, also one started from the command line, which has no conversation (`POST /api/prover/campaigns/{id}/instructions`),
+   and `oq.py prove instructions --campaign ID` lists what the lead was told and what it answered. At most 20 wait at a time, since
+   every round starts with all of them.
 7. What a search took into account: the client reports, at most once a minute and at the end of each round, the facts each round
    was given at its start, was shown by `fact_search`, read with `fact_read`, cited in `fact_submit` or named in the lead's
    guidance (`POST /api/prover/rounds/{id}/consulted`). The run's card on **Prove new facts** has a **Facts** section with two tabs.

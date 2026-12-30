@@ -58,7 +58,7 @@ import webbrowser
 import zipfile
 import zlib
 
-VERSION = "1.27.5"
+VERSION = "1.27.6"
 # The oldest desktop app this engine runs in. Raise it, with the app's version, only when the app itself must change (main.js,
 # engine.js, or a module the packaged build lacks): its users then get the full installer instead of an engine update.
 MIN_SHELL_VERSION = "1.26.0"
@@ -1069,6 +1069,8 @@ def keep_defaults():
 
 
 CODEX_MODELS = {"at": 0, "rows": [], "busy": False}
+CODEX_LOADING = threading.Condition()  # guards "busy": one load at a time, which those that need the list wait for
+CODEX_RETRY = 60  # seconds before a list that could not be read is asked for again
 
 
 def read_codex_models(timeout=10):
@@ -1109,19 +1111,38 @@ def read_codex_models(timeout=10):
 
 
 def codex_models(wait=False):
+    """The models of the ChatGPT account, read at most once an hour. With wait, a first list still being read is waited for, also when
+    something else asked for it: a search started just after a page was opened got no list, and checked its proofs with a model
+    called "sol", which ChatGPT refuses (30 December 2026). A list that could not be read is asked for again a minute later."""
     def refresh():
+        rows = []
         try:
             rows = read_codex_models()
-            CODEX_MODELS.update(rows=rows or CODEX_MODELS["rows"], at=time.time())
         finally:
-            CODEX_MODELS["busy"] = False
-    if time.time() - CODEX_MODELS["at"] > 3600 and not CODEX_MODELS["busy"]:
-        CODEX_MODELS["busy"] = True
-        if wait:
-            refresh()
-        else:
-            threading.Thread(target=refresh, daemon=True).start()
+            with CODEX_LOADING:
+                known = rows or CODEX_MODELS["rows"]
+                CODEX_MODELS.update(rows=known, at=time.time() - (0 if rows else 3600 - CODEX_RETRY), busy=False)
+                CODEX_LOADING.notify_all()
+    with CODEX_LOADING:
+        mine = time.time() - CODEX_MODELS["at"] > 3600 and not CODEX_MODELS["busy"]
+        if mine:
+            CODEX_MODELS["busy"] = True
+        elif wait and not CODEX_MODELS["rows"]:
+            CODEX_LOADING.wait_for(lambda: not CODEX_MODELS["busy"], 15)  # reading it takes at most 10 seconds
+    if mine and wait:
+        refresh()
+    elif mine:
+        threading.Thread(target=refresh, daemon=True).start()
     return CODEX_MODELS["rows"]
+
+
+def exact_model(provider, model):
+    """The model to give the AI tool. ChatGPT knows no family: "sol" becomes its newest version, or else what Codex would use, and None,
+    which leaves the choice to Codex, when neither is known. No path may send a bare family (30 December 2026)."""
+    if provider != "codex" or not is_codex_family(model):
+        return model
+    found = codex_newest(model, True) or codex_fallback(True)
+    return None if is_codex_family(found) else found
 
 
 # The strength of each model in research mathematics, and what a problem costs with it. A proof search picks its models from this map
@@ -1407,7 +1428,7 @@ def require_prover_api(api):
 def verifier_model_for(verifier):
     """The model of `verifier` that checks a search's proofs: the one chosen for proof reviews, or the verifier's default, also when the
     same AI checks its own agents (before, it used the agents' model then)."""
-    return picked_model(verifier, "review") or prover_default_model(verifier, True, verifier=True)
+    return exact_model(verifier, picked_model(verifier, "review") or prover_default_model(verifier, True, verifier=True))
 
 
 def codex_fallback(wait=False):
@@ -2470,6 +2491,7 @@ def checked_run(provider, prompt, schema, workdir, model, web, timeout, path, ch
 
 
 def run_ai_once(provider, prompt, schema, workdir, model, web, timeout, effort=None, procs=None):
+    model = exact_model(provider, model)
     check_model_hold(provider, model)
     schema_path, out_path = workdir / ".schema.json", workdir / ".answer.json"
     schema_path.write_text(json.dumps(schema), encoding="utf-8")
@@ -4518,7 +4540,7 @@ class DanusRun:
             verifier = others[0] if others else provider
             round_minutes = int(os.environ.get("OQ_PROVER_ROUND_MINUTES") or 30)
             opts = types.SimpleNamespace(
-                provider=provider, **prover_settings(provider, s), verifier=verifier,
+                provider=provider, **prover_settings(provider, s, wait=True), verifier=verifier,
                 verifier_model=verifier_model_for(verifier), workers=s["workers"], lead=False, once=False,
                 round_seconds=max(1, min(round_minutes, s["minutes"] or round_minutes)) * minute, lead_seconds=60 * minute,
                 wait_poll=float(os.environ.get("OQ_PROVER_POLL") or 20), lead_beat=float(os.environ.get("OQ_PROVER_BEAT") or 900), verify_timeout=1800,
@@ -6254,6 +6276,7 @@ def prover_round(api, campaign, round_, opts):
         gate = ProverGateway(box)
         started = time.time()
         try:
+            model = exact_model(opts.provider, model)
             cmd = worker_command(opts.provider, gate, workdir, model, True, box.role, **({"effort": effort} if effort else {}))
             cmd[0] = shutil.which(cmd[0]) or cmd[0]
             paid = opts.provider == "claude" and claude_call_api()
@@ -6492,6 +6515,50 @@ def prover_stop_flag(campaign_id):
     return data_dir() / (f"prover_stop_{int(campaign_id)}" if campaign_id else "prover_stop")
 
 
+INSTRUCTION_MAX = 4000  # as on the platform (ProverController::instruct)
+
+
+def show_instructions(c):
+    """The members' instructions of a search, with the lead's answers. The platform gives those waiting, and the last ten answered."""
+    told = c.get("instructions") or []
+    if not told:
+        print(f"Campaign {c['id']} has no instruction yet. Send one with: python3 oq.py prove instruct --campaign {c['id']} --text \"...\"")
+    for i in told:
+        print(f"#{i['id']}  {i.get('at')} UTC{', ' + i['by'] if i.get('by') else ''}: {i.get('text')}")
+        print(f"      The lead answered at {i.get('applied_at')} UTC: {i.get('response')}" if i.get("status") == "applied" else "      Waiting for the lead.")
+
+
+def cmd_instruct(api, a):
+    """Tells the lead of a search what to change, or lists what it was told. Any search: one started from the command line has no conversation."""
+    if not a.campaign:
+        raise Stop("Give the search: --campaign ID (its number is in: python3 oq.py prove status --project ID).")
+    if a.action == "instructions":
+        show_instructions(api.get(f"/api/prover/campaigns/{a.campaign}"))
+        return 0
+    if bool(a.text) == bool(a.file):
+        raise Stop("Write the instruction with --text \"...\", or give a file with --file FILE (- for the standard input).")
+    text = (a.text or "").strip() or read_report(a.file or os.devnull, "instruction", INSTRUCTION_MAX, "write what the lead should change")
+    if len(text) > INSTRUCTION_MAX:
+        raise Stop(f"The instruction is too long: {INSTRUCTION_MAX} characters at most.")
+    api.get(f"/api/prover/campaigns/{a.campaign}")  # a campaign that is not there is told apart from a platform without this route
+    try:
+        c = api.post(f"/api/prover/campaigns/{a.campaign}/instructions", {"text": scrub(text, api.key)})
+    except ApiError as e:
+        if e.status == 404:
+            raise Stop("The platform must be updated before it can take instructions from the command line.") from e
+        raise
+    print(f"Instruction {c['instruction_id']} was already waiting for the lead of campaign {a.campaign}." if c.get("repeated") else
+          f"Instruction {c['instruction_id']} sent to the lead of campaign {a.campaign}.")
+    if c.get("status") == "paused":
+        print("This campaign is paused: the lead reads it once the campaign is active again and a client works on it.")
+    elif not c.get("running"):
+        print("No client is working on this campaign now: the lead reads it when a search on its question starts again.")
+    else:
+        print("The lead reads it at its next plan, which is now due at once. It can decline it, and then says why.")
+    print(f"Read its answer with: python3 oq.py prove instructions --campaign {a.campaign}")
+    return 0
+
+
 def cmd_prove(a):
     if a.action == "stop":
         data_dir().mkdir(parents=True, exist_ok=True)
@@ -6500,6 +6567,8 @@ def cmd_prove(a):
               "Every run of the prover on this computer stops after its rounds in progress (one campaign only: --campaign ID).")
         return 0
     api, _ = connect()
+    if a.action in ("instruct", "instructions"):
+        return cmd_instruct(api, a)
     prepare_work_root()
     if not a.project:
         raise Stop("Give the project: --project ID.")
@@ -6546,7 +6615,7 @@ def prove_question(api, a, qids):
                                                                 "goal": a.goal or "", **({"lead_mode": a.lead_mode} if a.lead_mode else {})})
     if (a.goal or "").strip()[:4000] not in ("", (c.get("goal") or "").strip()):
         say(f"A search is already under way on this question (campaign {c['id']}): it keeps the instructions it was started with, and --goal is not used. "
-            "To change its direction, write an instruction to the lead in the conversation of a search started from the app.")
+            f"To change its direction, tell its lead: python3 oq.py prove instruct --campaign {c['id']} --text \"...\"")
     if a.lead and c.get("lead_mode") != "continuous":
         say("This campaign has a periodic lead: --lead has no effect. Start it with --lead-mode continuous to have a lead session run all the time.")
     try:
@@ -7351,21 +7420,22 @@ def cmd_limits(a):
 REPORT_MAX = 60000  # characters of a written check: a referee's report, not a paper
 
 
-def read_report(path):
-    """The text of a check made elsewhere, from a file or the standard input."""
+def read_report(path, what="report", limit=None, empty="write what was checked"):
+    """A text to send, such as a check made elsewhere, from a file or the standard input."""
+    limit = limit or REPORT_MAX
     try:
         if path == "-":
-            text = sys.stdin.read(REPORT_MAX * 4 + 1)
+            text = sys.stdin.read(limit * 4 + 1)
         else:
             with open(path, encoding="utf-8") as f:
-                text = f.read(REPORT_MAX * 4 + 1)
+                text = f.read(limit * 4 + 1)
     except (OSError, UnicodeDecodeError) as e:
-        raise Stop(f"The report cannot be read: {e}")
+        raise Stop(f"The {what} cannot be read: {e}")
     text = text.strip()
     if not text:
-        raise Stop("The report is empty: write what was checked.")
-    if len(text) > REPORT_MAX:
-        raise Stop(f"The report is too long: {REPORT_MAX} characters at most.")
+        raise Stop(f"The {what} is empty: {empty}.")
+    if len(text) > limit:
+        raise Stop(f"The {what} is too long: {limit} characters at most.")
     return text
 
 
@@ -8469,7 +8539,7 @@ def parser():
     l.add_argument("--resume", action="store_true")
     l.set_defaults(fn=cmd_limits)
     pv = sub.add_parser("prove", help="the native prover: proof search on the project's own facts (experimental)")
-    pv.add_argument("action", choices=["run", "stop", "status", "stats"])
+    pv.add_argument("action", choices=["run", "stop", "status", "stats", "instruct", "instructions"], help="instruct: tell the lead of a search what to change; instructions: what it was told, and its answers")
     pv.add_argument("--project", type=int)
     pv.add_argument("--question", type=int, action="append", help="the question to work on: one for each run, and several runs can go at the same time")
     pv.add_argument("--goal", help="instructions for a new search; one already under way on the question keeps its own")
@@ -8487,7 +8557,9 @@ def parser():
     pv.add_argument("--lead", action="store_true", help="in a continuous campaign, this computer runs the lead session when none runs (it takes one of its workers)")
     pv.add_argument("--lead-minutes", type=int, default=60, help="length of one lead session; the next one continues from its handover")
     pv.add_argument("--once", action="store_true", help="one round per worker, then stop")
-    pv.add_argument("--campaign", type=int, help="with stop: stop only the run of this campaign (default: every run on this computer)")
+    pv.add_argument("--campaign", type=int, help="with stop: stop only the run of this campaign (default: every run on this computer); with instruct and instructions: the search")
+    pv.add_argument("--text", help="instruct: what the lead should change")
+    pv.add_argument("--file", metavar="FILE", help="instruct: the same, from a file (- for the standard input)")
     pv.set_defaults(fn=cmd_prove)
     pt = sub.add_parser("prover-tools", help=argparse.SUPPRESS)
     pt.add_argument("--port", type=int, required=True)

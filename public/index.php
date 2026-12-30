@@ -137,6 +137,7 @@ $routes = [
     ['GET',    '/api/prover/campaigns/{id}',              [ProverController::class, 'show']],
     ['POST',   '/api/prover/campaigns/{id}/status',       [ProverController::class, 'setStatus']],
     ['POST',   '/api/prover/campaigns/{id}/rounds',       [ProverController::class, 'claim']],
+    ['POST',   '/api/prover/campaigns/{id}/instructions', [ProverController::class, 'instruct']],
     ['GET',    '/api/prover/campaigns/{id}/notes',        [ProverController::class, 'notes']],
     ['POST',   '/api/prover/rounds/{id}/finish',          [ProverController::class, 'finish']],
     ['POST',   '/api/prover/rounds/{id}/lead',            [ProverController::class, 'lead']],

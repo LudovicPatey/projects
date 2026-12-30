@@ -26,6 +26,11 @@ test('versions go down, each with a date and something to say', () => {
   });
 });
 
+// Seen on 30 December 2026: the page draws bold only, so the commands of 1.27.5 showed their backticks.
+test('no line uses a mark the page would show as it is', () => {
+  for (const v of CLIENT_VERSIONS) for (const x of [v.title || '', ...v.new, ...v.fixed]) assert.ok(!x.includes('`'), `${v.version}: ${x}`);
+});
+
 test('the list has its own address, beside the Client page', () => {
   globalThis.location = { hash: '#/client/versions' };
   assert.deepEqual([parseRoute().name, parseRoute().view], ['client', 'versions']);

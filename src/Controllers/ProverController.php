@@ -42,6 +42,7 @@ final class ProverController
     // substantial progress on any route.
     private const STALLED_PLANS = 2;
     private const MAX_LANES = 8;
+    private const MAX_WAITING = 20; // instructions the lead has not answered: every round starts with all of them
     private const TASK_MAX = 12000;
     private const TASK_CUT = "\n\n[The rest of this task was cut: a lane's task has at most 12000 characters.]";
     private const MAX_REPAIRS = 5; // refused facts one new fact may repair
@@ -208,6 +209,32 @@ final class ProverController
             } else Db::update('prover_run_mail', ['pending_id' => $kind === 'question' ? $mid : null], 'task_id = :id', ['id' => $id]);
         });
         Response::json(self::chatState($id));
+    }
+
+    /**
+     * An instruction to the lead of a campaign, from any member's client: also for a search started from the command line, which has no
+     * conversation (before 30 December 2026 nobody could steer one). The lead answers it in the campaign's `instructions`.
+     */
+    public static function instruct(Request $r): never
+    {
+        if (!Auth::isClient()) throw new HttpError(403, 'Send instructions to a proof search from your AI client.');
+        $id = (int)self::campaign($r->int('id'))['id'];
+        $text = trim($r->str('text'));
+        if ($text === '' || mb_strlen($text) > 4000) throw new HttpError(422, 'Write an instruction of at most 4000 characters.');
+        [$iid, $repeated] = Db::tx(function () use ($id, $text) {
+            $c = Db::one('SELECT id, project_id, status FROM prover_campaigns WHERE id = ?' . (Db::isSqlite() ? '' : ' FOR UPDATE'), [$id]);
+            Access::member((int)$c['project_id']);
+            if ($c['status'] === 'done') throw new HttpError(409, 'This campaign is closed: no lead will read an instruction.');
+            $waiting = Db::all('SELECT id, user_id, body_text FROM prover_instructions WHERE campaign_id = ? AND applied_at IS NULL ORDER BY id', [$id]);
+            // Sent again after a lost answer, it is the same instruction.
+            foreach ($waiting as $i) if ((int)$i['user_id'] === (int)Auth::id() && $i['body_text'] === $text) return [(int)$i['id'], true];
+            if (count($waiting) >= self::MAX_WAITING) throw new HttpError(409, self::MAX_WAITING . ' instructions already wait for the lead: send another once it has answered some.');
+            $now = Db::now();
+            $iid = Db::insert('prover_instructions', ['campaign_id' => $id, 'task_id' => null, 'message_id' => null, 'user_id' => (int)Auth::id(), 'body_text' => $text, 'created_at' => $now]);
+            Db::update('prover_campaigns', ['lead_at' => null, 'updated_at' => $now], 'id = :id', ['id' => $id]); // a lead is due at once
+            return [$iid, false];
+        });
+        Response::json(['instruction_id' => $iid, 'repeated' => $repeated] + self::present(self::campaign($id)), $repeated ? 200 : 201);
     }
 
     private static function chatRun(int $id, bool $lock = false): array
@@ -552,10 +579,11 @@ final class ProverController
     /** What the members told the search, newest last: those the lead has not answered yet, and the last ten it answered. */
     private static function instructions(int $cid): array
     {
-        $rows = array_merge(Db::all('SELECT * FROM prover_instructions WHERE campaign_id = ? AND applied_at IS NULL ORDER BY id', [$cid]),
-            array_reverse(Db::all('SELECT * FROM prover_instructions WHERE campaign_id = ? AND applied_at IS NOT NULL ORDER BY id DESC LIMIT 10', [$cid])));
+        $from = 'SELECT i.*, u.name AS sender FROM prover_instructions i LEFT JOIN users u ON u.id = i.user_id WHERE i.campaign_id = ?';
+        $rows = array_merge(Db::all("$from AND i.applied_at IS NULL ORDER BY i.id", [$cid]),
+            array_reverse(Db::all("$from AND i.applied_at IS NOT NULL ORDER BY i.id DESC LIMIT 10", [$cid])));
         usort($rows, fn($a, $b) => (int)$a['id'] <=> (int)$b['id']);
-        return array_map(fn($i) => ['id' => (int)$i['id'], 'text' => $i['body_text'], 'at' => $i['created_at'], 'status' => $i['applied_at'] ? 'applied' : 'waiting',
+        return array_map(fn($i) => ['id' => (int)$i['id'], 'text' => $i['body_text'], 'by' => $i['sender'], 'at' => $i['created_at'], 'status' => $i['applied_at'] ? 'applied' : 'waiting',
             'response' => $i['applied_text'], 'applied_at' => $i['applied_at']], $rows);
     }
 
