@@ -256,35 +256,66 @@ test('a continuous lead leaves its place to the other computer after each sessio
   assert.equal((await next(A, true)).kind, 'lead', 'B did not come for half an hour');
 });
 
-// Asked on 30 December 2026: a stalled search gets one plan from the other computer, even when one leads continuously.
-test('when a continuous lead is stalled, the other computer writes the next plan at once, and once', async () => {
-  const A = 'a.local (prover)'; const B = 'b.local (prover)';
+// Asked on 30 December 2026: a stalled search gets a fresh look, for all combinations of computers and kinds of lead. Each computer is
+// [AI, whether it offers a continuous lead]; the first one wrote the last plan.
+const stalledSearch = async (mode, computers, { stalled = 2, ago = 0 } = {}) => {
   const at = (minutes) => new Date(Date.now() - minutes * 60000).toISOString().slice(0, 19).replace('T', ' ');
   const sql = (q) => execFileSync('php', ['-r', '$p = new PDO("sqlite:" . $argv[1]); $p->exec("PRAGMA busy_timeout = 5000"); $p->exec($argv[2]);', path.join(app.dir, 'storage/t.sqlite'), q]);
-  const search = async (stalled) => {
-    const c = await begin(memberKey, await question(), { lead_mode: 'continuous' });
-    const next = async (client_name) => (await app.call(memberKey, 'POST', `/api/prover/campaigns/${c}/rounds`, { engine: 'claude', ai_model: 'claude-opus-5-6', client_name, offer_lead: client_name === A })).data.round;
-    const finish = (r, x = {}) => app.call(memberKey, 'POST', `/api/prover/rounds/${r.id}/finish`, { seconds: 1, summary: 'x', ...x });
-    const plan = async (r) => { assert.equal(r.kind, 'lead'); await app.call(memberKey, 'POST', `/api/prover/rounds/${r.id}/lead`, { summary: 'S', guidance: 'G', lanes: [0, 1, 2, 3].map((i) => ({ title: `L${i}`, task: 'T' })) }); await finish(r); };
-    await plan(await next(A)); assert.equal((await next(B)).kind, 'worker', 'B is there, and the plan is new');
-    sql(`UPDATE prover_campaigns SET guidance_json = json_set(guidance_json, '$.stalled', ${stalled}) WHERE id = ${c}`);
-    const ended = (minutes) => sql(`UPDATE prover_rounds SET finished_at = '${at(minutes)}' WHERE campaign_id = ${c} AND kind = 'lead'`);
-    return { c, next, finish, plan, ended };
-  };
-  const well = await search(1);
-  assert.equal((await well.next(B)).kind, 'worker', 'while the search advances, B waits until a plan is due');
-  const s = await search(2);
-  s.ended(40); assert.equal((await s.next(A)).kind, 'worker', 'A leaves its place for up to an hour');
-  await s.plan(await s.next(B));
-  sql(`UPDATE prover_campaigns SET guidance_json = json_set(guidance_json, '$.stalled', 2) WHERE id = ${s.c}`);
-  assert.equal((await s.next(B)).kind, 'worker', 'once: the next plan is not for B again');
-  assert.equal((await s.next(A)).kind, 'lead', 'A leads again');
-  const late = await search(2);
-  late.ended(61); assert.equal((await late.next(A)).kind, 'lead', 'B did not come within the hour: the search is not kept waiting');
-  const bad = await search(2);
-  await bad.finish(await bad.next(B), { error: 'x' });
-  assert.equal((await bad.next(B)).kind, 'worker', 'a plan that failed on B is not tried there again');
-  assert.equal((await bad.next(A)).kind, 'lead', 'and A does not wait for it');
+  const c = await begin(memberKey, await question(), { lead_mode: mode });
+  const next = async (i, x = {}) => (await app.call(memberKey, 'POST', `/api/prover/campaigns/${c}/rounds`, { engine: computers[i][0], ai_model: computers[i][0] === 'claude' ? 'claude-opus-5-6' : 'gpt-6.2-sol',
+    client_name: `c${i}.local (prover)`, offer_lead: computers[i][1], adviser: true, ...x })).data.round;
+  const finish = (r, x = {}) => app.call(memberKey, 'POST', `/api/prover/rounds/${r.id}/finish`, { seconds: 1, summary: 'x', ...x });
+  const plan = async (r) => { assert.equal(r.kind, 'lead'); await app.call(memberKey, 'POST', `/api/prover/rounds/${r.id}/lead`, { summary: 'S', guidance: 'G', lanes: [0, 1, 2, 3, 4, 5].map((i) => ({ title: `L${i}`, task: 'T' })) }); await finish(r); };
+  const stall = (n = 2) => sql(`UPDATE prover_campaigns SET guidance_json = json_set(guidance_json, '$.stalled', ${n}) WHERE id = ${c}`);
+  await plan(await next(0)); for (let i = 1; i < computers.length; i++) assert.equal((await next(i, { offer_lead: false })).kind, 'worker', 'the others are there, and the plan is new');
+  stall(stalled);
+  sql(`UPDATE prover_rounds SET finished_at = '${at(ago)}' WHERE campaign_id = ${c} AND kind = 'lead'`);
+  sql(`UPDATE prover_campaigns SET lead_at = '${at(ago)}' WHERE id = ${c}`);
+  return { next, finish, plan, stall };
+};
+const C = ['claude', true]; const G = ['codex', true]; const c1 = ['claude', false]; const g1 = ['codex', false]; // capital: it offers a continuous lead
+
+test('a stalled continuous lead: the other computer plans at once and once, whatever its AI and its kind of lead, with its own fresh look', async () => {
+  for (const other of [C, G, c1, g1]) {
+    const s = await stalledSearch('continuous', [C, other]);
+    assert.equal((await s.next(0)).kind, 'worker', 'the first computer leaves its place');
+    const r = await s.next(1); assert.equal(r.escalation, 'advised'); await s.plan(r);
+    s.stall(); assert.equal((await s.next(1)).kind, 'worker', 'once'); assert.equal((await s.next(0)).kind, 'lead', 'then the first one leads again');
+  }
+  const well = await stalledSearch('continuous', [C, g1], { stalled: 1 });
+  assert.equal((await well.next(1)).kind, 'worker', 'a search that advances changes nothing');
+  const strong = await stalledSearch('continuous', [C, c1]);
+  const r = await strong.next(1, { strong_lead_model: 'claude-fable-5-2' }); assert.deepEqual([r.kind, r.escalation, r.ai_model], ['lead', 'stalled', 'claude-fable-5-2'], 'with its stronger model when it has one');
+});
+
+test('a stalled search waits longer for another AI than for the same one, and never for ever', async () => {
+  const kind = async (mode, computers, ago) => (await (await stalledSearch(mode, computers, { ago })).next(0)).kind;
+  assert.equal(await kind('continuous', [C, c1], 40), 'lead', 'the same AI brings little more than a fresh look here: half an hour');
+  assert.equal(await kind('continuous', [C, g1], 40), 'worker', 'another AI: up to an hour');
+  assert.equal(await kind('continuous', [C, g1], 61), 'lead');
+  assert.equal(await kind('periodic', [c1, g1], 31), 'worker', 'a periodic plan is due after half an hour, and the other computer has half an hour to write it');
+  assert.equal(await kind('periodic', [c1, g1], 61), 'lead');
+  const alone = await stalledSearch('continuous', [C]);
+  assert.equal((await alone.next(0)).escalation, 'advised', 'alone, it takes its own fresh look at once');
+});
+
+test('of several computers, one of another AI takes the plan of a stalled search', async () => {
+  for (const [mode, ago] of [['continuous', 0], ['periodic', 31]]) {
+    const s = await stalledSearch(mode, [mode === 'continuous' ? C : c1, c1, g1], { ago });
+    assert.equal((await s.next(1)).kind, 'worker', 'the same AI as the last plan leaves it to the other one');
+    assert.equal((await s.next(2)).kind, 'lead');
+  }
+});
+
+test('a fresh look that fails on one computer is tried on the other, which keeps its own; the first one goes on working', async () => {
+  for (const [mode, ago] of [['continuous', 0], ['periodic', 31]]) {
+    const s = await stalledSearch(mode, [mode === 'continuous' ? C : c1, g1], { ago });
+    await s.finish(await s.next(1), { error: 'x' });
+    assert.equal((await s.next(1)).kind, 'worker', 'not tried there again');
+    const r = await s.next(0); assert.deepEqual([r.kind, r.escalation], ['lead', 'advised']);
+    await s.finish(r, { error: 'x' });
+    const last = await s.next(0); assert.notEqual(last.escalation, 'advised', 'a fresh look that failed here is not asked here again');
+  }
 });
 
 test('a plan written while a computer works on a lane does not send another computer to that lane', async () => {

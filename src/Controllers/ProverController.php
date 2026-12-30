@@ -485,16 +485,18 @@ final class ProverController
             // A continuous lead takes turns too, one session each: it asked for the next session the second the last one ended, so that the
             // agents of the other computers never wrote a plan (30 December 2026).
             $continuous = $c['lead_mode'] === 'continuous';
-            // When its last plans brought no progress, another computer writes the next one as soon as it asks for a round, once: a fresh
-            // look, often by another model. The continuous lead waits an hour for it instead of half an hour (asked on 30 December 2026).
-            $stalled = $continuous && (int)($plan['stalled'] ?? 0) >= self::STALLED_PLANS;
-            if ($stalled && !$due && $leadAt && $name !== '') {
-                $led = Db::one("SELECT user_id, client_name, status FROM prover_rounds WHERE campaign_id = ? AND kind = 'lead' ORDER BY id DESC LIMIT 1", [$cid]);
-                $due = $led && $led['status'] !== 'running' && ((int)$led['user_id'] !== (int)Auth::id() || $led['client_name'] !== $name)
+            // A stalled search wants a fresh look (docs/PROVER.md, "Who plans a stalled search"): first a computer of another AI than the last
+            // plan's, then any other computer, then this one with its stronger model or its adviser (leadStalled). With a continuous lead the
+            // other computer plans as soon as it asks, once, and an hour is left for another AI, half an hour for the same one.
+            $dueSince = $continuous ? (string)Db::value("SELECT MAX(finished_at) FROM prover_rounds WHERE campaign_id = ? AND kind = 'lead'", [$cid]) : gmdate('Y-m-d H:i:s', strtotime((string)$leadAt) + self::LEAD_EVERY);
+            $led = $leadAt && $open && $name !== '' && (int)($plan['stalled'] ?? 0) >= self::STALLED_PLANS
+                ? Db::one("SELECT user_id, client_name, status, engine FROM prover_rounds WHERE campaign_id = ? AND kind = 'lead' AND status <> 'failed' ORDER BY id DESC LIMIT 1", [$cid]) : null;
+            $otherAi = $led && $led['engine'] === $engine && self::leadIsOthers($cid, $plan, $name, $dueSince, $continuous ? 2 * self::LEAD_EVERY : self::LEAD_EVERY, $led['engine']);
+            if ($led && $continuous && !$due && !$otherAi) {
+                $due = $led['status'] !== 'running' && ((int)$led['user_id'] !== (int)Auth::id() || self::runName((string)$led['client_name']) !== $name)
                     && !Db::value("SELECT 1 FROM prover_rounds WHERE campaign_id = ? AND kind = 'lead' AND status = 'failed' AND id > ? AND user_id = ? AND client_name = ?", [$cid, (int)($plan['round'] ?? 0), Auth::id(), $name]);
             }
-            $others = $leadAt && $open && $name !== '' && ($due || $continuous) && self::leadIsOthers($cid, $plan, $name, $continuous
-                ? (string)Db::value("SELECT MAX(finished_at) FROM prover_rounds WHERE campaign_id = ? AND kind = 'lead'", [$cid]) : gmdate('Y-m-d H:i:s', strtotime((string)$leadAt) + self::LEAD_EVERY), $stalled ? 2 * self::LEAD_EVERY : self::LEAD_EVERY);
+            $others = $otherAi || $leadAt && $open && $name !== '' && ($due || $continuous) && self::leadIsOthers($cid, $plan, $name, $dueSince, self::LEAD_EVERY);
             if ($others) $due = false;
             $session = $continuous && $r->input('offer_lead') === true && !$others;
             if (!$leadRunning && ($session || $due)) { $kind = 'lead'; $lane = null; }
@@ -525,7 +527,7 @@ final class ProverController
             $escalation = $kind === 'worker' && $strongModel !== null && $strongModel !== $workerModel ? self::escalation($cid, $plan, $lane, $c['lead_mode']) : null;
             // "stalled": the stronger model writes the plan. "advised": there is none, and the usual lead writes it with an adviser's advice.
             $stronger = $strongLead !== null && $strongLead !== $leadModel;
-            if ($kind === 'lead' && ($stronger || $adviser) && self::leadStalled($cid, $plan)) $escalation = $stronger ? 'stalled' : 'advised';
+            if ($kind === 'lead' && ($stronger || $adviser) && self::leadStalled($cid, $plan, $name)) $escalation = $stronger ? 'stalled' : 'advised';
             $model = $kind === 'lead' ? ($escalation === 'stalled' ? $strongLead : $leadModel) : ($escalation ? $strongModel : $workerModel);
             $id = Db::insert('prover_rounds', ['ai_user_id' => Provenance::stamp($model, null)['ai_user_id'], 'campaign_id' => $cid, 'kind' => $kind, 'lane' => $lane, 'engine' => $engine, 'ai_model' => $model, 'escalation' => $escalation,
                 'user_id' => Auth::id(), 'client_name' => mb_substr($r->str('client_name'), 0, 120) ?: null, 'status' => 'running', 'started_at' => $now]);
@@ -575,12 +577,13 @@ final class ProverController
     /**
      * The clients on one search lead in turn (asked on 30 December 2026): whether the plan due now belongs to another computer, which led
      * less recently, works on the search and has not failed at it since the last plan. It takes it when it asks for its next round. Past
-     * half an hour of waiting whoever asks writes it, so that a computer that went to sleep does not hold the search.
+     * $wait seconds whoever asks writes it, so that a computer that went to sleep does not hold the search. $notEngine: only a computer of another AI
+     * than this one counts, even if it led more recently (a stalled search).
      */
-    private static function leadIsOthers(int $cid, array $plan, string $name, string $dueSince, int $wait): bool
+    private static function leadIsOthers(int $cid, array $plan, string $name, string $dueSince, int $wait, ?string $notEngine = null): bool
     {
         if ($dueSince === '' || strtotime($dueSince) < time() - $wait) return false;
-        $rows = Db::all("SELECT user_id, client_name, MAX(CASE WHEN kind = 'lead' THEN id ELSE 0 END) AS led, MAX(CASE WHEN kind = 'lead' AND status = 'failed' AND id > ? THEN 1 ELSE 0 END) AS failed,
+        $rows = Db::all("SELECT user_id, client_name, MAX(engine) AS engine, MAX(CASE WHEN kind = 'lead' THEN id ELSE 0 END) AS led, MAX(CASE WHEN kind = 'lead' AND status = 'failed' AND id > ? THEN 1 ELSE 0 END) AS failed,
                                 MAX(CASE WHEN status = 'running' AND started_at >= ? OR finished_at >= ? THEN 1 ELSE 0 END) AS here
                          FROM prover_rounds WHERE campaign_id = ? AND client_name IS NOT NULL GROUP BY user_id, client_name",
             [(int)($plan['round'] ?? 0), gmdate('Y-m-d H:i:s', time() - self::LEAD_LIMIT), gmdate('Y-m-d H:i:s', time() - 300), $cid]);
@@ -591,7 +594,7 @@ final class ProverController
         foreach ($rows as $x) if ($x['user_id'] . "\n" . $x['client_name'] === $me) $mine = (int)$x['led'];
         foreach ($rows as $x) {
             $k = $x['user_id'] . "\n" . $x['client_name'];
-            if ($k !== $me && (int)$x['here'] && !(int)$x['failed'] && !isset($stopped[$k]) && (int)$x['led'] < $mine && !self::gone((int)$x['user_id'], (string)$x['client_name'])) return true;
+            if ($k !== $me && (int)$x['here'] && !(int)$x['failed'] && !isset($stopped[$k]) && ($notEngine !== null ? $x['engine'] !== $notEngine : (int)$x['led'] < $mine) && !self::gone((int)$x['user_id'], (string)$x['client_name'])) return true;
         }
         return false;
     }
@@ -628,12 +631,13 @@ final class ProverController
 
     /**
      * Whether the next plan is a stalled search's: the last STALLED_PLANS plans saw no substantial progress. The stronger model writes it,
-     * or the usual one with an adviser. That plan starts the count again. When its round failed, the usual lead writes the plan: a model that cannot answer must not keep the search without one.
+     * or the usual one with an adviser. That plan starts the count again. When its round failed on this computer, the usual lead
+     * writes the plan there: a model that cannot answer must not keep the search without one. Another computer still tries its own fresh look.
      */
-    private static function leadStalled(int $cid, array $plan): bool
+    private static function leadStalled(int $cid, array $plan, string $name): bool
     {
         return (int)($plan['stalled'] ?? 0) >= self::STALLED_PLANS
-            && !Db::value("SELECT 1 FROM prover_rounds WHERE campaign_id = ? AND kind = 'lead' AND escalation IN ('stalled', 'advised') AND status = 'failed' AND id > ?", [$cid, (int)($plan['round'] ?? 0)]);
+            && !Db::value("SELECT 1 FROM prover_rounds WHERE campaign_id = ? AND kind = 'lead' AND escalation IN ('stalled', 'advised') AND status = 'failed' AND id > ? AND user_id = ? AND COALESCE(client_name, '') = ?", [$cid, (int)($plan['round'] ?? 0), Auth::id(), $name]);
     }
 
     /**

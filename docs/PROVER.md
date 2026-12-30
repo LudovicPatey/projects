@@ -276,6 +276,12 @@ For each search:
   count, nor does a round that was stopped or failed, and a continuous lead counts once for its session. If the stronger model is at its
   limit, or its round failed, the usual lead writes the plan. A model chosen for the lead, Opus or Sol included, writes every plan: the client then sends no
   `strong_lead_model` (`ProverController::leadStalled`, `stalledPlans`).
+- **Who plans a stalled search** (`claim`, `leadIsOthers`, `leadStalled`), when several computers work on the question. In this order:
+  a computer of another AI than the last plan's; any other computer; the same one again. Whoever it is takes its own fresh look: its stronger lead
+  model if it has one, and an adviser. With a continuous lead, the other computer plans as soon as it asks for a round, even if it does not
+  offer a continuous lead, and once. The computer that led waits for it an hour if it runs another AI, half an hour if it runs the same one. A
+  periodic plan is due after half an hour as usual, and the other computers have half an hour more to write it. A computer that is stopped, silent, out of
+  usage or whose lead failed since the last plan is not waited for. A fresh look that failed on one computer is still tried on another.
 - **Adviser of a stalled search** (client 1.27.4). A client that sends `adviser: true` with its claim also gets such a round when it has no
   stronger lead: the usual lead writes the plan, and the round's `escalation` is `advised`. In both cases (`stalled`, `advised`), the client first
   asks an adviser (`ask_adviser`): the AI that checks the proofs, at its strongest model, or a fresh session of the agents' own AI when it is the only one or the
@@ -340,8 +346,7 @@ For each search:
   2026 all of them waited half an hour. Otherwise the computers lead in turn (`leadIsOthers`): a plan that is due waits, at most half an
   hour, for the one that led least recently to ask for its next round, unless it failed since the last plan. An instruction of a member, or
   a plan whose lanes are all finished, does not wait. A continuous lead takes turns too, one session each: until 30 December 2026 it took its
-  next session the second the last one ended, and no other computer ever planned. When the last two plans brought no substantial progress (`stalled`), another computer writes the next plan
-  as soon as it asks for a round, once, and the continuous lead waits for it up to an hour. Each lead says what it keeps and what it changes of the plan before. The claim of a round lists the `other_clients`, so that a lead plans enough lanes for all.
+  next session the second the last one ended, and no other computer ever planned. Each lead says what it keeps and what it changes of the plan before. The claim of a round lists the `other_clients`, so that a lead plans enough lanes for all.
   A round under way when the plan changes keeps its lane when the new plan keeps the lane's title (`held`): nobody else is sent to it.
 - **Independent checks between computers** (`POST .../checks`, `cross_checks`, client 1.27.10): a computer with one AI accepts its own proofs.
   After each round, a worker checks up to two facts of the search that only the AI of their author's company checked, when it has an AI of
