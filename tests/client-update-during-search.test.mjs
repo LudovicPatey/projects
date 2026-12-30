@@ -124,7 +124,9 @@ if __name__ == "__main__":`);
     assert.equal(r.code, 0, r.out);
     const versions = r.log.map((x) => x[0]);
     assert.ok(versions.includes('1.0.1') && versions.at(-1) === '9.9.9', r.out);
-    assert.ok(r.log.every((x) => !x[2]), 'no round starts while the update waits');
+    // The answer that gives a worker its round can be the one that announces the version: that round is made, and it is the worker's last.
+    const late = r.log.filter((x) => x[2]);
+    assert.ok(late.length <= 2 && late.every((x) => x[0] === '1.0.1'), `no worker asks for another round while the update waits: ${JSON.stringify(r.log)}`);
     assert.match(r.out, /Version 9\.9\.9 is ready/); assert.match(r.out, /was updated from version 1\.0\.1 to 9\.9\.9\. The search goes on/);
     assert.deepEqual(started.map((x) => !!x.resumed), [false, true]);
     started.length = rounds = 0; atOnce = true;

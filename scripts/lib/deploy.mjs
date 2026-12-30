@@ -170,14 +170,24 @@ function allDirs(paths) {
   return [...dirs].sort((a, b) => a.split('/').length - b.split('/').length || a.localeCompare(b));
 }
 
-/** sftp batch: creates the folders (a leading "-" ignores "already exists"), then puts each file. No rm, no rename. */
+const STAGE = '.next'; // beside public/, so never served: the root .htaccess sends every request there
+
+/**
+ * sftp batch: creates the folders (a leading "-" ignores "already exists"), sends the protection rules, then every other file aside, and
+ * only once all have arrived moves them into place, in the order given. Sent straight into place, they left the site half updated for
+ * 20 seconds, and the running searches got errors: a round could not be closed (30 December 2026). Nothing is deleted.
+ */
 export function sftpBatch(files, { dir = 'projects' }) {
-  const targets = files.map((f) => remotePath(dir, f.remote));
-  const lines = allDirs(targets).map((d) => `-mkdir ${q(d)}`);
-  for (const f of files) {
-    lines.push(`put ${q(path.resolve(f.local))} ${q(remotePath(dir, f.remote))}`);
-    if (f.private) lines.push(`chmod 600 ${q(remotePath(dir, f.remote))}`);
+  const rules = (f) => path.posix.basename(f.remote) === '.htaccess';
+  const aside = files.filter((f) => !rules(f));
+  const staged = (f) => remotePath(dir, `${STAGE}/${f.remote}`);
+  const lines = allDirs([...files.map((f) => remotePath(dir, f.remote)), ...aside.map(staged)]).map((d) => `-mkdir ${q(d)}`);
+  for (const f of files.filter(rules)) lines.push(`put ${q(path.resolve(f.local))} ${q(remotePath(dir, f.remote))}`);
+  for (const f of aside) {
+    lines.push(`put ${q(path.resolve(f.local))} ${q(staged(f))}`);
+    if (f.private) lines.push(`chmod 600 ${q(staged(f))}`);
   }
+  for (const f of aside) lines.push(`rename ${q(staged(f))} ${q(remotePath(dir, f.remote))}`);
   return lines.join('\n') + '\n';
 }
 

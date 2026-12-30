@@ -47,9 +47,19 @@ test('the sftp batch creates parents and never deletes', () => {
   const lines = batch.trim().split('\n');
   const at = (s) => lines.indexOf(`-mkdir "${s}"`);
   assert.ok(at('projects') >= 0 && at('projects') < at('projects/public') && at('projects/public') < at('projects/public/assets') && at('projects/public/assets') < at('projects/public/assets/js'));
-  assert.ok(lines.some((l) => l.startsWith('put ') && l.endsWith('"projects/public/assets/js/x.js"')));
-  assert.ok(lines.includes('chmod 600 "projects/config/config.php"'));
-  assert.ok(!/^(rm|rmdir|rename)\b/m.test(batch));
+  assert.ok(lines.some((l) => l.startsWith('put ') && l.endsWith('"projects/.next/public/assets/js/x.js"')));
+  assert.ok(lines.includes('chmod 600 "projects/.next/config/config.php"'), 'private before it is in place');
+  assert.ok(!/^(rm|rmdir)\b/m.test(batch));
+});
+
+// Files sent straight into place left the live site half updated for 20 seconds: a new index.php called a method its class did not have
+// yet, and the searches under way got 500 for every request, a round's end included (30 December 2026).
+test('every file is sent aside first, then all are moved into place, in order; protection rules go straight and first', () => {
+  const f = (remote) => ({ local: remote, remote });
+  const lines = sftpBatch([f('.htaccess'), f('src/A.php'), f('src/B.php'), f('public/index.php')], { dir: 'projects' }).trim().split('\n').filter((l) => !l.startsWith('-mkdir'));
+  assert.ok(lines[0].endsWith('.htaccess" "projects/.htaccess"'));
+  assert.deepEqual(lines.slice(4), ['src/A.php', 'src/B.php', 'public/index.php'].map((r) => `rename "projects/.next/${r}" "projects/${r}"`));
+  assert.ok(lines.slice(1, 4).every((l) => /^put .* "projects\/\.next\//.test(l)), 'nothing goes live before every file has arrived');
 });
 
 // The host cut the session during an installer: the whole deployment had to be sent again, straight over the live file, and a second cut
@@ -65,10 +75,10 @@ test('an upload the host cuts goes on where it stopped, and an installer replace
   const cut = { status: null, stderr: 'Connection reset by peer' };
   const ok = { status: 0 };
   let r = await play([ok, cut, cut], 8);
-  assert.deepEqual(r.sent, ['put,put', 'put,rename', 'reput,rename', 'reput,rename', 'put']);
+  assert.deepEqual(r.sent, ['put,put,rename,rename', 'put,rename', 'reput,rename', 'reput,rename', 'put,rename']);
   assert.deepEqual(r.online, ['src/a.php', 'src/b.php', 'public/downloads/a.dmg', 'a.sha256']); assert.equal(r.error, null);
   r = await play([ok, cut, cut, cut], 3);
-  assert.deepEqual(r.sent, ['put,put', 'put,rename', 'reput,rename', 'put,rename'], 'the last attempt starts the file over');
+  assert.deepEqual(r.sent, ['put,put,rename,rename', 'put,rename', 'reput,rename', 'put,rename'], 'the last attempt starts the file over');
   assert.deepEqual(r.online, ['src/a.php', 'src/b.php'], 'what is online is recorded, not the rest'); assert.match(r.error, /a\.dmg after 3 attempts/);
   r = await play([{ status: 255, stderr: 'user@host: Permission denied (publickey,password).' }], 8);
   assert.equal(r.sent.length, 1, 'a wrong password is sent once'); assert.match(r.error, /access refused/);

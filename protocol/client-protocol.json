@@ -1,7 +1,7 @@
 {
  "min_version": "1.0.0",
- "client_version": "1.27.10",
- "fingerprint": "15456e422a2ada1f0599c1ceb7073f3f88c90a00348820bdc0ae9a6d57f8f584",
+ "client_version": "1.27.11",
+ "fingerprint": "71f2d423eb1433d7d3ef5211c276d14efce9397fe751cf8183c5005c232a9af6",
  "routes": [
   "GET /api/ai/procedures AiTaskController::procedures",
   "GET /api/audit/traces AuditController::traces",
@@ -576,10 +576,11 @@
   "ProjectCache::file": "359e82e909b2b2fbef50b82213f7d62210832188087284ddf95c8bd9ca5fc200",
   "ProjectCache::fingerprint": "d87f939270e0c08a85b15ca5308e1e3d0686a81de1486bbb4019ce35dde09589",
   "ProjectCache::forget": "4eb4ee1a66ae65d06b5c8f9e81c8198267890937eebfdfeaca258a9f780775be",
-  "ProjectCache::get": "24e5ea590234e3191f5303ccf5a4a66a19405652abb042a2396ad97ae085c6fa",
+  "ProjectCache::get": "a14c52fcd9bdb846b53e014c7f31100514be8c35af71a64582eac93cb84aba27",
   "ProjectCache::perFact": "eb99e3c213cb5d8b90891bcf9e36077fb6cbc05b7dabb8b153bf8a702759b238",
+  "ProjectCache::put": "151af4c03014c274205de378056551e8e8f59bab30e7e5031b10729650a834f7",
   "ProjectCache::read": "7d2048650065eea79c7b883f3bf1aaf34afa520b03059a34ab7f6477c0a9f812",
-  "ProjectCache::write": "bf06538612754e16abc2bcf778efa868087ceddac98bd47cd5c7edb189e9a169",
+  "ProjectCache::write": "ef12c11b72f6b76d67d83585045ea3403e5aba013e7529e95c5eb5fdabad48a2",
   "ProjectController::canCreate": "99b77ff6a28721afaf239e3383695c8357e9a929c17d2bb66d57386e200d0055",
   "ProjectController::list": "f701e8a47bb0055db842c1fe000bc381682b7c44dda25fefb7b92d7a67a9a4e8",
   "ProjectController::members": "016a4ffaebeea3e21cfdc252403565d87aed32e28f92a6a522fc347ad4050bc7",
@@ -3847,6 +3848,18 @@
     "+ProverController::heldRounds",
     "+ProverController::nextCheck",
     "+ProverController::othersHere"
+   ]
+  },
+  {
+   "date": "2026-12-30",
+   "decision": "compatible",
+   "client_version": "1.27.11",
+   "min_version": "1.0.0",
+   "note": "Only how the server keeps its derived values on disk changed (written in pieces, the previous one freed first): no answer or request changed.",
+   "changed": [
+    "ProjectCache::get",
+    "ProjectCache::write",
+    "+ProjectCache::put"
    ]
   }
  ]

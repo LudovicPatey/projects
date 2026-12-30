@@ -39,6 +39,7 @@ final class ProjectCache
         $key = "$name-$pid" . ($variant !== '' ? '-' . preg_replace('/[^a-z0-9]/i', '', $variant) : '');
         $fingerprint = self::fingerprint($pid, $name);
         if ((self::$memo[$key][0] ?? null) === $fingerprint) return self::$memo[$key][1];
+        unset(self::$memo[$key]); // the value from before a change is not held while the new one is read or computed
         $file = self::file($key);
         $found = $file ? self::read($file, $fingerprint) : null;
         if ($found === null) {
@@ -141,6 +142,25 @@ final class ProjectCache
     private static function write(string $file, string $fingerprint, array $found): void
     {
         $tmp = $file . '.' . bin2hex(random_bytes(6));
-        if (@file_put_contents($tmp, $fingerprint . "\n" . serialize($found)) === false || !@rename($tmp, $file)) @unlink($tmp);
+        $h = @fopen($tmp, 'wb');
+        $ok = $h && @fwrite($h, $fingerprint . "\n") !== false && self::put($h, $found);
+        if ($h) $ok = fclose($h) && $ok;
+        if (!$ok || !@rename($tmp, $file)) @unlink($tmp);
+    }
+
+    /**
+     * serialize($value), written piece by piece: as one text it took as much memory again as a whole project's graph, twice. The
+     * serialized form of an array is that of its keys and values one after the other. For plain data only: no objects, no references.
+     * @param resource $h
+     */
+    private static function put($h, mixed $value, int $depth = 0): bool
+    {
+        if (!is_array($value) || $depth > 2 || !$value) {
+            $s = serialize($value);
+            return @fwrite($h, $s) === strlen($s);
+        }
+        if (@fwrite($h, 'a:' . count($value) . ':{') === false) return false;
+        foreach ($value as $k => $v) if (@fwrite($h, serialize($k)) === false || !self::put($h, $v, $depth + 1)) return false;
+        return @fwrite($h, '}') !== false;
     }
 }
