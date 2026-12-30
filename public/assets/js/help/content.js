@@ -952,7 +952,7 @@ export const ARTICLES = [
       cmd('codex --version'),
       h('On Windows: let ChatGPT open files'),
       p('ChatGPT opens files by running small commands, and Codex refuses all of them on Windows until its protection is set up. Without it, a task with a large document can fail.'),
-      steps('In the app, open **Accounts** and click **Allow file access**. In a terminal, run `py oq.py file-access allow`.', 'Answer **Yes** when Windows asks for an administrator\'s permission.', 'Wait for the check: the client has Codex open a test file, without using any AI. If something fails, the reason appears under the button.'),
+      steps('In the app, click **Allow file access** in the message on **Home** or **Prove new facts**. If you chose **Not now**, the button is still under **Accounts**. In a terminal, run `py oq.py file-access allow`.', 'Answer **Yes** when Windows asks for an administrator\'s permission.', 'Wait for the check: the client has Codex open a test file, without using any AI. If something fails, the reason appears under the button.'),
       p('Codex creates protected Windows accounts, in which its commands run. They can then **read the files of your Windows account**, except folders such as `.ssh` and `.aws` and the client\'s own folder, which holds your platform key, and change none during the client\'s tasks. This does not let the agents open a private link.'),
       p('**To undo it**, close the client and Codex, delete the line `sandbox = "elevated"` from the file `.codex\\config.toml` of your account, then open PowerShell as administrator and run `codex sandbox uninstall`. While that line is there, Codex sets itself up again.'),
       p('The client needs **pdftotext** to read PDFs with Codex:'),

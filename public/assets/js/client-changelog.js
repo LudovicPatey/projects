@@ -2,8 +2,8 @@
 // improvements, `fixed` lists bugs, each in one sentence a member understands. A version is released only with its entry here
 // (tests/client-changelog.test.mjs compares the first one with VERSION in client/oq.py).
 export const CLIENT_VERSIONS = [
-  { version: '1.27.12', date: '2026-12-30', title: 'ChatGPT can open files on Windows', new: [
-    'On Windows, ChatGPT could not open files, so a task with a large document could fail. **Allow file access**, on the Accounts page, or **py oq.py file-access allow** in a terminal, sets it up once: Windows asks for an administrator\u2019s permission, then the client checks that a file opens, without using any AI.',
+  { version: '1.27.13', date: '2026-12-30', title: 'ChatGPT can open files on Windows', new: [
+    'On Windows, ChatGPT could not open files, so a task with a large document could fail. The client now asks for this permission on the **Home** and **Prove new facts** pages, with the button **Allow file access**, which is also under **Accounts**. In a terminal, run **py oq.py file-access allow**. It is needed once: Windows asks for an administrator\u2019s permission, then the client checks that a file opens, without using any AI.',
   ], fixed: [
     'The form of a new proof search now says how to give the agents a document: they cannot open a file or a link named in the instructions, so upload it on the project\u2019s **Files** page first.',
     'When a computer checks a proof of another one again, it no longer refuses it only because a well-known result is used without a citation. It names the missing citation instead. A result that is false, doubtful or misused is still refused.',

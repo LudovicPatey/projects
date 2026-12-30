@@ -242,7 +242,7 @@ For each search:
   **Stop now** stops the rounds in progress;
 - the member accepts once, for each AI, that its agents run on the computer: Claude's read only their folder, Codex's run in the
   read-only sandbox, which can read the account's files.
-- On Windows, a Codex worker gets its problem in the prompt, since Codex's sandbox there cannot read its folder unless its user allowed it (`oq.py file-access allow`, client 1.27.12).
+- On Windows, a Codex worker gets its problem in the prompt, since Codex's sandbox there cannot read its folder unless its user allowed it (`oq.py file-access allow`, client 1.27.13).
 - Set the two models and their reasoning efforts on **Prove new facts**, under **Advanced**, before starting. Each model is chosen in a
   list of the models of the run's AI; **Other model…** takes an exact name (client 1.26.45), for that search only: the next form starts
   from its family, so that no default is a fixed version (client 1.26.49). Both roles are adaptive by default (below), at High effort. A ChatGPT sign-in needs Codex CLI 0.177.1 or later for GPT-6.3 Astra.
@@ -347,7 +347,7 @@ For each search:
   another company; the platform picks them, those most rests on first, and gives each to one client for 45 minutes (`prover_checks`). The
   check is a review of the fact. The search does not wait for it. A refusal would take the fact, and all that rests on it, from the search:
   it counts once a second reading, which has the first report, confirms it; both reports are kept. The second reading does not refuse a proof
-  only because a true, well-known result is uncited (client 1.27.12: fact 12225 was disputed for that). The caps of the Limits page apply.
+  only because a true, well-known result is uncited (client 1.27.13: fact 12225 was disputed for that). The caps of the Limits page apply.
 - **What another computer cannot do to a search**: one that sleeps, crashed or lost its network says nothing for ten minutes and then keeps
   neither the lead nor its lane (`gone`: known from the heartbeat of a run with a task, and from `GET .../stops`, asked every half minute,
   since 1.27.10; for older runs in a terminal the round's time limit applies). A round that failed elsewhere does not count as work on its lane.

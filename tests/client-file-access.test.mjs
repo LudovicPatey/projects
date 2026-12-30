@@ -75,6 +75,29 @@ test('the Accounts page offers it only where it is needed, says its effect, and 
   assert.match(shown({ installed: true, files: 'off' }, { running: false, error: 'It was refused.' }), /role=alert>It was refused\./);
 });
 
+// Asked on 30 December 2026: people may not think of looking at the Accounts page.
+test('Home and the proof search page ask for it, only of who uses ChatGPT there, and Not now hides it', () => {
+  const src = fs.readFileSync(CLIENT, 'utf8');
+  const code = src.match(/^let filesAsked=[\s\S]*?(?=^const home=)/m)[0];
+  const banner = (codex, x = {}, asked = false) => new Function('S', 'e', `${code}\nfilesAsked=${asked};return fileBanner();`)({ connected: true, file_note: true, jobs: {}, tools: { codex: { installed: true, signed_in: true, files: 'off', ...codex } }, ...x }, (v) => v);
+  const shown = banner({}); assert.match(shown, /needs your permission/); assert.match(shown, /Not now/); assert.match(shown, /data-tool=files/);
+  for (const hidden of [banner({ files: null }), banner({ files: 'on' }), banner({ signed_in: false }), banner({ installed: false }), banner({}, { file_note: false }), banner({}, { connected: false })]) assert.equal(hidden, '');
+  assert.match(banner({}, { jobs: { 'files-codex': { running: false, error: 'It was refused.' } } }), /role=alert>It was refused\./);
+  assert.match(banner({}, { jobs: { 'files-codex': { running: true } } }), /Answer Yes in Windows/);
+  assert.match(new Function("S", "e", `${code}\nfileBanner();S.checking_tools=true;S.tools={};return fileBanner();`)({ connected: true, file_note: true, jobs: {}, tools: { codex: { installed: true, signed_in: true, files: "off" } } }, (v) => v), /needs your permission/, "it stays while the accounts are checked again");
+  assert.match(banner({ files: 'on' }, { jobs: { 'files-codex': { running: false, error: null } } }, true), /can now open files/);
+  assert.match(src.match(/^const home=.*$/m)[0], /\$\{fileBanner\(\)\}/); assert.equal(src.split('${fileBanner()}').length, 4, 'Home, the form and the list of searches');
+});
+
+test('Not now is kept on the computer', () => {
+  assert.deepEqual(python(`oq.codex_files = lambda *a: "off"
+h = oq.make_handler(types.SimpleNamespace(), "t", 1); act = lambda b: h.act(None, "/api/tool/files", b)
+before = oq.load_prefs().get("file_access_later"); act({"tool": "codex", "later": True}); after = oq.load_prefs().get("file_access_later")
+try: act({"tool": "claude", "later": True}); bad = ""
+except oq.Stop as e: bad = str(e)
+print(json.dumps([before, after, bad]))`), [null, true, 'Only Codex on Windows needs this.']);
+});
+
 test('elsewhere the command says that there is nothing to allow', () => {
   const out = spawnSync('python3', [CLIENT, 'file-access', 'allow'], { encoding: 'utf8', env: { ...process.env, OQ_CONFIG_DIR: os.tmpdir() } });
   if (process.platform !== 'win32') { assert.equal(out.status, 0, out.stderr); assert.match(out.stdout, /Nothing to allow here/); }
