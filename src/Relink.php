@@ -78,13 +78,20 @@ final class Relink
         return !Verification::sameModel($model, $reader);
     }
 
-    /** Up to 4 passes at a time. @return array{0: list<int>, 1: bool} */
-    public static function batch(int $pid, string $step, string $model): array
+    /** Whether a pass is about one of these facts: the dependent it reads, or the superseded fact it follows from. */
+    public static function about(array $r, array $facts): bool
+    {
+        return in_array((int)$r['fact_id'], $facts, true) || in_array((int)(json_decode((string)$r['proposal_json'], true)['old'] ?? 0), $facts, true);
+    }
+
+    /** Up to 4 passes at a time, among those about `$facts` when any is given. @return array{0: list<int>, 1: bool} */
+    public static function batch(int $pid, string $step, string $model, array $facts = []): array
     {
         $around = array_values(array_unique(array_filter(array_merge(Verification::companiesAround($pid), [Verification::company($model)]))));
         $out = []; $full = false;
         foreach (self::due($pid, $step) as $r) {
             if (!self::mayTake($r, $model, $around)) continue;
+            if ($facts && !self::about($r, $facts)) { $full = true; continue; }
             if (count($out) >= 4) { $full = true; break; }
             $out[] = (int)$r['id'];
         }

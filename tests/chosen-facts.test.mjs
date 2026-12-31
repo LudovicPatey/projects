@@ -10,7 +10,7 @@ import { startApp } from './harness.mjs';
 
 const ANN = '0000-0002-1825-0097';
 const NOW = { sweeps: { quiet_minutes: 0, check_minutes: 0, rewrite_hours: 0, source_hours: 0, check_hours: 0, second_hours: 0, symbols_hours: 0, review_hours: 0, consolidate_hours: 0, repair_hours: 0, recheck_hours: 0 } };
-const KINDS = ['proof_repair', 'repair_check', 'statement_fix', 'fix_check', 'review'];
+const KINDS = ['proof_repair', 'repair_check', 'statement_fix', 'fix_check', 'relink', 'relink_check', 'review'];
 let app; let ann; let key;
 const project = async (title) => (await app.call(ann, 'POST', '/api/projects', { title, question_html: '<p>Q</p>' })).data.id;
 const F = (ref) => ({ ref, title: ref, kind: 'lemma', labels: ['conclusion'], method: 'deduced', statement_text: `S ${ref}.`, proof_text: `Proof of ${ref}.` });
@@ -53,6 +53,48 @@ test('chosen facts are repaired, corrected and checked, and the others still wai
   assert.deepEqual(t.context.repairs.map((x) => x.fact.fact_id).sort(), [id.old, id.other].sort());
 });
 
+// Regression (live, 31 December 2026): the check of fact 13924 was left out of a full batch, and no other was queued, since the project
+// had new facts in the last half hour; and the facts that relied on the corrected 12303 were left on a retracted fact.
+test('while a search adds facts, a check left over is handed out for a chosen fact, and so are the facts that relied on a corrected one', async () => {
+  const busy = await startApp({ config: { sweeps: { ...NOW.sweeps, quiet_minutes: 30, check_minutes: 5, repair_hours: 1, recheck_hours: 1 } } });
+  try {
+    const me = await busy.signIn(ANN);
+    const k = { token: (await busy.call(me, 'POST', '/api/me/keys', { name: 'k' })).data.token };
+    const pid = (await busy.call(me, 'POST', '/api/projects', { title: 'Busy', question_html: '<p>Q</p>' })).data.id;
+    const long = (ref) => ({ ...F(ref), proof_text: `Proof of ${ref}. ${'This step is long. '.repeat(1400)}` });
+    const made = (await busy.call(k, 'POST', `/api/projects/${pid}/facts/batch`, { format: 'native', ai_model: 'claude-opus-5-5', facts: [long('one'), long('two'), { ...F('user'), depends_on: ['one'] }] })).data.created;
+    const id = Object.fromEntries(made.map((x) => [x.ref, x.id]));
+    const take = async (kinds, model, chosen) => (await busy.call(k, 'POST', '/api/ai/tasks/claim', { client_name: 'c', ai_model: model, project_id: pid, kinds, models: Object.fromEntries(kinds.map((x) => [x, [model]])), features: ['procedures', 'review'], capabilities: ['document'], ...(chosen ? { facts: chosen } : {}) })).data.task;
+    const say = (t, model, ans) => busy.call(k, 'POST', `/api/ai/tasks/${t.id}/answer`, { lease: t.lease, ai_model: model, generation_seconds: 9, answer: ans });
+    for (const r of ['one', 'two']) await busy.call(k, 'POST', `/api/facts/${id[r]}/reviews`, { verdict: 'gap', body_text: 'Step 2 is not proved.', ai_model: 'gpt-5.5' });
+    const chosen = [id.one, id.two]; const seen = [];
+    for (let i = 0; i < 2; i++) { // each proof fills a batch by itself
+      const t = await take(['proof_repair'], 'claude-opus-5-5', chosen);
+      assert.ok(t, `repair ${i + 1}`); assert.equal(t.context.repairs.length, 1);
+      seen.push(t.context.repairs[0].fact.fact_id);
+      await say(t, 'claude-opus-5-5', { summary: '', repairs: t.context.repairs.map((x) => ({ repair_id: x.repair_id, outcome: 'review_wrong', proof: null, explanation: 'It is the hypothesis.', counterexample: null })) });
+    }
+    assert.deepEqual(seen.sort(), [...chosen].sort());
+    for (let i = 0; i < 2; i++) {
+      const t = await take(['repair_check'], 'gpt-5.5', chosen);
+      assert.ok(t, `check ${i + 1}`);
+      await say(t, 'gpt-5.5', { summary: '', checks: t.context.repairs.map((x) => ({ repair_id: x.repair_id, verdict: 'correct', explanation: 'Yes.' })) });
+    }
+    // A member corrects the first statement: the fact that used it is read again, though only the corrected one was chosen.
+    await busy.call(me, 'POST', `/api/facts/${id.one}/correction`, { request_text: 'Part (2) is false.' });
+    let t = await take(['statement_fix'], 'gpt-5.5', [id.one]);
+    const cid = t.context.corrections[0].correction_id;
+    const said = await say(t, 'gpt-5.5', { summary: '', corrections: [{ correction_id: cid, outcome: 'corrected', proposals: [{ title: 'one, weaker', statement: 'S one, weaker.', proof: 'As before.', from_source: false, why: 'w' }], explanation: 'e' }] });
+    assert.equal(said.status, 200, JSON.stringify(said.data));
+    t = await take(['fix_check'], 'claude-opus-5-5', [id.one]);
+    await say(t, 'claude-opus-5-5', { summary: '', checks: [{ correction_id: cid, proposal: 0, verdict: 'correct', same_as_fact: false, explanation: 'Yes.' }] });
+    await busy.call(me, 'POST', `/api/corrections/${cid}/apply`, { chosen: [0] });
+    assert.equal(await take(['relink'], 'claude-opus-5-5', [id.two]), null, 'nothing about another fact');
+    t = await take(['relink'], 'claude-opus-5-5', [id.one]);
+    assert.equal(t.context.relinks[0].fact.fact_id, id.user);
+  } finally { busy.stop(); }
+});
+
 test('a claim with nothing on the chosen facts leaves the waiting task as it was', async () => {
   const pid = await project('Untouched');
   const id = await facts(pid, ['waits', 'fine']);
@@ -92,7 +134,7 @@ class Api:
     def get(self, p): return {"api_level": level} if p.endswith("/client/info") else {}
     def post(self, p, b): seen.append((p, b)); return {"task": None}
 oq.connect = lambda: (Api(), {}); oq.detect_provider = lambda p: "claude"; oq.updated_at_start = lambda w: False; oq.update_notice = lambda **k: None
-oq.refresh_procedures = lambda api: [{"id": k, "label": k, "runnable": True, "independent": True} for k in ("proof_repair", "repair_check", "statement_fix", "fix_check", "proof_review", "notation")]
+oq.refresh_procedures = lambda api: [{"id": k, "label": k, "runnable": True, "independent": True} for k in ("proof_repair", "repair_check", "statement_fix", "fix_check", "relink", "relink_check", "proof_review", "notation")]
 oq.guard = lambda p: (True, "", None, {**oq.DEFAULT_LIMITS, "agents": 1}); oq.other_tool = lambda p: None; oq.review_models = lambda o: ["claude-opus-5-5"]; oq.report_state = lambda *a: None
 oq.model_hold = lambda *a: None
 def run(*argv):

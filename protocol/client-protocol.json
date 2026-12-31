@@ -1,7 +1,7 @@
 {
  "min_version": "1.0.0",
- "client_version": "1.27.16",
- "fingerprint": "08acb6a3342ea0bdaf18ac9b3dfc8acc3c0800b711d3d4c0ed7021ac68e954cc",
+ "client_version": "1.27.17",
+ "fingerprint": "2d6b31d083095e2e76d8b6f90bbb03ff666429e24c3a45a58ca7921e2148fa08",
  "routes": [
   "GET /api/ai/procedures AiTaskController::procedures",
   "GET /api/audit/traces AuditController::traces",
@@ -104,7 +104,7 @@
   "AiTaskController::ASKED_BOOST": "32d7699adf72823cf78864b803affa43e209adedc7da518ae678eaebdcb10cf5",
   "AiTaskController::ASSISTANT": "cefc03dc282462ecd0bddf7832b4bd3342bba85dde058cdccea48c1713cea057",
   "AiTaskController::BUILT_IN": "7a9517eda61f3041ed2447c3e6dfd249a694a2f330bd2deb3362060eee153418",
-  "AiTaskController::BY_FACT": "2264501432b33f985f07d46f061eca68585b233e77fac21308574a452934a5e1",
+  "AiTaskController::BY_FACT": "8bdd13954a2e5f69f50d1a1358c69bc44c2e258ed59206cbc19cd55304bbc81d",
   "AiTaskController::KINDS": "b585bfc62084691db0f226819290fe0e5b52d6f1ab445606ef56b9137e99faf2",
   "AiTaskController::LEASE_SECONDS": "89cb1bb59629f7dd6dc7e0028056a65a03b1f75dd8e44c8bcfaf884cc3c08947",
   "AiTaskController::MAX_ATTEMPTS": "33ab66ae99ec44def1c004512d58f19cf0e9830ac368efc84fc542fda16f791a",
@@ -129,7 +129,7 @@
   "AiTaskController::cancelRun": "c15cbb6c8dcbb7acbd954981a5c6ae20ec67f51f64f3f0bd75e1cccf37b508e5",
   "AiTaskController::checkFactRequest": "89a6109587a8e262f5b9e73101016c221fb97e6c627caea0eb9318ba8b517b23",
   "AiTaskController::checkSource": "c2b0886c82aa76546722089e1c4eb8af21d26660e1c010cbc59cc3085dd48228",
-  "AiTaskController::claim": "e09575d44adf070c50a8bbac659efcc221350a6155c10e70bcb4e677de6be2b2",
+  "AiTaskController::claim": "92822e22c9b7bf12069f0be5020fb06368899e89b4fcc21a32129f3513b113a9",
   "AiTaskController::cleanSuggestion": "a5976b1eb2199a33b66bc77edf7a3bf524a27d64ccdb5a8c7ad54e0e68fea0d5",
   "AiTaskController::clientInfo": "a5f52976a4ae10b40a8683d06f636668a21838ada14fb51010d88287d7537150",
   "AiTaskController::clientKey": "ae51270e9c9b8c55391bf4d8d63315037936774088b6183c0987cc4c3166fc03",
@@ -769,9 +769,10 @@
   "References::shorten": "14e97d356298ad4b49868fcd073e873fa86eae5d22b1e9b478447ce88f5f9c99",
   "References::unavailable": "8ab78b9201c34a0fe7e9c74a12071e4a23b8c2b51a6e78a68f567f240a615050",
   "Relink::ROUNDS": "897f3f8a2673690f038887bbcf1aa018f8da32a2ed42c0669c0be481286dedd6",
+  "Relink::about": "74238167b8ef5d44fd5b20c6bbbf18965aa0ff01374b1c975ae076404397c003",
   "Relink::applyChecks": "4004a0f662367b7fdc7208df31219503edf7588bddba4f8b00b5f2d41e57201d",
   "Relink::applyReadings": "3692ec0f62ea952136f461b40cf9d49e7e07661f7c795996ed944089e4be29e6",
-  "Relink::batch": "2f077dda7f6fd330fac4d5e5b3541d9d2f24103dc836b4d936da91a980816b49",
+  "Relink::batch": "f0c2792f21bd5afda90b88ae4abbdee6f70f9fd1a85d26c83e19e9c3ff9c31a8",
   "Relink::context": "b9374349ee9dbdff9ae03718574aea2046caece96b379225b3819ba9bb876787",
   "Relink::due": "bc63bcde2f01da980fa5ce2f218abf713f3eaa3fc3558170a394e929b39d0250",
   "Relink::forFact": "e15f6c7a1eb2aa0c498d5f956ca2b6972e1070837cfab391da395ca38d9b8be8",
@@ -849,12 +850,14 @@
   "Sweeps::REWRITE_CHARS": "ca76bb65fe49dd0e1c63aff43d7a6eaf88ce3705374d1f9e5d790591fd435fc9",
   "Sweeps::SECOND_BATCH": "df5a71cfa01a0b0beb74e2a36f5a0eadf3add4b9d57b386e6067ff99a4f07a01",
   "Sweeps::SOURCE_BATCH": "d18303e2be5a8ec0e24f7cee02e1164a740220f044d9fa9ea9f5faf12e5bbd14",
+  "Sweeps::STEPS": "07ae311114a9f3a5b5456ed7a830578a9eb692ffe90a868f4f863597006c1f08",
   "Sweeps::SYMBOLS_BATCH": "facec7371d997959534afa97a8ec7cdf317bbd2fa03c2c03dda66d3e4db86f30",
   "Sweeps::TYPES_BATCH": "a1ed96d128de60fd4ebebfb82c0c74a58e5a382af6fc3fbb78bb38b7dbab0d38",
   "Sweeps::beingChecked": "096376ff10fa3b35baf8896bec0b525234b7e61c07b4d0694ee2a4421eaec4cf",
   "Sweeps::checkCandidates": "d573292f0aa4c533a39cf06f2da0671af21e98d914edfe997d97b162a9a785cb",
   "Sweeps::due": "50ef27eef83cf9a878a2be1c5fd6ae0ecc24f9eea2edcba84905a63ef26ca3b3",
-  "Sweeps::modelFor": "9750dc012212404d0ba7ab81c3ac48bf305fa88efbaee9b8069be5549e761514",
+  "Sweeps::dueFor": "97d0abc43ee3d1c20bb1d5fbf60b186d04c2c544ef571529ab4def250ead73f5",
+  "Sweeps::modelFor": "8faa80e5265bdb3ab19cd87e131f5c62ac6d79f92937523598d6cff257411da3",
   "Sweeps::open": "159507af6154bff3f00d5faacf8b95a06c5e9fed7c13ba01ec06b6904a13973a",
   "Sweeps::paperOf": "879bad27245f4277eeb3e11745e46669b211a0133d5ea9e01ff9750713250b96",
   "Sweeps::paperReviewCandidates": "4f3bd304d1e544509046e98c5128a915392a29a0563e22abd0197783f8b70001",
@@ -874,7 +877,7 @@
   "Sweeps::stale": "af73196439f22682650ba520680193b64f802167c22892e71e1c5da8a74d4697",
   "Sweeps::symbolCandidates": "2555222139beb041b1d1c807308777ed46a276d47c7ee46dc29e92af31c2a83b",
   "Sweeps::symbolStates": "36cacd34f5aa8107299862778a625d57106abf47c8dd1ce26f2cf77a4d756db8",
-  "Sweeps::take": "ed7a32c29e96fca8e0f896d0c70ec21399298b532a4db95e9bd8d7639814524f",
+  "Sweeps::take": "893d372a589a7445b8edbd3621e9e5b04dd8e5098be03e48a1b56d9b7c043d29",
   "Sweeps::tried": "ffbe9026769f5a5719791f32335761b4005f970cb2c5cdeb5b213d713b914bac",
   "Sweeps::typeCandidates": "9ab42f8a496524c406252d22c849bda3940d7e47643c796bb0a697434a485e92",
   "Sweeps::waiting": "9b4c912ea7bf6ab602168704c0630d9d2523e0d5cbef8eac1117e7bd9d34e466",
@@ -3965,6 +3968,23 @@
     "Sweeps::modelFor",
     "Sweeps::take",
     "+AiTaskController::BY_FACT"
+   ]
+  },
+  {
+   "date": "2026-12-31",
+   "decision": "compatible",
+   "client_version": "1.27.17",
+   "min_version": "1.0.0",
+   "note": "Only claims that name facts change: they also get the passes after a correction, queued at once.",
+   "changed": [
+    "AiTaskController::BY_FACT",
+    "AiTaskController::claim",
+    "Relink::batch",
+    "Sweeps::modelFor",
+    "Sweeps::take",
+    "+Relink::about",
+    "+Sweeps::STEPS",
+    "+Sweeps::dueFor"
    ]
   }
  ]

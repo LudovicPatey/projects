@@ -87,6 +87,21 @@ final class Sweeps
         return $out;
     }
 
+    /** The step of a repair, a correction or a pass after a correction, by its kind and state: the sweep that does it. */
+    private const STEPS = ['proof' => ['repair' => 'repair', 'check' => 'recheck'], 'statement' => ['revise' => 'fix', 'verify' => 'fixcheck'], 'relink' => ['relink' => 'relink', 'relcheck' => 'relcheck']];
+
+    /**
+     * Queues now the steps waiting on chosen facts. `due` waits for half an hour without a new fact, and a proof search adds some all day
+     * long: what a full batch had left was then never queued (live fact 13924, 31 December 2026).
+     */
+    public static function dueFor(int $pid, array $facts): void
+    {
+        foreach (Db::all("SELECT kind, state, fact_id, proposal_json FROM proof_repairs WHERE project_id = ? AND state IN ('repair', 'check', 'revise', 'verify', 'relink', 'relcheck')", [$pid]) as $r) {
+            $sweep = self::STEPS[$r['kind']][$r['state']] ?? null;
+            if ($sweep !== null && ($r['kind'] === 'relink' ? Relink::about($r, $facts) : in_array((int)$r['fact_id'], $facts, true))) AiTaskController::queueSweep($pid, $sweep);
+        }
+    }
+
     /** A sweep of this kind waits or runs. */
     public static function open(int $pid, string $sweep): ?int
     {
@@ -368,7 +383,7 @@ final class Sweeps
     {
         if ($kind === 'proof_review') return self::reviewModel($pid, $models);
         if (in_array($kind, ['relink', 'relink_check'], true)) {
-            foreach ($models as $m) if (is_string($m) && $m !== '' && Relink::batch($pid, $kind === 'relink' ? 'relink' : 'relcheck', $m)[0]) return $m;
+            foreach ($models as $m) if (is_string($m) && $m !== '' && Relink::batch($pid, $kind === 'relink' ? 'relink' : 'relcheck', $m, $facts)[0]) return $m;
             return null;
         }
         if (in_array($kind, ['statement_fix', 'fix_check'], true)) {
@@ -593,7 +608,7 @@ final class Sweeps
             $snap = ['facts' => $batch, 'full' => $full] + ($paper !== null ? ['paper' => $paper, 'with_paper' => array_values(array_filter(array_column($batch, 0), fn($fid) => self::paperOf(['id' => $fid, 'method' => Db::value('SELECT method FROM facts WHERE id = ?', [$fid])]) === $paper))] : []);
         } elseif (in_array($t['kind'], ['relink', 'relink_check'], true)) {
             $step = $t['kind'] === 'relink' ? 'relink' : 'relcheck';
-            [$batch, $full] = Relink::batch($pid, $step, (string)($t['ai_model'] ?? ''));
+            [$batch, $full] = Relink::batch($pid, $step, (string)($t['ai_model'] ?? ''), $facts);
             if (!$batch && Relink::due($pid, $step)) {
                 Db::run("UPDATE ai_tasks SET status = 'pending', lease_hash = NULL, lease_until = NULL, claimed_by = NULL, client_name = NULL, ai_model = NULL, attempts = attempts - 1, started_at = NULL, updated_at = ? WHERE id = ?", [Db::now(), $t['id']]);
                 return null;

@@ -2,6 +2,10 @@
 // improvements, `fixed` lists bugs, each in one sentence a member understands. A version is released only with its entry here
 // (tests/client-changelog.test.mjs compares the first one with VERSION in client/oq.py).
 export const CLIENT_VERSIONS = [
+  { version: '1.27.17', date: '2026-12-31', title: 'Chosen facts are followed to the end', new: [], fixed: [
+    'When **oq.py run --fact** corrects a statement, it now also reads again the facts that relied on the old one, so that they rely on the new one. Before, they waited for another run.',
+    'While a proof search was adding facts, a check left over from a first batch was not handed out, so a repaired proof of a chosen fact could stay **disputed**. It is now checked in the same run.',
+  ] },
   { version: '1.27.16', date: '2026-12-31', title: 'Repair only the facts you choose', new: [
     'In a terminal, **oq.py run --once --fact 12719** works on the facts you name and leaves everything else waiting: it answers the objections to their proofs, corrects their statements, and checks the result. Repeat **--fact** for several. Before, the client took the waiting repairs in the platform\u2019s order, so settling a few disputed facts could use your subscription on many others.',
   ], fixed: [] },

@@ -45,7 +45,7 @@ final class AiTaskController
     /** Raise it when a client release needs new server features: older platforms are then not offered that release. */
     public const API_LEVEL = 6;
     /** The sweeps that can work on chosen facts only: each step is about one fact. */
-    private const BY_FACT = ['proof_repair', 'repair_check', 'statement_fix', 'fix_check'];
+    private const BY_FACT = ['proof_repair', 'repair_check', 'statement_fix', 'fix_check', 'relink', 'relink_check'];
 
     /** Every kind of work: the client's own, and the platform's procedures. */
     public static function kinds(): array
@@ -828,9 +828,15 @@ final class AiTaskController
         $asks = in_array('ask', $kinds, true);
         [$in, $params] = Db::in($instructs && !$asks ? [...$kinds, 'ask'] : $kinds);
         $project = (int)$r->input('project_id');
+        // Chosen facts only (oq.py run --fact): their repairs and corrections, what follows a correction, and the tasks queued on them. Everything else waits.
+        $facts = array_values(array_unique(array_filter(array_map(fn($x) => is_scalar($x) ? (int)$x : 0, (array)$r->input('facts', [])))));
+        if ($r->input('facts') !== null && !$facts) throw new HttpError(422, '`facts` must be a list of fact ids.');
+        if (count($facts) > 100) throw new HttpError(422, 'At most 100 facts can be chosen.');
         // Upkeep that is due is queued now, when someone can do it.
         foreach ($project ? [$project] : array_map('intval', array_column(Db::all('SELECT project_id FROM project_members WHERE user_id = ?', [$me]), 'project_id')) as $p) {
-            if (Access::isMember($p, $me)) \App\Sweeps::due($p);
+            if (!Access::isMember($p, $me)) continue;
+            \App\Sweeps::due($p);
+            if ($facts) \App\Sweeps::dueFor($p, $facts);
         }
         $only = (int)$r->input('task_id');
         $where = ($project ? ' AND t.project_id = ?' : '') . ($only ? ' AND t.id = ?' : '');
@@ -846,10 +852,6 @@ final class AiTaskController
             $own = array_key_exists($p, self::BUILT_IN) && (self::BUILT_IN[$p] === null || in_array(self::BUILT_IN[$p], $features, true));
             if (!$byRecipe && !$own) $where .= " AND t.kind <> '$p'";
         }
-        // Chosen facts only (oq.py run --fact): their repairs and corrections, and the tasks queued on them. Everything else waits.
-        $facts = array_values(array_unique(array_filter(array_map(fn($x) => is_scalar($x) ? (int)$x : 0, (array)$r->input('facts', [])))));
-        if ($r->input('facts') !== null && !$facts) throw new HttpError(422, '`facts` must be a list of fact ids.');
-        if (count($facts) > 100) throw new HttpError(422, 'At most 100 facts can be chosen.');
         if ($facts) {
             $ids = implode(',', $facts); // integers
             $where .= " AND ((t.source_type = 'sweep' AND t.kind IN ('" . implode("','", self::BY_FACT) . "')) OR (t.source_type = 'fact' AND t.source_id IN ($ids)))";
