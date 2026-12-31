@@ -1,7 +1,7 @@
 {
  "min_version": "1.0.0",
- "client_version": "1.27.15",
- "fingerprint": "31d1b80ee2a27fbb49c88b13f6d26f611c762b42425c5002160aca0fcd56199a",
+ "client_version": "1.27.16",
+ "fingerprint": "08acb6a3342ea0bdaf18ac9b3dfc8acc3c0800b711d3d4c0ed7021ac68e954cc",
  "routes": [
   "GET /api/ai/procedures AiTaskController::procedures",
   "GET /api/audit/traces AuditController::traces",
@@ -100,10 +100,11 @@
   "Ahead::same": "18783462e73f47c89bf3ce3deda5c1ad74733c0d1463961c1289692e75409aad",
   "Ahead::shared": "268be340d9e908e9051b82fad0685c47a62d2b792d3e794df2d374362f566bc1",
   "Ahead::together": "e887b72691e52eaef36fcffc6314509c11a54e2b63d1333d70cd7725b26db7a8",
-  "AiTaskController::API_LEVEL": "b281d644e0f159faa761d6f8d6a5a24e85df02912307c6ef7551227b0ced01d3",
+  "AiTaskController::API_LEVEL": "a6861728646376c2ecb525cde19892c168a7f90aebc74ee1df629cefe21acee4",
   "AiTaskController::ASKED_BOOST": "32d7699adf72823cf78864b803affa43e209adedc7da518ae678eaebdcb10cf5",
   "AiTaskController::ASSISTANT": "cefc03dc282462ecd0bddf7832b4bd3342bba85dde058cdccea48c1713cea057",
   "AiTaskController::BUILT_IN": "7a9517eda61f3041ed2447c3e6dfd249a694a2f330bd2deb3362060eee153418",
+  "AiTaskController::BY_FACT": "2264501432b33f985f07d46f061eca68585b233e77fac21308574a452934a5e1",
   "AiTaskController::KINDS": "b585bfc62084691db0f226819290fe0e5b52d6f1ab445606ef56b9137e99faf2",
   "AiTaskController::LEASE_SECONDS": "89cb1bb59629f7dd6dc7e0028056a65a03b1f75dd8e44c8bcfaf884cc3c08947",
   "AiTaskController::MAX_ATTEMPTS": "33ab66ae99ec44def1c004512d58f19cf0e9830ac368efc84fc542fda16f791a",
@@ -128,7 +129,7 @@
   "AiTaskController::cancelRun": "c15cbb6c8dcbb7acbd954981a5c6ae20ec67f51f64f3f0bd75e1cccf37b508e5",
   "AiTaskController::checkFactRequest": "89a6109587a8e262f5b9e73101016c221fb97e6c627caea0eb9318ba8b517b23",
   "AiTaskController::checkSource": "c2b0886c82aa76546722089e1c4eb8af21d26660e1c010cbc59cc3085dd48228",
-  "AiTaskController::claim": "909e85cbe7a105bf4318042d6220f83d5108cae54c356f9f105dc055cbbebe95",
+  "AiTaskController::claim": "e09575d44adf070c50a8bbac659efcc221350a6155c10e70bcb4e677de6be2b2",
   "AiTaskController::cleanSuggestion": "a5976b1eb2199a33b66bc77edf7a3bf524a27d64ccdb5a8c7ad54e0e68fea0d5",
   "AiTaskController::clientInfo": "a5f52976a4ae10b40a8683d06f636668a21838ada14fb51010d88287d7537150",
   "AiTaskController::clientKey": "ae51270e9c9b8c55391bf4d8d63315037936774088b6183c0987cc4c3166fc03",
@@ -599,7 +600,7 @@
   "ProofRepair::afterPaperReview": "61a6c6af1d075d3db3b476a6e00eae14fbf550cf242a635c9a26ce5762da7831",
   "ProofRepair::applyChecks": "5d940fe2fedbf0030bdc7e7a3a6df8173397c7d568e67b3ab6370641ee18e89a",
   "ProofRepair::applyRepairs": "7c90b315b65fa3bb50e27adb046029c69736f85f95908c79ddd306a06216f1a8",
-  "ProofRepair::batch": "916171eb0d7743e854aebe226d74e643f249d9bf4b9dc4cc0a06be63029ee651",
+  "ProofRepair::batch": "db9f97f12f8b6262a07847b8cbedba66d644e3ef28e4cbf23cc3bf04a650daac",
   "ProofRepair::context": "90e57345cc192ae1f40c2c1e0f8fd8f9e0810a2ed9b6a21ad024e058a9c44a5e",
   "ProofRepair::counterexample": "8dcde482c0df05482e05adc6a5c4b09b11a109e0b3c7e6bc7654b08a568e30c2",
   "ProofRepair::dropRetracted": "528ca61bc50e65da5d6dd106c156fc883a3005d30a8d08ca9492e78b495610b7",
@@ -817,7 +818,7 @@
   "StatementFix::applyRevisions": "3e98582805d166931d3b82e06dc7d8da67ae1bd49cc394272e860247b78685da",
   "StatementFix::ask": "0ae68f75b10c17076900ad7449e79c7b8537627fe05e4ce2d850960ad8ec7ef1",
   "StatementFix::autoDecide": "5ea2682e81d5bac94b61eb6f3414045dc7924dcc9751b7aafe289386c8ea484a",
-  "StatementFix::batch": "e17704e8920e0ddf851d7216aced65daaa1f6271654e284282560e0a727fd061",
+  "StatementFix::batch": "e72687aca84fb495ca06b5213d83c3700e47c56246776ab67edff9d7e6ff715f",
   "StatementFix::beside": "7da6f7a3275ef57cc88a3f4ecf1db598d701e7c14c9a03d29d24f3f4295ef2fc",
   "StatementFix::context": "7d37614c3e4831a71aacd130f3647024147aace5da535f62b7caed2887bbe44c",
   "StatementFix::dependents": "3070a3727b759d473e6e06444d869147610126a2b5d21d95b92076c6d07fdc1f",
@@ -853,7 +854,7 @@
   "Sweeps::beingChecked": "096376ff10fa3b35baf8896bec0b525234b7e61c07b4d0694ee2a4421eaec4cf",
   "Sweeps::checkCandidates": "d573292f0aa4c533a39cf06f2da0671af21e98d914edfe997d97b162a9a785cb",
   "Sweeps::due": "50ef27eef83cf9a878a2be1c5fd6ae0ecc24f9eea2edcba84905a63ef26ca3b3",
-  "Sweeps::modelFor": "16db50f4ac85b03cc67a61c91372be6a6e3783832f7bac43e678c4acedd625fd",
+  "Sweeps::modelFor": "9750dc012212404d0ba7ab81c3ac48bf305fa88efbaee9b8069be5549e761514",
   "Sweeps::open": "159507af6154bff3f00d5faacf8b95a06c5e9fed7c13ba01ec06b6904a13973a",
   "Sweeps::paperOf": "879bad27245f4277eeb3e11745e46669b211a0133d5ea9e01ff9750713250b96",
   "Sweeps::paperReviewCandidates": "4f3bd304d1e544509046e98c5128a915392a29a0563e22abd0197783f8b70001",
@@ -873,7 +874,7 @@
   "Sweeps::stale": "af73196439f22682650ba520680193b64f802167c22892e71e1c5da8a74d4697",
   "Sweeps::symbolCandidates": "2555222139beb041b1d1c807308777ed46a276d47c7ee46dc29e92af31c2a83b",
   "Sweeps::symbolStates": "36cacd34f5aa8107299862778a625d57106abf47c8dd1ce26f2cf77a4d756db8",
-  "Sweeps::take": "96a98ec03390d9da897e901a4f430768f9a061cf88d2e3861426aab1b1b708fe",
+  "Sweeps::take": "ed7a32c29e96fca8e0f896d0c70ec21399298b532a4db95e9bd8d7639814524f",
   "Sweeps::tried": "ffbe9026769f5a5719791f32335761b4005f970cb2c5cdeb5b213d713b914bac",
   "Sweeps::typeCandidates": "9ab42f8a496524c406252d22c849bda3940d7e47643c796bb0a697434a485e92",
   "Sweeps::waiting": "9b4c912ea7bf6ab602168704c0630d9d2523e0d5cbef8eac1117e7bd9d34e466",
@@ -3948,6 +3949,22 @@
    "changed": [
     "Sweeps::reviewCandidates",
     "+Sweeps::beingChecked"
+   ]
+  },
+  {
+   "date": "2026-12-31",
+   "decision": "compatible",
+   "client_version": "1.27.16",
+   "min_version": "1.0.0",
+   "note": "A claim may name facts to work on; without them nothing changes, and released clients send none.",
+   "changed": [
+    "AiTaskController::API_LEVEL",
+    "AiTaskController::claim",
+    "ProofRepair::batch",
+    "StatementFix::batch",
+    "Sweeps::modelFor",
+    "Sweeps::take",
+    "+AiTaskController::BY_FACT"
    ]
   }
  ]

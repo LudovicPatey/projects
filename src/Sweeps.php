@@ -364,7 +364,7 @@ final class Sweeps
     }
 
     /** The same for any procedure that must run on a model independent of the work it answers. */
-    public static function modelFor(string $kind, int $pid, array $models): ?string
+    public static function modelFor(string $kind, int $pid, array $models, array $facts = []): ?string
     {
         if ($kind === 'proof_review') return self::reviewModel($pid, $models);
         if (in_array($kind, ['relink', 'relink_check'], true)) {
@@ -372,7 +372,7 @@ final class Sweeps
             return null;
         }
         if (in_array($kind, ['statement_fix', 'fix_check'], true)) {
-            foreach ($models as $m) if (is_string($m) && $m !== '' && StatementFix::batch($pid, $kind === 'statement_fix' ? 'revise' : 'verify', $m)[0]) return $m;
+            foreach ($models as $m) if (is_string($m) && $m !== '' && StatementFix::batch($pid, $kind === 'statement_fix' ? 'revise' : 'verify', $m, $facts)[0]) return $m;
             return null;
         }
         if ($kind === 'source_check') {
@@ -381,7 +381,7 @@ final class Sweeps
         }
         $step = ['proof_repair' => 'repair', 'repair_check' => 'check'][$kind] ?? null;
         if ($step === null) return null;
-        foreach ($models as $m) if (is_string($m) && $m !== '' && ProofRepair::batch($pid, $step, $m)[0]) return $m;
+        foreach ($models as $m) if (is_string($m) && $m !== '' && ProofRepair::batch($pid, $step, $m, $facts)[0]) return $m;
         return null;
     }
 
@@ -544,7 +544,7 @@ final class Sweeps
      * When a client takes a sweep: the batch it works on, recorded on the task. Nothing left: null, and the task is finished.
      * @return ?array the task with its batch
      */
-    public static function take(array $t): ?array
+    public static function take(array $t, array $facts = []): ?array
     {
         $pid = (int)$t['project_id'];
         if ($t['kind'] === 'notation') {
@@ -601,7 +601,7 @@ final class Sweeps
             $snap = ['items' => $batch, 'full' => $full];
         } elseif (in_array($t['kind'], ['statement_fix', 'fix_check'], true)) {
             $step = $t['kind'] === 'statement_fix' ? 'revise' : 'verify';
-            [$batch, $full] = StatementFix::batch($pid, $step, (string)($t['ai_model'] ?? ''));
+            [$batch, $full] = StatementFix::batch($pid, $step, (string)($t['ai_model'] ?? ''), $facts);
             if (!$batch && StatementFix::due($pid, $step)) {
                 Db::run("UPDATE ai_tasks SET status = 'pending', lease_hash = NULL, lease_until = NULL, claimed_by = NULL, client_name = NULL, ai_model = NULL, attempts = attempts - 1, started_at = NULL, updated_at = ? WHERE id = ?", [Db::now(), $t['id']]);
                 return null;
@@ -609,7 +609,7 @@ final class Sweeps
             $snap = ['items' => $batch, 'full' => $full];
         } elseif (in_array($t['kind'], ['proof_repair', 'repair_check'], true)) {
             $step = $t['kind'] === 'proof_repair' ? 'repair' : 'check';
-            [$batch, $full] = ProofRepair::batch($pid, $step, (string)($t['ai_model'] ?? ''));
+            [$batch, $full] = ProofRepair::batch($pid, $step, (string)($t['ai_model'] ?? ''), $facts);
             if (!$batch && ProofRepair::due($pid, $step)) {
                 // Repairs are left, for a model of another company: the sweep waits for its client rather than ending.
                 Db::run("UPDATE ai_tasks SET status = 'pending', lease_hash = NULL, lease_until = NULL, claimed_by = NULL, client_name = NULL, ai_model = NULL, attempts = attempts - 1, started_at = NULL, updated_at = ? WHERE id = ?", [Db::now(), $t['id']]);

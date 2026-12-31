@@ -147,12 +147,12 @@ final class StatementFix
         return !Verification::sameModel($model, $reviser);
     }
 
-    /** The correction a model would take: one at a time, with its source. @return array{0: list<int>, 1: bool} */
-    public static function batch(int $pid, string $step, string $model): array
+    /** The correction a model would take: one at a time, with its source, among those of `$facts` when any is given. @return array{0: list<int>, 1: bool} */
+    public static function batch(int $pid, string $step, string $model, array $facts = []): array
     {
         $around = array_values(array_unique(array_filter(array_merge(Verification::companiesAround($pid), [Verification::company($model)]))));
         $due = self::due($pid, $step);
-        foreach ($due as $r) if (self::mayTake($r, $model, $around)) return [[(int)$r['id']], count($due) > 1];
+        foreach ($due as $r) if ((!$facts || in_array((int)$r['fact_id'], $facts, true)) && self::mayTake($r, $model, $around)) return [[(int)$r['id']], count($due) > 1];
         return [[], false];
     }
 

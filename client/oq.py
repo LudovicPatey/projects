@@ -59,11 +59,11 @@ import webbrowser
 import zipfile
 import zlib
 
-VERSION = "1.27.15"
+VERSION = "1.27.16"
 # The oldest desktop app this engine runs in. Raise it, with the app's version, only when the app itself must change (main.js,
 # engine.js, or a module the packaged build lacks): its users then get the full installer instead of an engine update.
 MIN_SHELL_VERSION = "1.26.0"
-API_LEVEL = 5  # raise with the server's AiTaskController::API_LEVEL when a client needs new server features
+API_LEVEL = 6  # raise with the server's AiTaskController::API_LEVEL when a client needs new server features
 GITHUB_REPO = "LudovicPatey/projects"
 KINDS = ["extract", "ask", "bib", "derive", "review", "lean", "notation", "consolidate", "latex"]
 KIND_NAMES = {"extract": "Extract facts", "ask": "Answer a question", "bib": "Suggest references", "derive": "Prove new facts", "review": "Independent review", "lean": "Lean proof", "notation": "Project notation", "consolidate": "Consolidate the facts", "latex": "LaTeX document"}
@@ -3435,6 +3435,8 @@ def take_task(api, opts, name):
         if not kinds:
             return nothing
     body = {"kinds": kinds, "client_name": name, "ai_model": (models[kinds[0]][0] if other else opts.model or opts.provider), "models": models, "features": ["extract_bib", "extract_comments", "extract_conversation", "review", "lean", "notation", "consolidate", "procedures", "latex"], "capabilities": list(CAPABILITIES)}
+    if getattr(opts, "facts", None):
+        body["facts"] = opts.facts
     meanwhile = opts.hold if other else None
     task, opts.hold = claim_task(api, opts, body)
     opts.hold = opts.hold or meanwhile
@@ -3641,12 +3643,22 @@ def run_loop(api, opts, name, stop=None, service=None, needed=None, told_hold=No
     return done, 0
 
 
+FACT_KINDS = ("proof_repair", "repair_check", "statement_fix", "fix_check", "review")  # what `run --fact` does, unless --only says otherwise
+
+
 def cmd_run(a):
     api, _ = connect()
     a.provider = detect_provider(a.provider)
-    a.kinds = [k.strip() for k in a.only.split(",")] if a.only else KINDS
+    a.facts = sorted(set(getattr(a, "fact", None) or []))
+    a.kinds = [k.strip() for k in a.only.split(",")] if a.only else list(FACT_KINDS) if a.facts else KINDS
     if any(not PROCEDURE_ID.fullmatch(k) for k in a.kinds):
         raise Stop(f"--only accepts: {', '.join(KINDS)}, or a procedure of the platform (see: oq.py procedures)")
+    if a.facts:
+        if any(i < 1 for i in a.facts) or len(a.facts) > 100:
+            raise Stop("--fact takes the number of a fact, at most 100 of them.")
+        # An older platform would ignore the choice and hand out any work, which is what --fact is there to avoid.
+        if int(api.get("/api/client/info").get("api_level") or 0) < 6:
+            raise Stop("This platform cannot give work on chosen facts only yet: it needs an update.")
     name = a.name or f"{platform.node() or 'computer'} ({a.provider})"
     if updated_at_start("The work"):
         return restart_command()
@@ -3658,6 +3670,8 @@ def cmd_run(a):
     except (ApiError, OSError, ValueError):
         pass
     print(f"Connected to {api.url}, using {a.provider}. Handles: {', '.join(handled) or 'nothing, see your limits'}.")
+    if a.facts:
+        print(f"Only work on fact{'s' if len(a.facts) > 1 else ''} {', '.join(map(str, a.facts))}: everything else waits.")
     print("Leave this window open. Press Ctrl+C to stop." if not a.once else "Processing what is waiting.", flush=True)
     if not a.once:
         threading.Thread(target=backup_scheduler, daemon=True).start()
@@ -9307,6 +9321,7 @@ def parser():
     r.add_argument("--project", type=int, help="only this project")
     r.add_argument("--agents", type=int, help=f"tasks done at the same time, for this run (1 to {MAX_AGENTS}; default: your limits)")
     r.add_argument("--only", help="comma-separated: extract, ask, bib, derive, review, lean")
+    r.add_argument("--fact", type=int, action="append", metavar="ID", help="only work on this fact: its repair, the correction of its statement, and the checks of both or asked on it; repeat it for several")
     r.add_argument("--provider", choices=["claude", "codex"])
     r.add_argument("--model", help="use this model for all work (default: your choices in: oq.py models)")
     r.add_argument("--name", help="name of this computer on the platform")

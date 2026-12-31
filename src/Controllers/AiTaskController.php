@@ -43,7 +43,9 @@ final class AiTaskController
     private const MAX_CONVERSATION_MESSAGES = 1000;
     private const MAX_CONVERSATION_CHARS = 600000;
     /** Raise it when a client release needs new server features: older platforms are then not offered that release. */
-    public const API_LEVEL = 5;
+    public const API_LEVEL = 6;
+    /** The sweeps that can work on chosen facts only: each step is about one fact. */
+    private const BY_FACT = ['proof_repair', 'repair_check', 'statement_fix', 'fix_check'];
 
     /** Every kind of work: the client's own, and the platform's procedures. */
     public static function kinds(): array
@@ -844,6 +846,14 @@ final class AiTaskController
             $own = array_key_exists($p, self::BUILT_IN) && (self::BUILT_IN[$p] === null || in_array(self::BUILT_IN[$p], $features, true));
             if (!$byRecipe && !$own) $where .= " AND t.kind <> '$p'";
         }
+        // Chosen facts only (oq.py run --fact): their repairs and corrections, and the tasks queued on them. Everything else waits.
+        $facts = array_values(array_unique(array_filter(array_map(fn($x) => is_scalar($x) ? (int)$x : 0, (array)$r->input('facts', [])))));
+        if ($r->input('facts') !== null && !$facts) throw new HttpError(422, '`facts` must be a list of fact ids.');
+        if (count($facts) > 100) throw new HttpError(422, 'At most 100 facts can be chosen.');
+        if ($facts) {
+            $ids = implode(',', $facts); // integers
+            $where .= " AND ((t.source_type = 'sweep' AND t.kind IN ('" . implode("','", self::BY_FACT) . "')) OR (t.source_type = 'fact' AND t.source_id IN ($ids)))";
+        }
         $perKind = is_array($r->input('models')) ? $r->input('models') : [];
         // Tasks this model must leave to a stronger one are skipped, so they cannot hide the work behind them.
         for ($offset = 0; ; $offset += 100) {
@@ -869,7 +879,9 @@ final class AiTaskController
                     if ($used === null) continue; // left for a model independent of its author
                 }
                 // A client that can review with several models, another company's first, takes the proofs the first one may review.
-                if (in_array($c['kind'], ['proof_review', 'proof_repair', 'repair_check', 'statement_fix', 'fix_check', 'relink', 'relink_check', 'source_check'], true) && count($choices) > 1) $used = \App\Sweeps::modelFor($c['kind'], (int)$c['project_id'], $choices) ?? $used;
+                if (in_array($c['kind'], ['proof_review', 'proof_repair', 'repair_check', 'statement_fix', 'fix_check', 'relink', 'relink_check', 'source_check'], true) && count($choices) > 1) $used = \App\Sweeps::modelFor($c['kind'], (int)$c['project_id'], $choices, $facts) ?? $used;
+                // Looked at before it is leased: a sweep with nothing on the chosen facts must not be taken from another client meanwhile.
+                if ($facts && $c['source_type'] === 'sweep' && \App\Sweeps::modelFor($c['kind'], (int)$c['project_id'], [$used], $facts) === null) continue;
                 if (ModelOrder::covered(self::extractedBy($c), $used)) continue;
                 $lease = bin2hex(random_bytes(24));
                 $won = Db::run(
@@ -882,7 +894,7 @@ final class AiTaskController
                     $reads = in_array('extract_comments', (array)$r->input('features', []), true);
                     if ($c['kind'] === 'extract') Db::update('ai_tasks', ['comments_hash' => $c['source_type'] === 'conversation' ? self::snapshotHash($c) : ($reads ? self::commentsHash(self::extractComments($c)) : null)], 'id = :id', ['id' => $c['id']]);
                     $t = self::row((int)$c['id']);
-                    if ($t['source_type'] === 'sweep' && !($t = \App\Sweeps::take($t))) continue; // nothing left: it finished
+                    if ($t['source_type'] === 'sweep' && !($t = \App\Sweeps::take($t, $facts))) continue; // nothing left: it finished
                     if ($t['kind'] === 'notation' && $t['source_type'] === 'fact') $t = self::pinRewrite($t);
                     $ctx = self::context($t);
                     $recipe = $generic && Procedures::has((string)$t['kind']) ? ['recipe' => Procedures::recipe($t, $ctx)] : [];

@@ -145,13 +145,17 @@ final class ProofRepair
         return !Verification::sameModel($model, $other);
     }
 
-    /** The repairs a model would take in one task of this step. @return array{0: list<int>, 1: bool} ids, and whether more was left */
-    public static function batch(int $pid, string $step, string $model): array
+    /**
+     * The repairs a model would take in one task of this step, among those of `$facts` when a client asked for chosen facts only.
+     * @return array{0: list<int>, 1: bool} ids, and whether more was left
+     */
+    public static function batch(int $pid, string $step, string $model, array $facts = []): array
     {
         $around = array_values(array_unique(array_filter(array_merge(Verification::companiesAround($pid), [Verification::company($model)]))));
         $out = []; $chars = 0; $full = false; $source = false;
         foreach (self::due($pid, $step) as $r) {
             if (!self::mayTake($r, $model, $around)) continue;
+            if ($facts && !in_array((int)$r['fact_id'], $facts, true)) { $full = true; continue; } // not chosen: it stays for a client that takes everything
             // One source per batch: a fact taken from a paper is repaired with that paper in hand, and a task carries one document.
             $s = self::sourceKey((int)$r['fact_id']);
             if ($source !== false && $s !== $source) { $full = true; continue; } // the others go in the next task
