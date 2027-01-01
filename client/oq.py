@@ -22,6 +22,7 @@ import argparse
 import atexit
 import base64
 import collections
+import contextlib
 import copy
 import getpass
 import hashlib
@@ -59,7 +60,7 @@ import webbrowser
 import zipfile
 import zlib
 
-VERSION = "1.27.17"
+VERSION = "1.27.18"
 # The oldest desktop app this engine runs in. Raise it, with the app's version, only when the app itself must change (main.js,
 # engine.js, or a module the packaged build lacks): its users then get the full installer instead of an engine update.
 MIN_SHELL_VERSION = "1.26.0"
@@ -2468,12 +2469,28 @@ def ai_work_root(system=None, env=None):
     return str(pathlib.PureWindowsPath(env["USERPROFILE"]) / ".open-questions" / "work")
 
 
+@contextlib.contextmanager
 def ai_folder(prefix):
-    """A temporary folder for an AI's task, removed after it, in ai_work_root."""
+    """A temporary folder for an AI's task, removed after it, in ai_work_root. There, it is made without tempfile: since Python 3.12.4,
+    tempfile's folders on Windows take no permission from the folder that holds them, so that the account in which Codex runs its
+    commands could not enter them ("CreateProcessWithLogonW failed: 267", 1 January 2027)."""
     root = ai_work_root()
-    if root:
-        os.makedirs(root, exist_ok=True)
-    return tempfile.TemporaryDirectory(prefix=prefix, dir=root)
+    if not root:
+        with tempfile.TemporaryDirectory(prefix=prefix) as folder:
+            yield folder
+        return
+    os.makedirs(root, exist_ok=True)
+    while True:
+        folder = os.path.join(root, prefix + secrets.token_hex(6))
+        try:
+            os.mkdir(folder)
+            break
+        except FileExistsError:
+            continue
+    try:
+        yield folder
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)  # a file still held by a program that is ending does not lose the task's result
 
 
 INPUT_FILE = re.compile(r"Read ([\w.-]+\.json) in the current folder to begin\.")
@@ -3564,7 +3581,7 @@ def remove_old_danus():
 
 def prepare_work_root():
     """Made at startup: codex's Windows sandbox grants a folder of the home when it starts an AI, in the background, so a folder
-    that exists before the first task is readable by its AI from then on."""
+    that exists before the first task is readable by its AI from then on. The client grants it too, without waiting for Codex."""
     root = ai_work_root()
     if root:
         try:
@@ -3572,6 +3589,7 @@ def prepare_work_root():
         except OSError:
             pass
     protect_key()
+    open_work_root()
 
 
 def agent_opts(opts):
@@ -7932,6 +7950,36 @@ def protect_key():
         return False
 
 
+def open_work_root():
+    """Lets the accounts in which Codex runs ChatGPT's commands read the folders the client makes for the AI, and nothing else. Codex gives
+    this permission itself, but before its version 0.176 in the background, after the other folders of the user: the first command came
+    before it. The folder is the user's own, so no administrator is needed. Returns whether it was done."""
+    root = ai_work_root()
+    if not root or codex_files() != "on":
+        return False
+    try:
+        os.makedirs(root, exist_ok=True)
+        return subprocess.run(["icacls", root, "/grant", "CodexSandboxUsers:(OI)(CI)(RX)"], stdin=subprocess.DEVNULL, capture_output=True, timeout=60).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+NOT_YET = re.compile(r"CreateProcessWithLogonW failed: (5|267)\b")  # access denied, or a folder its account cannot enter
+
+
+def codex_files_ready(codex, wait=180, every=5):
+    """The check just after the setup: Codex may still be giving its accounts their permissions, in the background. Returns what went wrong, or None."""
+    end, told = time.monotonic() + wait, False
+    while True:
+        problem = codex_files_check(codex)
+        if not problem or not NOT_YET.search(problem) or time.monotonic() >= end:
+            return problem
+        if not told:
+            say("Windows is still giving ChatGPT access to the folders: the client tries again for up to three minutes")
+            told = True
+        time.sleep(every)
+
+
 def codex_files_check(codex):
     """Codex itself opens a file of the folder the AI works in, in its sandbox: no AI, no sign-in, no usage. Returns what went wrong, or None."""
     try:
@@ -7975,10 +8023,12 @@ def allow_codex_files():
         except OSError:
             said = ""
         raise Stop("Codex could not set up file access: " + failure_text(said or p.stderr) + " If your version of Codex is old, run codex update in a terminal, then try again. A computer managed by an organization may forbid it.")
-    problem = codex_files_check(codex)
+    guarded = protect_key()  # before the check: when it fails, the accounts exist all the same
+    open_work_root()
+    problem = codex_files_ready(codex)
     if problem:
         raise Stop("The setup ended, but ChatGPT still could not open a test file: " + problem)
-    if not protect_key():
+    if not guarded:
         raise Stop("ChatGPT can open files, but the client could not keep its own folder, with your platform key, out of its reach. Undo the access as the site's help explains, or accept this risk.")
     INLINE_INPUT.discard("codex")  # its next tasks read their files again
     say("ChatGPT can now open files on this computer.")

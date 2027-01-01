@@ -2,6 +2,10 @@
 // improvements, `fixed` lists bugs, each in one sentence a member understands. A version is released only with its entry here
 // (tests/client-changelog.test.mjs compares the first one with VERSION in client/oq.py).
 export const CLIENT_VERSIONS = [
+  { version: '1.27.18', date: '2027-01-01', title: 'Allow file access works on more Windows computers', new: [], fixed: [
+    'On some Windows computers, **Allow file access** ended with **CreateProcessWithLogonW failed: 267**: the protected account of ChatGPT could not enter the folder the client had just made for it. The client now opens its work folder to this account itself, and checks again for up to three minutes while Windows finishes. If you saw this error, start the new version: no new setup is needed.',
+    'When that check failed, the client kept its own folder, with your platform key, out of ChatGPT\u2019s reach only from its next start. It now does so before the check.',
+  ] },
   { version: '1.27.17', date: '2026-12-31', title: 'Chosen facts are followed to the end', new: [], fixed: [
     'When **oq.py run --fact** corrects a statement, it now also reads again the facts that relied on the old one, so that they rely on the new one. Before, they waited for another run.',
     'While a proof search was adding facts, a check left over from a first batch was not handed out, so a repaired proof of a chosen fact could stay **disputed**. It is now checked in the same run.',

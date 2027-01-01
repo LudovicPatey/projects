@@ -8,9 +8,13 @@ jobs:
   setup:
     runs-on: windows-latest
     timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        codex: [latest, 0.174.0]  # before 0.176, Codex gives its accounts their permissions in the background (error 267, 1 January 2027)
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: { python-version: '3.12' }
-      - run: npm install -g @openai/codex
+      - run: npm install -g @openai/codex@${{ matrix.codex }}
       - run: python tests/windows-file-access.py

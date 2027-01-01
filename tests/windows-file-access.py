@@ -30,6 +30,10 @@ try:
     assert oq.codex_files_check(codex) is None
     config = (oq.codex_home() / "config.toml").read_text(encoding="utf-8")
     tell("notice", f"the setup works. Settings of Codex: {config}")
+    # A task's folder is readable at once, without waiting for Codex: it inherits the permission of the work folder.
+    with oq.ai_folder("inherit-") as folder:
+        rights = subprocess.run(["icacls", folder], capture_output=True, text=True).stdout
+        assert "CodexSandboxUsers:(I)(OI)(CI)(RX)" in rights, f"a new folder is closed to the accounts of Codex: {rights}"
     # The client's own key must stay out of reach, and stay readable by the client.
     def read(path):
         p = subprocess.run([codex, "sandbox", "--", "cmd.exe", "/d", "/c", "type", str(path)], capture_output=True, text=True, stdin=subprocess.DEVNULL, cwd=oq.ai_work_root())
